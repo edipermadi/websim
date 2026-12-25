@@ -386,5 +386,199 @@ s_thumb: .asciz "Thumb"
 s_mid:   .asciz " > "
 `,
   },
+  {
+    id: 'float', title: 'Floating point: quadratic roots',
+    output: 'x1 = 2\nx2 = -0.5\n',
+    source: `@ Solves 2x^2 - 3x - 2 = 0 in single precision.
+@ Choose "Floating point" above the registers to watch s0-s31.
+        .cpu    cortex-m4
+        .fpu    fpv4-sp-d16
+        .thumb
+
+_start:
+        ldr     r4, =coeffs
+        vldmia  r4, {s4-s6}             @ a, b, c
+
+        vmul.f32 s7, s5, s5             @ b * b
+        vmov.f32 s8, #4.0
+        vmul.f32 s8, s8, s4             @ 4 * a
+        vmls.f32 s7, s8, s6             @ b * b - 4 * a * c
+
+        vcmp.f32 s7, #0.0
+        vmrs    apsr_nzcv, fpscr        @ copy the result to the core flags
+        bmi     none
+
+        vsqrt.f32 s7, s7
+        vadd.f32 s9, s4, s4             @ 2 * a
+        vneg.f32 s10, s5
+
+        ldr     r0, =s_x1
+        svc     #3
+        vadd.f32 s0, s10, s7
+        vdiv.f32 s0, s0, s9
+        svc     #5                      @ print s0
+        ldr     r0, =s_x2
+        svc     #3
+        vsub.f32 s0, s10, s7
+        vdiv.f32 s0, s0, s9
+        svc     #5
+        movs    r0, #'\\n'
+        svc     #1
+        b       exit
+none:
+        ldr     r0, =s_none
+        svc     #3
+exit:
+        movs    r0, #0
+        svc     #0
+
+        .section .rodata
+        .align  2
+coeffs: .float  2.0, -3.0, -2.0
+s_x1:   .asciz  "x1 = "
+s_x2:   .asciz  "\\nx2 = "
+s_none: .asciz  "no real roots\\n"
+`,
+  },
+  {
+    id: 'double', title: 'ARM: pi in double precision',
+    output: '3.141592653589794\n0.30000000000000004\n',
+    source: `@ Computes pi with the Gauss-Legendre method: digits double each round.
+@ Rounding leaves the last digit one too high (the closest double ends in 793).
+        .cpu    cortex-a15
+        .fpu    neon-vfpv4
+        .arm
+
+_start:
+        vmov.f64 d1, #1.0               @ a = 1
+        vmov.f64 d5, #0.5
+        vsqrt.f64 d2, d5                @ b = sqrt(1/2)
+        vmov.f64 d3, #0.25              @ t = 1/4
+        vmov.f64 d4, #1.0               @ p = 1
+        mov     r4, #3
+round:
+        vadd.f64 d6, d1, d2
+        vmul.f64 d6, d6, d5             @ next a = (a + b) / 2
+        vmul.f64 d2, d1, d2
+        vsqrt.f64 d2, d2                @ b = sqrt(a * b)
+        vsub.f64 d7, d1, d6
+        vmul.f64 d7, d7, d7
+        vmls.f64 d3, d4, d7             @ t -= p * (a - next a)^2
+        vadd.f64 d4, d4, d4             @ p *= 2
+        vmov.f64 d1, d6
+        subs    r4, r4, #1
+        bne     round
+
+        vadd.f64 d0, d1, d2
+        vmul.f64 d0, d0, d0
+        vadd.f64 d3, d3, d3
+        vadd.f64 d3, d3, d3
+        vdiv.f64 d0, d0, d3             @ pi = (a + b)^2 / (4 * t)
+        svc     #6                      @ print d0
+        mov     r0, #'\\n'
+        svc     #1
+
+        vldr    d0, tenth               @ the classic surprise
+        vldr    d1, fifth
+        vadd.f64 d0, d0, d1
+        svc     #6
+        mov     r0, #'\\n'
+        svc     #1
+        mov     r0, #0
+        svc     #0
+
+        .align  3
+tenth:  .double 0.1
+fifth:  .double 0.2
+`,
+  },
+  {
+    id: 'neon', title: 'NEON: colour to grey',
+    output: '4D 95 1D FF 80 00 6C C3 \n',
+    source: `@ Turns eight RGB pixels into grey levels at once: (77 R + 150 G + 29 B) / 256.
+@ Choose "Quad (q), 8-bit" or "16-bit" in the floating-point registers to watch the lanes.
+        .cpu    cortex-a15
+        .fpu    neon-vfpv4
+        .text
+        .global _start
+_start:
+        ldr     r0, =pixels
+        ldr     r4, =grey
+        vld3.8  {d0-d2}, [r0]           @ d0 = eight reds, d1 = greens, d2 = blues
+        vmov.i8 d4, #77
+        vmov.i8 d5, #150
+        vmov.i8 d6, #29
+        vmull.u8 q8, d0, d4             @ 8-bit lanes times 8-bit lanes gives 16 bits
+        vmlal.u8 q8, d1, d5
+        vmlal.u8 q8, d2, d6
+        vrshrn.i16 d0, q8, #8           @ divide by 256, rounding, back to bytes
+        vst1.8  {d0}, [r4]
+
+        mov     r5, #8
+print:
+        ldrb    r6, [r4], #1
+        ldr     r7, =digits
+        ldrb    r0, [r7, r6, lsr #4]
+        svc     #1
+        and     r6, r6, #15
+        ldrb    r0, [r7, r6]
+        svc     #1
+        mov     r0, #' '
+        svc     #1
+        subs    r5, r5, #1
+        bne     print
+        mov     r0, #'\\n'
+        svc     #1
+        mov     r0, #0
+        svc     #0
+
+        .section .rodata
+digits: .ascii "0123456789ABCDEF"
+pixels: .byte 255, 0, 0,   0, 255, 0,   0, 0, 255,   255, 255, 255
+        .byte 128, 128, 128,   0, 0, 0,   200, 80, 10,   255, 200, 10
+
+        .bss
+grey:   .space 8
+`,
+  },
+  {
+    id: 'neon-float', title: 'NEON: dot product',
+    output: 'dot = 204\n',
+    source: `@ Multiplies and sums eight pairs of floats, four at a time. This runs in Thumb state.
+        .cpu    cortex-a15
+        .fpu    neon-vfpv4
+        .thumb
+        .text
+        .global _start
+        .thumb_func
+_start:
+        ldr     r0, =left
+        ldr     r1, =right
+        movs    r2, #8                  @ number of elements, a multiple of 4
+        vmov.i32 q0, #0                 @ four running sums
+loop:
+        vld1.32 {q1}, [r0]!
+        vld1.32 {q2}, [r1]!
+        vmla.f32 q0, q1, q2             @ sums += left * right, lane by lane
+        subs    r2, r2, #4
+        bne     loop
+
+        vadd.f32 d0, d0, d1             @ add the high half to the low half
+        vpadd.f32 d0, d0, d0            @ then the two lanes that are left
+        ldr     r0, =label
+        svc     #3
+        svc     #5                      @ print s0, the first lane of d0
+        movs    r0, #'\\n'
+        svc     #1
+        movs    r0, #0
+        svc     #0
+
+        .section .rodata
+label:  .asciz "dot = "
+        .align  2
+left:   .float  1, 2, 3, 4, 5, 6, 7, 8
+right:  .float  1, 2, 3, 4, 5, 6, 7, 8
+`,
+  },
 ]
 export const examples = list

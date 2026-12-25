@@ -1,6 +1,8 @@
 import { hex, ror32 } from './bits'
 import { decode, isWide, type Instr } from './decoder'
 import { decodeArm } from './decoder-arm'
+import { structureRegs } from './decoder-neon'
+import { Fpu, formatFloat } from './vfp'
 
 export const CODE_BASE = 0x00008000
 export const CODE_SIZE = 0x00020000
@@ -12,6 +14,8 @@ export const RETURN_ADDRESS = 0xffffffff
 
 /** ARMv7-M (Cortex-M3, Thumb only) or ARMv7-A user mode (ARM and Thumb). */
 export type Profile = 'm' | 'a'
+/** No FPU, single precision only, single and double precision, or both plus NEON. */
+export type FpuKind = 'none' | 'sp' | 'dp' | 'neon'
 
 const HISTORY = 20000
 /** r0-r15, packed flags + T + ITSTATE, exclusive monitor address. */
@@ -30,6 +34,7 @@ export interface Image {
   data: Uint8Array
   entry: number
   profile: Profile
+  fpu: FpuKind
   /** Instruction set at the entry point. */
   entryThumb: boolean
 }
@@ -42,6 +47,8 @@ export class Machine {
   /** ITSTATE: condition in bits 7:4, remaining mask in bits 3:0. */
   it = 0
   profile: Profile = 'm'
+  fpuKind: FpuKind = 'none'
+  readonly fpu = new Fpu()
   /** 1 in Thumb state, 0 in ARM state. */
   thumb: 0 | 1 = 1
   /** PSP, PRIMASK, BASEPRI, FAULTMASK, CONTROL: stored, but with no effect on execution. */
@@ -60,10 +67,11 @@ export class Machine {
   /** Decoded code memory, separately for ARM and Thumb state. */
   private cache: [(Instr | undefined)[], (Instr | undefined)[]] = [[], []]
   private readonly snaps = new Uint32Array(HISTORY * SNAP)
-  private readonly undoInfo: { writes: MemWrite[]; outLen: number; special: Uint32Array | null }[] = new Array(HISTORY)
+  private readonly undoInfo: { writes: MemWrite[]; outLen: number; special: Uint32Array | null; fp: Uint32Array | null }[] = new Array(HISTORY)
   private depth = 0
   private writes: MemWrite[] = []
   private savedSpecial: Uint32Array | null = null
+  private savedFp: Uint32Array | null = null
 
   load(image: Image): void {
     this.code.fill(0)
@@ -73,6 +81,8 @@ export class Machine {
     this.ram.set(image.data)
     this.cache = [[], []]
     this.profile = image.profile
+    this.fpuKind = image.fpu
+    this.fpu.reset()
     this.thumb = image.entryThumb ? 1 : 0
     this.r.fill(0)
     this.r[13] = STACK_TOP
@@ -107,6 +117,7 @@ export class Machine {
     this.save()
     this.writes = []
     this.savedSpecial = null
+    this.savedFp = null
     const outLen = this.output.length
     const slot = this.executed % HISTORY
     try {
@@ -121,7 +132,7 @@ export class Machine {
       if (itBefore && i.op !== 'it') this.it = itBefore & 7 ? (itBefore & 0xe0) | ((itBefore << 1) & 0x1f) : 0
       this.r[15] = this.next
       this.lastWrites = this.writes
-      this.undoInfo[slot] = { writes: this.writes, outLen, special: this.savedSpecial }
+      this.undoInfo[slot] = { writes: this.writes, outLen, special: this.savedSpecial, fp: this.savedFp }
       this.executed++
       this.depth = Math.min(this.depth + 1, HISTORY)
       const halt = this.stopped as StopReason | null
@@ -132,7 +143,7 @@ export class Machine {
     } catch (e) {
       if (!(e instanceof SimFault)) throw e
       // A faulting instruction has no effect: roll back whatever it did.
-      this.restore(slot, { writes: this.writes, outLen, special: this.savedSpecial })
+      this.restore(slot, { writes: this.writes, outLen, special: this.savedSpecial, fp: this.savedFp })
       this.lastWrites = []
       this.stopped = { kind: 'fault', message: `${e.message} (at 0x${hex(pc)})` }
     }
@@ -157,7 +168,7 @@ export class Machine {
     this.snaps[o + 17] = this.exclusive
   }
 
-  private restore(slot: number, info: { writes: MemWrite[]; outLen: number; special: Uint32Array | null }): void {
+  private restore(slot: number, info: { writes: MemWrite[]; outLen: number; special: Uint32Array | null; fp: Uint32Array | null }): void {
     const o = slot * SNAP
     this.r.set(this.snaps.subarray(o, o + 16))
     this.apsr = this.snaps[o + 16]
@@ -166,6 +177,7 @@ export class Machine {
     this.exclusive = this.snaps[o + 17]
     for (let k = info.writes.length - 1; k >= 0; k--) this.ram.set(info.writes[k].old, info.writes[k].address - RAM_BASE)
     if (info.special) this.special.set(info.special)
+    if (info.fp) this.fpu.restore(info.fp)
     this.output = this.output.slice(0, info.outLen)
   }
 
@@ -320,6 +332,7 @@ export class Machine {
   }
 
   private exec(i: Instr, pc: number, inIT: boolean): void {
+    if (i.op[0] === 'v') { this.floatingPoint(i); return }
     const r = this.r
     /** The value instructions see in pc: two instructions ahead. */
     const pcv = r[15]
@@ -520,6 +533,95 @@ export class Machine {
     else this.setReg(i.rd, value)
   }
 
+  private floatingPoint(i: Instr): void {
+    if (this.fpuKind === 'none') throw new SimFault('Usage fault: this CPU has no floating-point unit')
+    const r = this.r
+    const { fpu } = this
+    const words = i.fp === 64 ? 2 : 1
+    this.savedFp = fpu.save()
+    if (this.fpuKind !== 'neon' && (i.neon || i.op === 'vmovlane' || i.op === 'vdupcore')) throw new SimFault('Usage fault: this CPU has no NEON')
+    if (i.neon) { if (i.neon.structure) this.structure(i); else fpu.fpscr = fpu.neon.execute(i.neon, fpu.fpscr); return }
+    switch (i.op) {
+      case 'vmovcore': {
+        const n = i.fp === 64 ? i.rd * 2 + i.lsb : i.rd
+        if (i.index) r[i.ra] = fpu.words[n]
+        else fpu.words[n] = r[i.ra]
+        return
+      }
+      case 'vmovlane':
+        if (i.index) r[i.ra] = Number(BigInt.asUintN(32, fpu.neon.get(i.rd, i.lsb, i.width, i.s)))
+        else fpu.neon.set(i.rd, i.lsb, i.width, BigInt(r[i.ra]))
+        return
+      case 'vdupcore':
+        for (let k = 0; k < (i.wback ? 128 : 64) / i.width; k++) fpu.neon.set(i.rd, k, i.width, BigInt(r[i.ra]))
+        return
+      case 'vmovpair': {
+        const n = i.rm * words
+        if (i.index) { r[i.rd] = fpu.words[n]; r[i.ra] = fpu.words[n + 1] }
+        else { fpu.words[n] = r[i.rd]; fpu.words[n + 1] = r[i.ra] }
+        return
+      }
+      case 'vmrs':
+        if (i.rd === 15) this.apsr = (fpu.fpscr & 0xf0000000) | (this.q << 27)
+        else r[i.rd] = fpu.fpscr
+        return
+      case 'vmsr': fpu.writeStatus(r[i.rn]); return
+      case 'vldr': case 'vstr': case 'vldmia': case 'vldmdb': case 'vstmia': case 'vstmdb': case 'vpush': case 'vpop': {
+        const single = i.op === 'vldr' || i.op === 'vstr'
+        const base = i.rn === 15 ? r[15] & ~3 : r[i.rn]
+        const count = single ? words : i.width * words
+        const moved = (i.add ? base + (single ? i.imm : 4 * count) : base - (single ? i.imm : 4 * count)) >>> 0
+        const start = single || !i.add ? moved : base >>> 0
+        this.aligned(start, 4, i.op)
+        const load = i.op === 'vpop' || i.op.startsWith('vld')
+        for (let k = 0; k < count; k++) {
+          if (load) fpu.words[i.rd * words + k] = this.read(start + 4 * k, 4)
+          else this.write(start + 4 * k, 4, fpu.words[i.rd * words + k])
+        }
+        if (i.wback) this.setReg(i.rn, moved)
+        return
+      }
+      default:
+        if (this.fpuKind === 'sp' && (i.fp === 64 || i.types.includes('f64'))) throw new SimFault('Usage fault: this FPU has no double-precision arithmetic')
+        fpu.execute(i)
+    }
+  }
+
+  /** VLD1-4 and VST1-4: elements go in memory order across the registers of each structure. */
+  private structure(i: Instr): void {
+    const s = i.neon!.structure!
+    const { neon } = this.fpu
+    const r = this.r
+    const base = r[i.rn]
+    if (base % s.align) throw new SimFault(`Alignment fault: ${i.op} asks for ${s.align}-byte alignment, address is 0x${hex(base)}`)
+    const size = s.bits / 8
+    let a = base
+    const move = (d: number, lane: number) => {
+      // Doublewords go as two words, low word first.
+      const words = size === 8 ? 2 : 1
+      for (let k = 0; k < words; k++) {
+        const bits = size === 8 ? 32 : s.bits
+        if (s.load) neon.set(d, lane * words + k, bits, BigInt(this.read(a, bits / 8)))
+        else this.write(a, bits / 8, Number(neon.get(d, lane * words + k, bits)))
+        a += bits / 8
+      }
+    }
+    const lanes = 64 / s.bits
+    const regs = structureRegs(s)
+    if (s.kind === 'lane') for (const d of regs) move(d, s.lane)
+    else if (s.kind === 'all') {
+      for (const [k, d] of regs.entries()) {
+        const at = s.count === 1 ? base : base + k * size
+        const v = BigInt(this.read(at, size))
+        for (let e = 0; e < lanes; e++) neon.set(d, e, s.bits, v)
+      }
+      a = base + s.count * size
+    } else {
+      for (let g = 0; g < s.groups; g++) for (let e = 0; e < lanes; e++) for (let k = 0; k < s.count; k++) move(s.first + k * s.spacing + g, e)
+    }
+    if (i.rm !== 15) this.setReg(i.rn, i.rm === 13 ? a : base + r[i.rm])
+  }
+
   /** Transfers registers upwards from `start`; the base moves in `direction` when written back. */
   private multiple(i: Instr, start: number, direction: 1 | -1): void {
     const r = this.r
@@ -594,7 +696,11 @@ export class Machine {
       case 2: this.output += String(r0 | 0); return
       case 3: this.output += this.readString(r0); return
       case 4: this.output += `0x${hex(r0)}`; return
-      default: throw new SimFault(`svc #${n} is not a simulator service (0 exit, 1 char, 2 integer, 3 string, 4 hex)`)
+      case 5: case 6:
+        if (this.fpuKind === 'none') throw new SimFault(`svc #${n} prints a floating-point register, but this CPU has no FPU`)
+        this.output += n === 5 ? formatFloat(this.fpu.single(0), true) : formatFloat(this.fpu.double(0), false)
+        return
+      default: throw new SimFault(`svc #${n} is not a simulator service (0 exit, 1 char, 2 integer, 3 string, 4 hex, 5 float, 6 double)`)
     }
   }
 

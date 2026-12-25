@@ -6,6 +6,10 @@ import { disassemble } from '../src/core/disasm'
 import { fieldsOf } from '../src/core/fields'
 import { CODE_BASE } from '../src/core/machine'
 import armFixtures from './fixtures/encodings-arm.json'
+import fpArmFixtures from './fixtures/encodings-fp-arm.json'
+import fpThumbFixtures from './fixtures/encodings-fp-thumb.json'
+import neonArmFixtures from './fixtures/encodings-neon-arm.json'
+import neonThumbFixtures from './fixtures/encodings-neon-thumb.json'
 import thumbFixtures from './fixtures/encodings.json'
 
 const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('').replace(/(00){64,}/g, (z) => `<${z.length / 2}>`)
@@ -18,10 +22,14 @@ const half = (bytes: string, k: number) => parseInt(bytes.slice(k + 2, k + 4) + 
 describe.each([
   ['Thumb', '', thumbFixtures],
   ['ARM', '.cpu cortex-a15\n', armFixtures],
+  ['Thumb floating point', '.cpu cortex-m7\n', fpThumbFixtures],
+  ['ARM floating point', '.cpu cortex-a15\n', fpArmFixtures],
+  ['ARM NEON', '.cpu cortex-a15\n', neonArmFixtures],
+  ['Thumb NEON', '.cpu cortex-a15\n.thumb\n', neonThumbFixtures],
 ])('%s', (state, header, cases) => {
-  const arm = state === 'ARM'
+  const arm = state.startsWith('ARM')
   const accepted = cases.filter(([, h]) => !h.startsWith('error'))
-  const single = accepted.filter(([s, h]) => !s.includes(';') && !s.includes('=') && h.length <= 8)
+  const single = accepted.filter(([s, h]) => !/^\.|;|=/.test(s) && h.length <= 8)
 
   it.each(accepted)('assembles like GNU as: %s', (src, expected) => {
     // GNU as also pads the end of an aligned section with a nop, which has no effect on the program.

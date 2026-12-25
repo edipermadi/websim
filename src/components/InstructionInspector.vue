@@ -24,7 +24,7 @@ const info = computed(() => {
   const fields = (fieldsOf(raw, i.size, i.arm) ?? [{ name: '', bits: raw.toString(2).padStart(i.size * 8, '0'), high: i.size * 8 - 1 }]).map((f) => ({
     ...f,
     value: parseInt(f.bits, 2),
-    kind: !f.name ? 'fixed' : /^R/.test(f.name) ? 'reg' : /imm|rot|shift|width|lsb|msb|sat|rot|list|sign|J/.test(f.name) ? 'imm' : 'ctl',
+    kind: !f.name ? 'fixed' : /^(R|V|[DNM]$)/.test(f.name) ? 'reg' : /imm|rot|shift|width|lsb|msb|sat|rot|list|sign|J/.test(f.name) ? 'imm' : 'ctl',
   }))
   const halves = i.size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields]
   return {

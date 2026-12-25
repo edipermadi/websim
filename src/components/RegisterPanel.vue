@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
+import FloatRegisters from './FloatRegisters.vue'
 import { COND_NAMES, REG_NAMES, hex } from '../core/bits'
 
 const emit = defineEmits<{ inspect: [address: number] }>()
-const { machine, tick, previous } = useSimulator()
+const { machine, tick, previous, program } = useSimulator()
+const float = ref(false)
+const hasFpu = computed(() => { void tick.value; return machine.fpuKind !== 'none' })
+watch(program, () => { if (!hasFpu.value) float.value = false }, { flush: 'post' })
 
 const regs = computed(() => {
   void tick.value
@@ -28,6 +32,13 @@ const it = computed(() => {
 
 <template>
   <section class="panel registers" aria-label="Registers">
+    <div v-if="hasFpu" class="reg-switch">
+      <button type="button" :aria-pressed="!float" @click="float = false">Core</button>
+      <button type="button" :aria-pressed="float" @click="float = true">Floating point</button>
+      <span class="state">{{ state }}</span>
+    </div>
+    <FloatRegisters v-if="float" />
+    <template v-else>
     <div class="regs">
       <button v-for="r in regs" :key="r.name" type="button" class="reg" :class="{ changed: r.changed }" :title="`Show memory at ${r.name}`" @click="emit('inspect', r.value)">
         <span class="reg-name">{{ r.name }}</span>
@@ -38,7 +49,8 @@ const it = computed(() => {
     <div class="flags">
       <span v-for="f in flags" :key="f.name" class="flag" :class="{ on: f.on, changed: f.changed }" :title="f.title">{{ f.name }}<b>{{ f.on }}</b></span>
       <span class="it">{{ it }}</span>
-      <span class="state">{{ state }}</span>
+      <span v-if="!hasFpu" class="state">{{ state }}</span>
     </div>
+    </template>
   </section>
 </template>

@@ -1,4 +1,6 @@
 import { expandImm, signExtend } from './bits'
+import { decodeNeon, type NeonOp } from './decoder-neon'
+import { decodeVfp } from './decoder-vfp'
 
 /** A decoded Thumb instruction. Register fields are -1 when unused. */
 export interface Instr {
@@ -36,12 +38,20 @@ export interface Instr {
   wback: boolean
   /** Register list as a bit mask. */
   list: number
+  /** Precision of a floating-point instruction, whose register fields then name S or D registers. */
+  fp: 0 | 32 | 64
+  /** Conversion types such as `.s32.f32`, destination first. */
+  types: string
+  /** Conversion to or from fixed point, with `imm` fraction bits. */
+  fixed: boolean
+  /** Set for NEON instructions, apart from moves to and from core registers. */
+  neon: NeonOp | null
 }
 
 export const make = (op: string, size: 2 | 4, f: Partial<Instr> = {}): Instr => ({
   op, size, arm: false, s: false, sOutsideIT: false, cond: 14, rd: -1, rn: -1, rm: -1, ra: -1, rs: -1,
   useImm: false, imm: 0, immCarry: -1, shift: 0, shiftAmount: 0, lsb: 0, width: 0,
-  add: true, index: true, wback: false, list: 0, ...f,
+  add: true, index: true, wback: false, list: 0, fp: 0, types: '', fixed: false, neon: null, ...f,
 })
 
 const undef = (size: 2 | 4): Instr => make('undefined', size)
@@ -208,6 +218,9 @@ function dataProcessing(code: number, s: boolean, rn: number, rd: number, operan
 const SIZE_SUFFIX = ['b', 'h', '']
 
 function decode32(h1: number, h2: number): Instr {
+  // NEON is ARM's encoding with the top byte rearranged.
+  const neon = (h1 & 0xef00) === 0xef00 ? 0xf200 | ((h1 >>> 4) & 0x100) | (h1 & 0xff) : (h1 & 0xff00) === 0xf900 && !(h1 & 0x10) ? 0xf400 | (h1 & 0xff) : 0
+  if (neon) return decodeNeon(neon * 65536 + h2, (op, f) => make(op, 4, f))
   const rn = h1 & 15
   const rd8 = (h2 >>> 8) & 15
   const rt = h2 >>> 12
@@ -215,7 +228,7 @@ function decode32(h1: number, h2: number): Instr {
 
   switch ((h1 >>> 11) & 3) {
     case 1: {
-      if (h1 & 0x400) return undef(4) // coprocessor space
+      if (h1 & 0x400) return h1 >>> 12 === 14 ? decodeVfp(h1 * 65536 + h2, false) : undef(4) // the only coprocessor here is the FPU
       if (h1 & 0x200) {
         const n = ((h2 >>> 10) & 0x1c) | ((h2 >>> 6) & 3)
         if (h2 & 0x8000) return undef(4)

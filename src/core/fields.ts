@@ -10,7 +10,7 @@ export interface Field {
 
 const NAMES: Record<string, string> = {
   d: 'Rd', D: 'Rd', n: 'Rn', m: 'Rm', t: 'Rt', u: 'Rt2', a: 'Ra', l: 'RdLo', h: 'RdHi', i: 'imm', o: 'op', c: 'cond', S: 'S',
-  y: 'shift', r: 'list', k: 'mask', P: 'P', U: 'U', W: 'W', L: 'L', j: 'J', s: 'sign', w: 'width-1', e: 'msb', f: 'sat', b: 'lsb', v: 'rot', g: 'Rs', B: 'B', z: 'H', x: 'SYSm', q: 'mask',
+  y: 'shift', r: 'list', k: 'mask', P: 'P', U: 'U', W: 'W', L: 'L', j: 'J', s: 'sign', w: 'width-1', e: 'msb', f: 'sat', b: 'lsb', A: 'Vd', N: 'Vn', M: 'Vm', E: 'D', F: 'N', G: 'M', Z: 'sz', v: 'rot', g: 'Rs', B: 'B', Q: 'Q', z: 'H', x: 'SYSm', q: 'mask',
 }
 
 /** First match wins, so special cases come before general ones. */
@@ -142,8 +142,39 @@ const compile = (layouts: string) => layouts.trim().split('\n').map((l) => l.rep
   return { text, mask: mask >>> 0, bits: bits >>> 0 }
 })
 
-const THUMB = compile(LAYOUTS)
-const ARM = compile(ARM_LAYOUTS)
+/** Shared by both states: `cccc` is the condition in ARM state and 1110 in Thumb state. */
+const VFP_LAYOUTS = `
+cccc111000ooNNNNtttt1010F0010000
+cccc11100ooLNNNNtttt1011F0010000
+cccc1110111L0001tttt101000010000
+cccc11101BQ0NNNNtttt1011F0B10000
+cccc1110UooLNNNNtttt1011Foo10000
+cccc11101E110oooAAAA101Zo1G0MMMM
+cccc11101E11o111AAAA101Zo1G0MMMM
+cccc11101E111o0oAAAA101Zo1G0MMMM
+cccc11101E111o1oAAAA101Zo1i0iiii
+cccc11101E11iiiiAAAA101Z0000iiii
+cccc1110oEooNNNNAAAA101ZFoG0MMMM
+cccc1100010Luuuutttt101Z00G1MMMM
+cccc110PUEWLnnnnAAAA101Ziiiiiiii
+`
+/** NEON, with `zzzz` for the top bits that differ between ARM and Thumb state. */
+const NEON_LAYOUTS = `
+zzzzzzzU1E000iiiAAAAoooo0QB1iiii
+zzzzzzzU1EiiiiiiAAAAooooiQG1MMMM
+zzzzzzz01E11NNNNAAAAiiiiFQG0MMMM
+zzzzzzz11E11ooooAAAA0oooooG0MMMM
+zzzzzzz11E11NNNNAAAA10iiFBG0MMMM
+zzzzzzz11E11iiiiAAAA11000QG0MMMM
+zzzzzzzU1EZZNNNNAAAAooooF1G0MMMM
+zzzzzzzU1EZZNNNNAAAAooooF0G0MMMM
+zzzzzzzU0EZZNNNNAAAAooooFQGBMMMM
+`
+const STRUCTURE = 'zzzzzzzzPEL0nnnnAAAAooooZZiimmmm'
+const neon = (top: string, structure: string) => [...NEON_LAYOUTS.trim().split('\n').map((l) => (top === 'arm' ? `1111001${l.slice(7)}` : `111U1111${l.slice(8)}`)), structure + STRUCTURE.slice(8)].join('\n') + '\n'
+
+const THUMB = compile(neon('thumb', '11111001') + LAYOUTS.trim() + '\n' + VFP_LAYOUTS.trim().replaceAll('cccc', '1110'))
+const ARM = compile(neon('arm', '11110100') + ARM_LAYOUTS.trim() + '\n' + VFP_LAYOUTS.trim())
 
 export function fieldsOf(raw: number, size: 2 | 4, arm = false): Field[] | null {
   const width = size * 8

@@ -1,9 +1,12 @@
-// Regenerates fixtures/encodings.json (Thumb, Cortex-M3) and encodings-arm.json (ARM, Cortex-A15): [source, hex bytes from GNU as + ld].
+// Regenerates fixtures/encodings.json (Thumb, Cortex-M3) and encodings-arm.json (ARM, Cortex-A15),
+// and the floating-point sets encodings-fp-thumb.json (Cortex-M7) and encodings-fp-arm.json (Cortex-A15),
+// and encodings-neon-arm.json and encodings-neon-thumb.json (Cortex-A15): [source, hex bytes from GNU as + ld].
 // Needs arm-none-eabi binutils. Usage: node tests/generate-encodings.mjs
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 
 let cases = []
 const add = (...xs) => cases.push(...xs)
@@ -79,17 +82,118 @@ add('ldr r0, =5', 'ldr r0, =0x1234', 'ldr r8, =0xff000000', 'ldr r0, =-1', 'ldr 
   'ldr r0, =f; bx r0; .thumb; .thumb_func; f: bx lr', 'ldr r0, =f; bx r0; .type f, %function; f: bx lr')
 const armCases = cases
 
+cases = []
+for (const m of ['vadd', 'vsub', 'vmul', 'vnmul', 'vdiv', 'vmla', 'vmls', 'vnmla', 'vnmls', 'vfma', 'vfms', 'vfnma', 'vfnms']) add(`${m}.f32 s0, s1, s2`, `${m}.f32 s31, s16, s17`, `${m}.f64 d0, d1, d2`, `${m}.f64 d15, d8, d9`)
+for (const m of ['vadd', 'vmul']) add(`${m}.f32 s4, s5`, `${m}.f64 d4, d5`)
+for (const m of ['vmov', 'vabs', 'vneg', 'vsqrt', 'vcmp', 'vcmpe']) add(`${m}.f32 s0, s1`, `${m}.f32 s31, s2`, `${m}.f64 d3, d12`)
+add('vcmp.f32 s3, #0.0', 'vcmpe.f64 d3, #0', 'vmov s0, s1', 'vmov.f32 s0, #1', 'vmov.f32 s1, #-0.125', 'vmov.f64 d1, #31.0', 'vmov s2, #2.5', 'vmov.f32 s5, #1.9375e0',
+  'vmov s1, r2', 'vmov r12, s31', 'vmov.f32 s0, r1', 'vmov.32 d3[1], r2', 'vmov.32 r2, d15[0]', 'vmov r0, r1, s3, s4', 'vmov s30, s31, r5, r6', 'vmov r0, r1, d9', 'vmov d9, r2, r3',
+  'vmrs apsr_nzcv, fpscr', 'vmrs r4, fpscr', 'vmsr fpscr, r5')
+for (const t of ['s32.f32', 'u32.f32', 'f32.s32', 'f32.u32']) add(`vcvt.${t} s1, s2`)
+add('vcvt.s32.f64 s1, d2', 'vcvt.u32.f64 s3, d4', 'vcvt.f64.s32 d5, s6', 'vcvt.f64.u32 d7, s9', 'vcvt.f32.f64 s1, d2', 'vcvt.f64.f32 d2, s1', 'vcvtr.s32.f32 s0, s1', 'vcvtr.u32.f64 s0, d1')
+for (const t of ['s16', 'u16', 's32', 'u32']) add(`vcvt.${t}.f32 s3, s3, #7`, `vcvt.f32.${t} s2, s2, #16`, `vcvt.f64.${t} d2, d2, #1`, `vcvt.${t}.f64 d9, d9, #15`)
+for (const m of ['vldr', 'vstr']) add(`${m} s0, [r1]`, `${m} s1, [r1, #1020]`, `${m} d1, [r1, #-1020]`, `${m}.32 s7, [sp, #4]`, `${m}.f64 d7, [r9, #8]`)
+for (const m of ['vldm', 'vstm', 'vldmia', 'vstmia']) add(`${m} r0, {s0-s3}`, `${m} r0!, {s5}`, `${m} r8!, {d2-d9}`, `${m} sp!, {s1, s2, s3}`)
+add('vldmdb r0!, {d0, d1}', 'vstmdb sp!, {s0-s31}', 'vpush {s16-s31}', 'vpop {d8-d15}', 'vpush {d3}', 'vpop {s7}',
+  'vldr s0, =0x3f800000', 'vldr s9, =0xc0400000', 'vldr s0, =0x3fc00001', 'vldr s0, x; vldr d1, x; nop; x: .word 1, 2', 'x: .word 1, 2; vldr d1, x', 'vldr s3, =x; nop; x: .word 0',
+  '.float 1.5, -0.1, 1e10, inf, 0e2.5, 1e-45, 16777219', '.double 1.5, -0.1, 1e300, -inf, 5e-324', '.single 3.14159265358979')
+const fpCases = cases
+const fpThumb = [...fpCases, 'itte gt; vaddgt.f32 s0, s1, s2; vmovgt s3, r0; vnegle.f32 s0, s0', 'it eq; vldreq s0, [r0]']
+const fpArm = [...fpCases, 'vaddgt.f32 s0, s1, s2', 'vmoveq s0, r1', 'vcvtne.s32.f32 s0, s1', 'vldrmi d0, [r1]', 'vcmpeq.f32 s0, s1', 'vcmpeeq.f32 s0, s1', 'vmlsls.f64 d0, d1, d2', 'vpushvs {d0}', 'vadd.f64 d16, d17, d31', 'vldmia r0, {d16-d31}', 'vmrsne apsr_nzcv, fpscr']
+
+cases = []
+const each = (names, types, f) => { for (const n of names.split(' ')) for (const t of types.split(' ')) add(...f(`${n}${t && '.'}${t}`, Number(/\d+$/.exec(t)?.[0] ?? 8))) }
+const SU3 = 's8 s16 s32 u8 u16 u32'
+const SU4 = `${SU3} s64 u64`
+const same = (m) => [`${m} d1, d18, d3`, `${m} q9, q2, q15`]
+each('vhadd vrhadd vhsub vcgt vcge vmax vmin vabd vaba vclt vcle', SU3, same)
+each('vqadd vqsub', SU4, same)
+each('vshl vqshl vrshl vqrshl', SU4, same)
+each('vadd vsub', 'i8 i16 i32 i64 f32', same)
+each('vmla vmls vmul vceq', 'i8 i16 i32 f32', same)
+each('vand vbic vorr vorn veor vbsl vbit vbif', '', same)
+each('vtst', '8 16 32', same)
+each('vfma vfms vcge vcgt vacge vacgt vaclt vacle vmax vmin vabd vrecps vrsqrts', 'f32', same)
+each('vqdmulh vqrdmulh', 's16 s32', (m) => [...same(m), `${m} q1, q2, d3[1]`])
+each('vmul', 'p8', same)
+each('vpmax vpmin', `${SU3} f32`, (m) => [`${m} d1, d18, d3`])
+each('vpadd', 'i8 i16 i32 f32', (m) => [`${m} d1, d18, d3`])
+add('vadd.i32 q1, q2', 'vadd.s16 d0, d1, d2', 'vand.u8 q0, q1, q2', 'vmul.u32 d1, d2, d3', 'vmov q1, q2', 'vmov.i32 d1, d2', 'vshl.i8 d1, #3', 'vqadd.s8 d1, d2')
+each('vaddl vsubl vabal vabdl vmlal vmlsl vmull', SU3, (m) => [`${m} q1, d18, d3`])
+each('vaddw vsubw', SU3, (m) => [`${m} q1, q9, d3`])
+each('vaddhn vraddhn vsubhn vrsubhn', 'i16 i32 i64', (m) => [`${m} d1, q9, q3`])
+each('vqdmlal vqdmlsl vqdmull', 's16 s32', (m) => [`${m} q1, d18, d3`, `${m} q1, d18, d3[1]`])
+each('vmull', 'p8', (m) => [`${m} q1, d18, d3`])
+each('vmla vmls vmul', 'i16 i32 f32', (m, b) => [`${m} d1, d18, d3[${64 / b - 1}]`, `${m} q9, q2, d7[1]`, `${m} d1, d2, d5[0]`])
+each('vmlal vmlsl vmull', 's16 s32 u16 u32', (m, b) => [`${m} q9, d2, d7[${64 / b - 1}]`, `${m} q1, d2, d4[0]`])
+add('vmul.f32 d1, d2, d15[1]', 'vext.8 d1, d2, d3, #7', 'vext.8 q1, q2, q3, #15', 'vext.16 q1, q2, q3, #3', 'vext.32 d1, d2, d3, #1', 'vext.8 q0, q1, #4')
+add('vtbl.8 d1, {d2}, d3', 'vtbl.8 d17, {d18-d19}, d20', 'vtbl.8 d1, {d2, d3, d4}, d5', 'vtbx.8 d1, {d4-d7}, d5', 'vtbx.8 d1, {d6}, d5')
+each('vdup', '8 16 32', (m, b) => [`${m} d1, d18[${64 / b - 1}]`, `${m} q9, d2[0]`, `${m} q9, r3`, `${m} d1, r12`])
+each('vrev64', '8 16 32', (m) => [`${m} d1, d18`, `${m} q9, q2`])
+each('vrev32', '8 16', (m) => [`${m} d1, d18`, `${m} q9, q2`])
+each('vrev16 vcnt vswp vmvn', '8', (m) => { const x = m.replace(/^(vswp|vmvn)\.8/, '$1'); return [`${x} d1, d18`, `${x} q9, q2`] })
+each('vpaddl vpadal', SU3, (m) => [`${m} d1, d18`, `${m} q9, q2`])
+each('vcls vqabs vqneg', 's8 s16 s32', (m) => [`${m} d1, d18`, `${m} q9, q2`])
+each('vabs vneg', 's8 s16 s32 f32', (m) => [`${m} d1, d18`, `${m} q9, q2`])
+each('vclz', 'i8 i16 i32', (m) => [`${m} d1, d18`, `${m} q9, q2`])
+each('vtrn vuzp vzip', '8 16 32', (m) => [`${m} d1, d18`, `${m} q9, q2`])
+each('vcgt vcge vceq vcle vclt', 's8 s16 s32 f32', (m) => { const x = m.replace(/(vceq\.)s/, '$1i'); return [`${x} d1, d18, #0`, `${x} q9, q2, #0`] })
+each('vmovn', 'i16 i32 i64', (m) => [`${m} d1, q9`])
+each('vqmovun', 's16 s32 s64', (m) => [`${m} d1, q9`])
+each('vqmovn', 's16 s32 s64 u16 u32 u64', (m) => [`${m} d1, q9`])
+each('vmovl', SU3, (m) => [`${m} q1, d18`])
+each('vshll', `${SU3} i8 i16 i32`, (m, b) => [`${m} q1, d18, #${b}`, ...(m.includes('.i') ? [] : [`${m} q1, d18, #1`, `${m} q1, d18, #${b - 1}`])])
+add('vcvt.f16.f32 d1, q9', 'vcvt.f32.f16 q1, d18')
+each('vrecpe vrsqrte', 'u32 f32', (m) => [`${m} d1, d18`, `${m} q9, q2`])
+for (const t of ['f32.s32', 'f32.u32', 's32.f32', 'u32.f32']) add(`vcvt.${t} d1, d18`, `vcvt.${t} q9, q2`, `vcvt.${t} d1, d18, #1`, `vcvt.${t} q9, q2, #32`)
+each('vshr vsra vrshr vrsra', SU4, (m, b) => [`${m} d1, d18, #1`, `${m} q9, q2, #${b}`, `${m} q9, q2, #${b / 2 + 1}`])
+each('vsri', '8 16 32 64', (m, b) => [`${m} d1, d18, #1`, `${m} q9, q2, #${b}`])
+each('vshl', 'i8 i16 i32 i64', (m, b) => [`${m} d1, d18, #0`, `${m} q9, q2, #${b - 1}`])
+each('vsli', '8 16 32 64', (m, b) => [`${m} d1, d18, #1`, `${m} q9, q2, #${b - 1}`])
+each('vqshlu', 's8 s16 s32 s64', (m, b) => [`${m} d1, d18, #0`, `${m} q9, q2, #${b - 1}`])
+each('vqshl', SU4, (m, b) => [`${m} d1, d18, #0`, `${m} q9, q2, #${b - 1}`])
+each('vshrn vrshrn', 'i16 i32 i64', (m, b) => [`${m} d1, q9, #1`, `${m} d1, q9, #${b / 2}`])
+each('vqshrun vqrshrun', 's16 s32 s64', (m, b) => [`${m} d1, q9, #1`, `${m} d1, q9, #${b / 2}`])
+each('vqshrn vqrshrn', 's16 s32 s64 u16 u32 u64', (m, b) => [`${m} d1, q9, #1`, `${m} d1, q9, #${b / 2}`])
+for (const v of ['0', '255', '0x1200', '0xab0000', '0xff000000', '0x12ff', '0x12ffff']) add(`vmov.i32 q9, #${v}`, `vmvn.i32 d1, #${v}`)
+for (const v of ['0x12', '0x1200']) add(`vmov.i16 q1, #${v}`, `vmvn.i16 d1, #${v}`, `vorr.i16 q1, #${v}`, `vbic.i16 d1, #${v}`)
+for (const v of ['0x12', '0x1200', '0x120000', '0x12000000']) add(`vorr.i32 q1, #${v}`, `vbic.i32 d1, #${v}`)
+add('vmov.i8 q1, #0xa5', 'vmov.i64 d1, #0xff00ff00ffff00ff', 'vmov.f32 q1, #1.0', 'vmov.f32 d1, #-0.125', 'vmov.f32 q1, #31.0', 'vmov.i32 q0, #0xffffffff', 'vmov.i64 q0, #0', 'vmov.i32 d0, #0xffffff00')
+add('vmov.8 d1[7], r2', 'vmov.16 d18[3], r2', 'vmov.s8 r2, d1[5]', 'vmov.u8 r2, d18[2]', 'vmov.s16 r2, d1[3]', 'vmov.u16 r2, d18[0]')
+for (const n of ['vld1', 'vst1']) {
+  each(n, '8 16 32 64', (m) => [`${m} {d1}, [r0]`, `${m} {d1, d2}, [r0:128]`, `${m} {q9}, [r0]!`, `${m} {d1-d3}, [r0:64]`, `${m} {d0-d3}, [r0:256], r2`, `${m} {q1, q2}, [sp]!`])
+  add(`${n}.8 {d1[7]}, [r0]`, `${n}.16 {d1[3]}, [r0:16]!`, `${n}.32 {d18[1]}, [r0:32], r3`, `${n}.32 {d1[0]}, [r0]`)
+}
+for (const n of ['vld2', 'vst2']) {
+  each(n, '8 16 32', (m) => [`${m} {d1, d2}, [r0]`, `${m} {d1, d3}, [r0:64]!`, `${m} {d0-d3}, [r0:256]`, `${m} {q1, q2}, [r0]!`])
+  add(`${n}.8 {d1[7], d2[7]}, [r0:16]`, `${n}.16 {d1[3], d3[3]}, [r0]!`, `${n}.32 {d1[1], d2[1]}, [r0:64]`, `${n}.32 {d1[1], d3[1]}, [r0]`)
+}
+for (const n of ['vld3', 'vst3']) {
+  each(n, '8 16 32', (m) => [`${m} {d1, d2, d3}, [r0]`, `${m} {d1, d3, d5}, [r0:64]!`])
+  add(`${n}.8 {d1[7], d2[7], d3[7]}, [r0]`, `${n}.16 {d1[2], d3[2], d5[2]}, [r0]!`, `${n}.32 {d1[1], d2[1], d3[1]}, [r0], r4`)
+}
+for (const n of ['vld4', 'vst4']) {
+  each(n, '8 16 32', (m) => [`${m} {d0-d3}, [r0]`, `${m} {d1, d3, d5, d7}, [r0:128]!`])
+  add(`${n}.8 {d0[7], d1[7], d2[7], d3[7]}, [r0:32]`, `${n}.16 {d1[2], d3[2], d5[2], d7[2]}, [r0:64]!`, `${n}.32 {d0[1], d1[1], d2[1], d3[1]}, [r0:128], r4`, `${n}.32 {d0[1], d1[1], d2[1], d3[1]}, [r0:64]`)
+}
+each('vld1', '8 16 32', (m, b) => [`${m} {d1[]}, [r0]`, `${m} {d1[], d2[]}, [r0]!`, ...(b > 8 ? [`${m} {d1[]}, [r0:${b}]`] : [])])
+each('vld2', '8 16 32', (m, b) => [`${m} {d1[], d2[]}, [r0]`, `${m} {d1[], d3[]}, [r0:${2 * b}]!`])
+each('vld3', '8 16 32', (m) => [`${m} {d1[], d2[], d3[]}, [r0]`, `${m} {d1[], d3[], d5[]}, [r0], r1`])
+each('vld4', '8 16 32', (m, b) => [`${m} {d0[], d1[], d2[], d3[]}, [r0]`, `${m} {d1[], d3[], d5[], d7[]}, [r0:${b === 32 ? 64 : 4 * b}]!`])
+add('vld4.32 {d0[], d1[], d2[], d3[]}, [r0:128]', 'vpush {q4-q7}', 'vpop {q1}', 'vldmia r0!, {q0, q1}')
+const neonCases = cases
+
 const dir = mkdtempSync(join(tmpdir(), 'enc-'))
 const label = (k) => `case_${k}`
-const run = (cmd, args) => execFileSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })
+const run = promisify(execFile)
 
-const assembleOne = (src, k, header) => {
+const assembleOne = async (src, k, header) => {
   const f = join(dir, label(k))
   writeFileSync(`${f}.s`, `.syntax unified\n${header}\n${src.replaceAll('; ', '\n')}\n`)
   try {
-    run('arm-none-eabi-as', ['-o', `${f}.o`, `${f}.s`])
-    run('arm-none-eabi-ld', ['-Ttext=0x8000', '-e', '0x8000', '-o', `${f}.elf`, `${f}.o`])
-    run('arm-none-eabi-objcopy', ['-O', 'binary', '-j', '.text', `${f}.elf`, `${f}.bin`])
+    await run('arm-none-eabi-as', ['-o', `${f}.o`, `${f}.s`])
+    await run('arm-none-eabi-ld', ['-Ttext=0x8000', '-e', '0x8000', '-o', `${f}.elf`, `${f}.o`])
+    await run('arm-none-eabi-objcopy', ['-O', 'binary', '-j', '.text', `${f}.elf`, `${f}.bin`])
     const b = readFileSync(`${f}.bin`)
     // Long padded programs are stored without their zero filler.
     return b.toString('hex').replace(/(00){64,}/g, (z) => `<${z.length / 2}>`)
@@ -97,8 +201,18 @@ const assembleOne = (src, k, header) => {
     return `error: ${String(e.stderr ?? e).split('\n').filter((l) => /Error/.test(l)).map((l) => l.replace(/^.*?Error: /, '')).join('; ')}`
   }
 }
-for (const [file, list, header] of [['encodings.json', thumb, '.cpu cortex-m3\n.thumb'], ['encodings-arm.json', armCases, '.cpu cortex-a15\n.arm']]) {
-  const out = [...new Set(list)].map((src, k) => [src, assembleOne(src, k, header)])
+for (const [file, list, header] of [
+  ['encodings.json', thumb, '.cpu cortex-m3\n.thumb'],
+  ['encodings-arm.json', armCases, '.cpu cortex-a15\n.arm'],
+  ['encodings-fp-thumb.json', fpThumb, '.cpu cortex-m7\n.fpu fpv5-d16\n.thumb'],
+  ['encodings-fp-arm.json', fpArm, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
+  ['encodings-neon-arm.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
+  ['encodings-neon-thumb.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.thumb'],
+]) {
+  const todo = [...new Set(list)]
+  const out = new Array(todo.length)
+  let next = 0
+  await Promise.all(Array.from({ length: 6 }, async () => { while (next < todo.length) { const k = next++; out[k] = [todo[k], await assembleOne(todo[k], k, header)] } }))
   writeFileSync(new URL(`./fixtures/${file}`, import.meta.url), `[\n${out.map((x) => JSON.stringify(x)).join(',\n')}\n]\n`)
   console.log(`${file}: ${out.length} cases, ${out.filter(([, h]) => h.startsWith('error')).length} rejected by as`)
 }

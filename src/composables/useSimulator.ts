@@ -41,6 +41,7 @@ const speed = ref(Infinity)
 const notice = ref('')
 const breakpointLines = ref<number[]>([])
 const previous = shallowRef(new Uint32Array(17))
+const previousFp = shallowRef<Uint32Array>(new Uint32Array(65))
 const memoryAddress = ref(RAM_BASE)
 
 let frame = 0
@@ -53,6 +54,7 @@ const snapshot = () => {
   s.set(machine.r)
   s[16] = machine.apsr
   previous.value = s
+  previousFp.value = machine.fpu.save()
 }
 
 function build(): void {
@@ -263,6 +265,6 @@ async function init(): Promise<void> {
 }
 
 export const useSimulator = () => ({
-  machine, tick, source, errors, program, running, speed, breakpointLines, previous, memoryAddress, rows, currentLine, status,
+  machine, tick, source, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
   init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

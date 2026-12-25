@@ -1,6 +1,6 @@
 import { SHIFT_NAMES } from './bits'
 import { AsmError, evaluate, type ExprEnv } from './expr'
-import type { Profile } from './machine'
+import type { FpuKind, Profile } from './machine'
 
 const REGS: Record<string, number> = { sp: 13, lr: 14, pc: 15, ip: 12, fp: 11, sl: 10, sb: 9 }
 for (let i = 0; i < 16; i++) REGS[`r${i}`] = i
@@ -10,6 +10,7 @@ export interface EncodeEnv extends ExprEnv {
   inIT: boolean
   /** ARMv7-M or ARMv7-A. */
   profile: Profile
+  fpu: FpuKind
   /** Address of the literal-pool slot for `ldr rd, =expr`. */
   literal(expr: string): number
 }

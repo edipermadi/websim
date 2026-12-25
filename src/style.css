@@ -77,6 +77,19 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .flag.on { background: var(--green-bg); color: var(--green); border-color: currentColor; }
 .flag.changed { box-shadow: 0 2px var(--copper); }
 .it { color: var(--copper); margin-left: 6px; }
+.reg-switch { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; padding: 0 6px; }
+.reg-switch button, .mini { min-height: 26px; padding: 1px 9px; font-family: var(--sans); font-size: 14px; }
+.reg-switch [aria-pressed='true'] { background: var(--green-bg); color: var(--green); border-color: currentColor; }
+.fregs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); grid-auto-flow: column; gap: 0 6px; font: 13px/1.55 var(--mono); }
+.qregs { display: grid; font: 13px/1.55 var(--mono); }
+.lanes { display: grid; gap: 0 8px; }
+.freg { display: grid; grid-template-columns: 2.6em minmax(0, 1fr); padding: 0 6px; border-radius: 4px; }
+.freg .reg-name { grid-row: auto; }
+.fval { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.freg.changed { background: var(--copper-bg); }
+.freg.changed .fval { color: var(--copper); font-weight: 600; }
+.exc { color: var(--muted); opacity: 0.7; font-size: 12px; }
+.exc.on { color: var(--copper); opacity: 1; font-weight: 600; }
 .state { margin-left: auto; color: var(--muted); font-family: var(--sans); font-size: 14px; }
 
 .inspector { padding: 10px 12px; min-height: 148px; }
@@ -150,6 +163,10 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
   .regs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }
   .bits { grid-template-columns: minmax(0, 1fr); }
   .flags { flex-wrap: wrap; }
+  .qregs { font-size: 12px; }
+  .qregs .freg { padding: 0; }
+  .lanes { gap: 0 2px; }
+  .fregs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); }
   button, select, input { min-height: 38px; }
   .controls button { padding: 4px 9px; }
 }

@@ -1,3 +1,5 @@
+import { NEON_BASES } from '../src/core/encoder-neon'
+import { describeOp } from '../src/reference'
 import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/core/assembler'
 import { CODE_BASE, Machine, RAM_BASE, STACK_TOP } from '../src/core/machine'
@@ -99,6 +101,109 @@ describe('instruction set selection', () => {
     const e = firstError(src)
     expect(e.message).toMatch(message)
     expect(e.line).toBe(line)
+  })
+})
+
+describe('floating point', () => {
+  const fpu = (src: string) => assemble(src).program!.fpu
+  it.each([
+    ['nop', 'none'], ['vadd.f32 s0, s1, s2', 'sp'], ['.cpu cortex-m4\nnop', 'sp'], ['.cpu cortex-m7\nnop', 'dp'], ['.arm\nnop', 'neon'],
+    ['.cpu cortex-m7\n.fpu fpv5-sp-d16\nnop', 'sp'], ['.cpu cortex-a15\n.fpu neon-vfpv4\nnop', 'neon'], ['.cpu cortex-a9\n.fpu vfpv3-d16\nnop', 'dp'], ['.cpu cortex-m3\nnop', 'none'],
+  ])('%j selects %s', (src, want) => { expect(fpu(src)).toBe(want) })
+
+  it.each([
+    ['.cpu cortex-m3\nvadd.f32 s0, s1, s2', 2, /no floating-point unit/],
+    ['vadd.f64 d0, d1, d2', 1, /no double-precision/],
+    ['.cpu cortex-m7\nvldr d16, [r0]', 2, /d0 to d15/],
+    ['vadd s0, s1, s2', 1, /needs a type/],
+    ['vadd.f32 d0, d1, d2', 1, /needs s registers/],
+    ['vmov.f32 s0, #0.1', 1, /cannot be encoded/],
+    ['vldr s0, =1.5', 1, /0x3fc00000 is 1.5/],
+    ['vpush {s0, s2}', 1, /consecutive/],
+    ['vcvt.f32 s0, s1', 1, /two types/],
+    ['vaddeq.f32 s0, s1, s2', 1, /needs an IT block/],
+    ['.float abc\nnop', 1, /not a decimal/],
+    ['.fpu fast\nnop', 1, /Unknown FPU/],
+  ])('reports %j', (src, line, message) => {
+    const e = firstError(src)
+    expect(e.message).toMatch(message)
+    expect(e.line).toBe(line)
+  })
+
+  it.each([['1.5', '1.5'], ['0.1', '0.1'], ['-0.0', '-0'], ['inf', 'inf'], ['1e-45', '1e-45'], ['16777216', '16777216'], ['3.4028235e38', '3.4028235e+38']])('prints .float %s as %s', (text, want) => {
+    expect(run(`vldr s0, x\nsvc #5\nbx lr\n.align 2\nx: .float ${text}`).output).toBe(want)
+  })
+  it('faults on vldr from an unaligned address', () => { expect(run('ldr r0, =0x20000001\nvldr s0, [r0]').stopped?.message).toMatch(/alignment/) })
+  it('undoes register and status changes', () => {
+    const m = load('vmov.f32 s0, #1.0\nvmov.f32 s1, #3.0\nvdiv.f32 s0, s0, s1\nnop')
+    m.step(); m.step(); m.step()
+    expect([m.fpu.single(0), m.fpu.fpscr]).toEqual([Math.fround(1 / 3), 16])
+    m.undo()
+    expect([m.fpu.single(0), m.fpu.fpscr]).toEqual([1, 0])
+  })
+  it('gives the same results on the fast path and the exact path', () => {
+    const src = (ixc: string) => `mov r0, #${ixc}\nvmsr fpscr, r0\nldr r1, =3000\nvmov.f32 s0, #1.0\nvmov.f32 s1, #3.0\nvldr s2, =0x3f8147ae\nl: vdiv.f32 s3, s0, s1\nvmla.f32 s0, s3, s2\nvsub.f32 s4, s0, s3\nvmul.f32 s0, s4, s2\nsubs r1, #1\nbne l\nvmrs r2, fpscr\nbx lr`
+    // The fast path needs the inexact flag to be set already.
+    const slow = run(src('0'))
+    const fast = run(src('16'))
+    expect([...fast.fpu.words]).toEqual([...slow.fpu.words])
+    expect(fast.r[2]).toBe(slow.r[2])
+  })
+})
+
+describe('NEON', () => {
+  const A15 = '.cpu cortex-a15\n'
+  it.each([
+    ['vadd.i32 q0, q1, q2', 1, /Cortex-M has no NEON/],
+    ['.cpu cortex-m7\nvld1.8 {d0}, [r0]', 2, /Cortex-M has no NEON/],
+    ['.cpu cortex-a9\n.fpu vfpv3-d16\nvadd.i32 q0, q1, q2', 3, /no NEON/],
+    [`${A15}vaddeq.i32 q0, q1, q2`, 2, /condition/],
+    [`${A15}vadd.i32 q0, d1, d2`, 2, /do not fit/],
+    [`${A15}vadd q0, q1, q2`, 2, /needs a type/],
+    [`${A15}vhadd.f32 q0, q1, q2`, 2, /does not support .f32/],
+    [`${A15}vpadd.i32 q0, q1, q2`, 2, /do not fit/],
+    [`${A15}vshr.u8 d0, d1, #9`, 2, /1 to 8/],
+    [`${A15}vmov.i32 q0, #0x1234`, 2, /cannot be encoded/],
+    [`${A15}vmov.f32 q0, #abc`, 2, /cannot be encoded|number/],
+    [`${A15}vmla.i16 q0, q1, d8[0]`, 2, /d0 to d7/],
+    [`${A15}vdup.32 q0, d1[2]`, 2, /Lane 2 does not exist/],
+    [`${A15}vld1.8 {d0, d3}, [r0]`, 2, /consecutive/],
+    [`${A15}vld2.8 {d0, d1, d2}, [r0]`, 2, /cannot transfer/],
+    [`${A15}vld1.8 {d0}, [r0:128]`, 2, /Alignment/],
+    [`${A15}vld1.8 {d0}, [r0], #8`, 2, /use !/],
+    [`${A15}vadd.i32 q0, q1, q16`, 2, /do not fit/],
+    [`${A15}vadd.i32`, 2, /./],
+    [`${A15}vld1.8`, 2, /./],
+  ])('reports %j', (src, line, message) => {
+    const e = firstError(src)
+    expect(e.message).toMatch(message)
+    expect(e.line).toBe(line)
+  })
+
+  // Results checked against QEMU, which random inputs rarely reach.
+  it.each([
+    ['0x7e800000', '0x0', 0x08], ['0xff7fffff', '0x80000000', 0x08], ['0x7f800000', '0x0', 0], ['0x80000001', '0xff800000', 0x82], ['0x7f800001', '0x7fc00000', 1], ['0x3f800000', '0x3f7f8000', 0], ['0x7e7fffff', '0x800000', 0],
+  ])('vrecpe.f32 of %s is %s', (x, want, flags) => {
+    const m = run(`${A15}ldr r0, =${x}\nvdup.32 d0, r0\nvrecpe.f32 d1, d0\nvmov.32 r0, d1[0]\nvmrs r1, fpscr`)
+    expect('0x' + m.r[0].toString(16)).toBe(want)
+    expect(m.r[1]).toBe(flags)
+  })
+  it('honours the requested alignment', () => {
+    expect(run(`${A15}ldr r0, =0x20000004\nvld1.32 {d0}, [r0:64]`).stopped?.message).toMatch(/Alignment fault/)
+    expect(run(`${A15}ldr r0, =0x20000001\nvld1.8 {d0}, [r0]\nbx lr`).stopped?.message).not.toMatch(/fault/)
+  })
+  it('undoes a load, its write-back and the lanes', () => {
+    const m = new Machine()
+    m.load(assemble(`${A15}ldr r0, =0x20000000\nvmov.i8 q0, #5\nvst1.8 {q0}, [r0]!\nvld2.8 {d2-d3}, [r0]!`).program!)
+    m.step(); m.step()
+    const before = [m.r[0], m.fpu.save().join(), m.peek(0x20000000)]
+    m.step(); m.step()
+    expect(m.peek(0x20000000)).toBe(5)
+    m.undo(); m.undo()
+    expect([m.r[0], m.fpu.save().join(), m.peek(0x20000000)]).toEqual(before)
+  })
+  it('describes every instruction', () => {
+    for (const base of NEON_BASES.filter((b) => !['vaclt', 'vacle'].includes(b))) expect(describeOp(base), base).not.toMatch(/Undefined/)
   })
 })
 

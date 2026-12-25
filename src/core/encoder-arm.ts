@@ -1,4 +1,6 @@
 import { SHIFT_NAMES, encodeArmImm, hex } from './bits'
+import { encodeNeon, isNeon } from './encoder-neon'
+import { encodeVfp } from './encoder-vfp'
 import type { Mnemonic } from './encoder'
 import { AsmError, evaluate } from './expr'
 import { popcount } from './machine'
@@ -70,6 +72,12 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     if (d & 3) fail('Branch target is not word aligned')
     return out(op | ((d >> 2) & 0xffffff))
   }
+
+  if (base[0] === 'v' && isNeon(m, ops, env.profile)) {
+    const { word, conditional } = encodeNeon(m, ops, env)
+    return conditional ? out(word) : uncond(word)
+  }
+  if (base[0] === 'v') return out(encodeVfp(m, ops, env, true))
 
   switch (base) {
     case 'and': case 'eor': case 'sub': case 'rsb': case 'add': case 'adc': case 'sbc': case 'rsc': case 'orr': case 'bic': {

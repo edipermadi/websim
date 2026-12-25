@@ -26,11 +26,11 @@ const language = StreamLanguage.define<{ block: boolean }>({
     if (s.match('//') || s.peek() === '@' || (s.peek() === '#' && !s.string.slice(0, s.pos).trim())) { s.skipToEnd(); return 'comment' }
     if (s.match(/^"(\\.|[^"\\])*"?/) || s.match(/^'(\\.|[^\\])'?/)) return 'string'
     if (s.match(/^[\w.$]+:/)) return 'labelName'
-    if (s.match(/^\.[A-Za-z][\w.]*/)) return 'meta'
+    if (s.match(/^\.(cpu|arch|fpu)\s+[^\s@;]+/i) || s.match(/^\.[A-Za-z][\w.]*/)) return 'meta'
     if (s.match(/^#?-?(0[xX][\da-fA-F]+|0[bB][01]+|\d+)\b/)) return 'number'
     const w = s.match(/^[A-Za-z_$][\w.$]*/) as RegExpMatchArray | null
     if (w) {
-      if (regNumber(w[0]) >= 0) return 'variableName'
+      if (regNumber(w[0]) >= 0 || /^([sd]([12]?\d|3[01])|q(\d|1[0-5]))$/i.test(w[0])) return 'variableName'
       return parseMnemonic(w[0]) || /^it[te]{0,3}$/i.test(w[0]) ? 'keyword' : null
     }
     s.next()

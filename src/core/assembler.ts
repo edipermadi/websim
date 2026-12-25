@@ -1,9 +1,10 @@
 import { COND_NAMES } from './bits'
+import { doubleBits, singleBits } from './vfp'
 import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './encoder'
 import { regNumber, type EncodeEnv } from './operands'
 import { encodeArm } from './encoder-arm'
 import { AsmError, evaluate, parseString, splitOperands, type ExprEnv } from './expr'
-import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image, type Profile } from './machine'
+import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type FpuKind, type Image, type Profile } from './machine'
 
 export interface Diagnostic { line: number; message: string }
 
@@ -43,7 +44,7 @@ interface Statement {
   operands?: string[]
 }
 
-const IGNORED = new Set(('.syntax .cpu .arch .global .globl .extern .type .size .func .endfunc .file .ident .fpu ' +
+const IGNORED = new Set(('.syntax .cpu .arch .global .globl .extern .type .size .func .endfunc .file .ident ' +
   '.eabi_attribute .weak .fnstart .fnend .cantunwind .loc .arch_extension').split(' '))
 
 /** Removes comments while keeping line structure, and splits on `;`. */
@@ -109,6 +110,34 @@ function distance(a: string, b: string): number {
   return row[b.length]
 }
 
+function parseReal(text: string): number {
+  const t = text.replace(/^([+-]?)0[efdr](?=[+-]?[\d.])/i, '$1')
+  const m = /^([+-]?)(inf(?:inity)?|nan)$/i.exec(t)
+  if (m) return /nan/i.test(m[2]) ? NaN : m[1] === '-' ? -Infinity : Infinity
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(t)) throw new AsmError(`"${text}" is not a decimal number`)
+  return Number(t)
+}
+
+/** From `.fpu` if present, else what the named CPU usually has, else whatever the code needs. */
+function chooseFpu(statements: Statement[], profile: Profile, errors: Diagnostic[]): FpuKind {
+  let kind: FpuKind | null = null
+  for (const st of statements) {
+    if (st.op !== '.fpu') continue
+    const name = st.args.toLowerCase()
+    if (/^(fpv\d-sp-d16|vfpv\dxd(-d16)?(-fp16)?)$/.test(name)) kind = 'sp'
+    else if (/^(neon|crypto)/.test(name)) kind = 'neon'
+    else if (/^(fpv5-d16|vfp|fp-armv8)/.test(name)) kind = 'dp'
+    else if (/^soft/.test(name)) kind = 'none'
+    else errors.push({ line: st.line, message: `Unknown FPU "${st.args}" (for example fpv4-sp-d16 or neon-vfpv4)` })
+  }
+  if (kind === 'neon' && profile === 'm') return 'dp'
+  if (kind) return kind
+  if (profile === 'a') return 'neon'
+  const cpu = statements.findLast((st) => st.op === '.cpu' || st.op === '.arch')?.args.toLowerCase()
+  if (cpu) return /m7|m55|m85/.test(cpu) ? 'dp' : /m4|m33|m35|armv7e-m|armv8-m\.main/.test(cpu) ? 'sp' : 'none'
+  return statements.some((st) => /^v[a-z]/.test(st.op)) ? 'sp' : 'none'
+}
+
 function stateAfter(st: Statement, arm: boolean): boolean {
   if (st.op === '.arm') return true
   if (st.op === '.thumb' || st.op === '.thumb_func') return false
@@ -123,7 +152,7 @@ function chooseProfile(statements: Statement[], errors: Diagnostic[]): Profile {
     const name = st.args.toLowerCase()
     if (/^(cortex-m|armv[678]e?s?-?m)/.test(name)) named = 'm'
     else if (/^(cortex-a|cortex-r|arm\d|armv\d)/.test(name)) named = 'a'
-    else errors.push({ line: st.line, message: `Unknown ${st.op.slice(1)} "${st.args}" (for example cortex-m3 or cortex-a15)` })
+    else errors.push({ line: st.line, message: `Unknown ${st.op.slice(1)} "${st.args}" (for example cortex-m4 or cortex-a15)` })
   }
   const armCode = statements.find((st) => stateAfter(st, false))
   if (named === 'm' && armCode) errors.push({ line: armCode.line, message: 'Cortex-M cores only run Thumb code; use .cpu cortex-a15 for ARM instructions' })
@@ -138,6 +167,7 @@ export function assemble(source: string): AssembleResult {
   const defined = new Map<string, number>()
 
   const profile = chooseProfile(statements, errors)
+  const fpu = chooseFpu(statements, profile, errors)
   /** Which labels name ARM code, to catch calls that would need a state change. */
   const armLabels = new Map<string, boolean>()
   // Like GNU as, an ARMv7-A target starts in ARM state when the source names its CPU.
@@ -288,10 +318,18 @@ export function assemble(source: string): AssembleResult {
           else throw new AsmError(`Unknown section "${name}" (use .text, .rodata, .data or .bss)`)
           return
         }
-        case '.thumb_func': case '.equ': case '.set': case '.equiv': return
+        case '.fpu': case '.thumb_func': case '.equ': case '.set': case '.equiv': return
         case '.word': case '.long': case '.int': case '.4byte': data(st, 4); return
         case '.hword': case '.short': case '.half': case '.2byte': data(st, 2); return
         case '.byte': data(st, 1); return
+        case '.float': case '.single': case '.double':
+          if (!args.length) throw new AsmError(`${st.op} needs at least one value`)
+          for (const a of args) {
+            const v = parseReal(a)
+            if (st.op === '.double') { const b = doubleBits(v); emit(Number(b & 0xffffffffn), 4); emit(Number(b >> 32n), 4) }
+            else emit(Number(singleBits(v)), 4)
+          }
+          return
         case '.ascii': for (const a of args) for (const b of parseString(a)) emit(b, 1); return
         case '.asciz': case '.string': for (const a of args) { for (const b of parseString(a)) emit(b, 1); emit(0, 1) } return
         case '.space': case '.skip': case '.zero': fill(num(0), num(1, 0)); return
@@ -356,6 +394,7 @@ export function assemble(source: string): AssembleResult {
           ...env(),
           inIT,
           profile,
+          fpu,
           literal: (expr) => {
             evaluate(expr, env(true))
             if (!pool.includes(expr)) pool.push(expr)
@@ -426,7 +465,7 @@ export function assemble(source: string): AssembleResult {
   const entry = entryName ? symbols.get(entryName)! : CODE_BASE
   const entryThumb = !(entryName ? armLabels.get(entryName) : statements.find((st) => st.mnemonic)?.arm)
   return {
-    program: { code: Uint8Array.from(text), data: Uint8Array.from([...data]), entry, profile, entryThumb, symbols, listing: result.listing, lineOf: result.lineOf },
+    program: { code: Uint8Array.from(text), data: Uint8Array.from([...data]), entry, profile, fpu, entryThumb, symbols, listing: result.listing, lineOf: result.lineOf },
     errors: [],
   }
 }

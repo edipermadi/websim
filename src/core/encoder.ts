@@ -1,4 +1,6 @@
 import { COND_NAMES, SHIFT_NAMES, encodeImm, hex } from './bits'
+import { NEON_BASES, encodeNeon, isNeon } from './encoder-neon'
+import { VFP_BASES, encodeVfp } from './encoder-vfp'
 import { AsmError, evaluate } from './expr'
 import { popcount } from './machine'
 import { operandReader, regNumber, type EncodeEnv, type Shift } from './operands'
@@ -9,6 +11,8 @@ export interface Mnemonic {
   s: boolean
   cond: number
   width: '' | 'n' | 'w'
+  /** Data types of a floating-point instruction, such as `.f32`. */
+  types: string
 }
 
 const S_BASES = 'and eor lsl lsr asr ror rrx adc sbc rsb rsc neg orr orn bic mvn mul mla umull smull umlal smlal add sub mov'.split(' ')
@@ -18,7 +22,7 @@ const PLAIN_BASES = ('tst teq cmp cmn addw subw movw movt adr mls udiv sdiv ' +
   'ldrex ldrexb ldrexh strex strexb strexh clrex pld pli ' +
   'ldm ldmia ldmfd ldmdb ldmea ldmib ldmed ldmda ldmfa stm stmia stmea stmdb stmfd stmib stmfa stmda stmed push pop ' +
   'b bl bx blx cbz cbnz tbb tbh svc bkpt udf nop yield wfe wfi sev dmb dsb isb mrs msr cpsid cpsie').split(' ')
-export const ALL_BASES = [...S_BASES, ...PLAIN_BASES]
+export const ALL_BASES = [...S_BASES, ...PLAIN_BASES, ...new Set([...VFP_BASES, ...NEON_BASES])]
 const S_SET = new Set(S_BASES)
 const BY_LENGTH = [...ALL_BASES].sort((a, b) => b.length - a.length)
 
@@ -38,6 +42,8 @@ export function parseMnemonic(text: string): Mnemonic | null {
 }
 
 function split(text: string): Mnemonic | null {
+  const v = /^(v[a-z]+\d*[a-z]*)((?:\.[a-z]?\d+)+)$/.exec(text)
+  if (v) { const m = split(v[1]); return m && { ...m, types: v[2] } }
   const w = /^(.*)\.([nw])$/.exec(text)
   const body = w ? w[1] : text
   const width = (w ? w[2] : '') as Mnemonic['width']
@@ -47,7 +53,7 @@ function split(text: string): Mnemonic | null {
     let s = false
     if (rest[0] === 's' && S_SET.has(base)) { s = true; rest = rest.slice(1) }
     const cond = rest === '' ? 14 : condIndex(rest)
-    if (cond >= 0) return { base, s, cond, width }
+    if (cond >= 0) return { base, s, cond, width, types: '' }
   }
   return null
 }
@@ -120,6 +126,17 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     noPC(rd, rm)
     if (dpNarrow && low(rd, rm) && type < 3 && !(inIT && type === 0 && amount === 0)) return narrow((type << 11) | ((amount & 31) << 6) | (rm << 3) | rd)
     return shiftedReg(2, s, 15, rd, rm, { type, amount: amount & 31, reg: -1 })
+  }
+
+  if (base[0] === 'v' && isNeon(m, ops, env.profile)) {
+    const { word, conditional } = encodeNeon(m, ops, env)
+    if (conditional) return wide((word | 0xe0000000) >>> 16, word)
+    const top = word >>> 24
+    return wide(((top === 0xf4 ? 0xf9 : top === 0xf3 ? 0xff : 0xef) << 8) | ((word >>> 16) & 0xff), word)
+  }
+  if (base[0] === 'v') {
+    const word = encodeVfp(m, ops, env, false) | 0xe0000000
+    return wide(word >>> 16, word)
   }
 
   switch (base) {

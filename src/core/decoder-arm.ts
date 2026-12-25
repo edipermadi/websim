@@ -1,4 +1,6 @@
 import { ror32, signExtend } from './bits'
+import { decodeNeon } from './decoder-neon'
+import { decodeVfp } from './decoder-vfp'
 import { immShift, make as makeThumb, type Instr } from './decoder'
 
 const make = (op: string, f: Partial<Instr> = {}): Instr => makeThumb(op, 4, { arm: true, ...f })
@@ -16,6 +18,7 @@ export function decodeArm(w: number): Instr {
 }
 
 function unconditional(w: number): Instr {
+  if ((w & 0x0e000000) === 0x02000000 || (w & 0x0f100000) === 0x04000000) return decodeNeon(w >>> 0, make)
   const rn = (w >>> 16) & 15
   if ((w & 0x0e000000) === 0x0a000000) return make('blx', { useImm: true, imm: signExtend(w & 0xffffff, 24) * 4 + ((w >>> 23) & 2) })
   const barrier = ({ 1: 'clrex', 4: 'dsb', 5: 'dmb', 6: 'isb' } as Record<number, string>)[(w >>> 4) & 15]
@@ -82,7 +85,8 @@ function conditional(w: number): Instr {
       return make((L ? 'ldm' : 'stm') + mode, { rn, list, wback })
     }
     case 5: return make(w & 0x01000000 ? 'bl' : 'b', { imm: signExtend(w & 0xffffff, 24) * 4 })
-    case 7: return w & 0x01000000 ? make('svc', { imm: w & 0xffffff }) : undef()
+    case 6: return decodeVfp(w, true)
+    case 7: return w & 0x01000000 ? make('svc', { imm: w & 0xffffff }) : decodeVfp(w, true)
     default: return undef()
   }
 }
