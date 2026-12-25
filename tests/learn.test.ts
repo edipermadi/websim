@@ -17,9 +17,12 @@ import { examples } from '../src/examples'
 import { runExample } from '../src/thumb2'
 import { ARM } from '../src/arm/book'
 import { THUMB } from '../src/thumb2/names'
+import type { Lesson } from '../src/learn/types'
+import { USES } from '../src/learn/uses'
 import type { Block } from '../src/thumb2/types'
 
 const strings = (b: Block): string[] => (typeof b === 'string' ? [b] : 'table' in b ? b.table.flat() : 'list' in b ? b.list : [])
+const blocksOf = (l: Lesson) => [...l.blocks, ...(l.uses ?? [])]
 const exercise = (id: string) => EXERCISES.find((x) => x.id === id)!
 /** The solution of an exercise with a part replaced. */
 const altered = (id: string, from: string | RegExp, to: string) => {
@@ -36,7 +39,7 @@ describe('course', () => {
   it('has unique names and working links', () => {
     for (const ids of [LESSONS.map((l) => l.id), EXERCISES.map((x) => x.id)]) expect(new Set(ids).size).toBe(ids.length)
     for (const l of LESSONS) {
-      const text = [l.goal, ...l.blocks.flatMap(strings), ...l.quiz.flat(), ...l.exercises.flatMap((x) => [x.task, x.hint])]
+      const text = [l.goal, ...blocksOf(l).flatMap(strings), ...l.quiz.flat(), ...l.exercises.flatMap((x) => [x.task, x.hint])]
       for (const t of text) {
         expect(t.split('`').length % 2, `backticks in ${l.id}: ${t}`).toBe(1)
         expect(t, 'code inside bold text').not.toMatch(/\*\*[^*]*`[^*]*\*\*(?=[ .,]|$)/)
@@ -44,6 +47,10 @@ describe('course', () => {
         for (const m of t.matchAll(/example "([^"]+)"/g)) expect(examples.map((e) => e.title), l.id).toContain(m[1])
       }
     }
+  })
+  it('shows a use case before the exercises', () => {
+    expect(LESSONS.filter((l) => l.exercises.length && !l.uses).map((l) => l.id)).toEqual([])
+    expect(Object.keys(USES).filter((id) => !LESSONS.some((l) => l.id === id))).toEqual([])
   })
   it('teaches every instruction of both references', () => {
     // These cannot do anything here: they stop the program, or need a coprocessor that user code cannot reach.
@@ -53,7 +60,7 @@ describe('course', () => {
     const named = new Set<string>()
     for (const l of lessons) {
       const neon = l.id.startsWith('neon-')
-      const programs = [...l.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : [])), ...l.exercises.map((x) => x.solution)]
+      const programs = [...blocksOf(l).flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : [])), ...l.exercises.map((x) => x.solution)]
       for (const line of programs.join('\n').split('\n')) {
         const word = /^\s+([a-z][\w.]*)/.exec(line)
         if (!word) continue
@@ -63,14 +70,14 @@ describe('course', () => {
           if (found) run.add(found.id)
         }
       }
-      for (const t of l.blocks.flatMap(strings)) for (const m of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (m[1] ?? m[2]).match(/[a-z][a-z0-9]*/g) ?? []) named.add(w)
+      for (const t of blocksOf(l).flatMap(strings)) for (const m of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (m[1] ?? m[2]).match(/[a-z][a-z0-9]*/g) ?? []) named.add(w)
     }
     const articles = [...THUMB.articles, ...ARM.articles]
     expect([...new Set(articles.map((x) => x.id))].filter((id) => !run.has(id) && !onlyExplained.includes(id))).toEqual([])
     expect([...new Set(articles.flatMap((x) => x.names))].filter((n) => !named.has(n) && !named.has(`${n}s`))).toEqual([])
   })
   it.each(LESSONS.map((l) => [l.id, l] as const))('programs in %s print what they say', (_id, l) => {
-    for (const b of l.blocks) {
+    for (const b of blocksOf(l)) {
       if (typeof b !== 'object' || !('code' in b)) continue
       if (!b.run) { expect(b.code).not.toMatch(/\bsvc\b/); continue }
       const r = runExample(`${b.code}\n`)
@@ -79,7 +86,7 @@ describe('course', () => {
     }
   })
   it.each(LESSONS.map((l) => [l.id, l] as const))('comments in %s give the right values', (_id, l) => {
-    for (const source of [...l.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : [])), ...l.exercises.map((x) => x.solution)]) {
+    for (const source of [...blocksOf(l).flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : [])), ...l.exercises.map((x) => x.solution)]) {
       if (!/@ [rsdq]\d+ = [-\d]/.test(source)) continue
       const { program } = assemble(source)
       const m = new Machine()
@@ -274,6 +281,17 @@ describe('course', () => {
     const b = LESSONS.find((l) => l.id === 'code-size')!.blocks.find((b) => typeof b === 'object' && 'code' in b) as { code: string }
     for (const [, line, bits] of b.code.matchAll(/^ +(.*?) +@ (\d+) bits/gm)) expect(assemble(`${line}\n`).program!.code.length * 8, line).toBe(+bits)
     expect(THUMB.articles.find((x) => x.id === 'add')!.forms.length).toBe(9)
+    const bytes = (source: string) => assemble(`${source}\n`).program!.code.length
+    const constants = LESSONS.find((l) => l.id === 'constants')!.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b ? [...b.code.matchAll(/^ +(.*?) +@ (\d) bytes$/gm)] : []))
+    expect(constants.length).toBe(6)
+    for (const [, line, n] of constants) expect(bytes(line), line).toBe(+n)
+    // The pool counts from an even start: a 2-byte ldr is followed by 2 bytes of padding, which other code would fill.
+    expect(bytes('nop\nldr r0, =0x12345678') - 2).toBe(6)
+    expect(bytes('nop\nldr r0, =0x12345678\nldr r1, =0x12345678\nldr r2, =0x12345678') - 2).toBe(10)
+    expect(bytes('ldr r8, =0x12345678')).toBe(8)
+    expect(bytes('ldr r0, =200')).toBe(4)
+    expect(bytes('mov r0, #1000')).toBe(4)
+    expect(bytes('.arm\n.cpu cortex-a15\nldr r0, =0x1234')).toBe(8)
   })
   it('lines up code', () => { expect(layout("movs r0, #1 @ one\nx:\nwfi  @ sleep\n.data")).toBe('        movs    r0, #1          @ one\nx:\n        wfi                     @ sleep\n.data') })
 })

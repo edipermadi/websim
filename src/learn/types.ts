@@ -46,5 +46,5 @@ export interface Exercise {
   /** The most bytes the function may take. */
   bytes?: number
 }
-export interface Lesson { id: string; title: string; goal: string; blocks: Block[]; quiz: [question: string, answer: string][]; exercises: Exercise[]; /** About ARM state: links lead to the ARM reference. */ arm?: boolean }
+export interface Lesson { id: string; title: string; goal: string; blocks: Block[]; /** Where real programs need this. */ uses?: Block[]; quiz: [question: string, answer: string][]; exercises: Exercise[]; /** About ARM state: links lead to the ARM reference. */ arm?: boolean }
 export interface Unit { title: string; lessons: Lesson[] }

@@ -4,10 +4,10 @@ import type { Lesson, Unit } from './types'
 /** What the first units leave out of the integer instruction set. */
 export const INTEGER_UNIT: Unit = { title: 'The rest of the integer set', lessons: [
   lesson('making-values', 'Making values and addresses', 'Build any constant or address, and know what each way costs.', [
-    'You have used `ldr r0, =value` for large constants. It is a request to the assembler, not an instruction. This lesson shows the instructions behind it, and some relatives.',
+    'The lesson "Loading constants" showed how to choose between an immediate, two halves and the literal pool. This one takes a closer look at the instructions, and adds some relatives.',
     '**Two halves.** [[movw]] writes the low 16 bits of a register and clears the rest. [[movt]], "move top", writes the high 16 bits and keeps the low ones. Together they make any 32-bit value:',
     demo('movw r0, #0x5678        @ r0 = 0x00005678\nmovt r0, #0x1234        @ r0 = 0x12345678\nmovt r0, #0             @ r0 = 0x00005678\nsvc #0'),
-    'The order matters, because `movw` clears the top half. The pair takes 8 bytes. `ldr r0, =value` takes 2 or 4 bytes for the load and 4 for the value, but it reads memory. Compilers for Cortex-M mostly choose the pair.',
+    'The order matters, because `movw` clears the top half. The last line shows another use: `movt` with 0 clears just the upper half.',
     '**Patterns.** [[mvn]] writes the inverse of its operand, so it reaches constants such as `0xffffff00`. [[orn]] is "or not": it sets every bit that is **0** in the mask. It is to [[orr]] what [[bic]] is to [[and]].',
     demo('mvn r0, #0xff           @ r0 = 0xffffff00\nmovs r1, #0x12\norn r0, r1, #0xff       @ r0 = 0xffffff12\nsvc #0'),
     '**Addresses in the code.** [[adr]] computes the address of a label that is near, by adding a distance to `pc`. It needs no constant in memory. It works for tables placed in the code, not for `.data`, which is too far away.',

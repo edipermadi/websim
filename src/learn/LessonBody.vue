@@ -18,6 +18,11 @@ provide(BOOK_URL, `../${book.path}/`)
 <template>
   <TextBlocks :blocks="lesson.blocks" />
 
+  <template v-if="lesson.uses">
+    <h2>Use case</h2>
+    <TextBlocks :blocks="lesson.uses" />
+  </template>
+
   <template v-if="lesson.quiz.length">
     <h2>Check yourself</h2>
     <p>Answer each question in your head before you open it.</p>

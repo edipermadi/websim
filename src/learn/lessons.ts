@@ -9,6 +9,7 @@ import MAIN from './qemu/main.s?raw'
 import STARTUP from './qemu/startup.s?raw'
 import { NEON_UNIT } from './neon-lessons'
 import type { Unit } from './types'
+import { USES } from './uses'
 
 /** The course. Links lead to the Thumb-2 reference, and in the ARM unit to the ARM one. Every program, exercise and solution here is run by the tests. */
 export const UNITS: Unit[] = [
@@ -217,6 +218,54 @@ export const UNITS: Unit[] = [
       { id: 'total', title: 'Price times quantity', task: 'Load the words `price` and `quantity`, multiply them, and store the product in `total`. The check tries other values.', hint: 'Load an address with `=`, then the value with `[ ]`. You need this three times.', trials: [{ words: { total: 84 } }, { set: { price: 250, quantity: 4 }, words: { total: 1000 } }, { set: { price: 99, quantity: 0 }, words: { total: 0 } }],
         starter: layout('@ your code here\n\nsvc #0\n\n.data\nprice:    .word 12\nquantity: .word 7\ntotal:    .word 1') + '\n', solution: layout('ldr r1, =price\nldr r0, [r1]\nldr r1, =quantity\nldr r2, [r1]\nmul r0, r0, r2\nldr r1, =total\nstr r0, [r1]\nsvc #0\n\n.data\nprice:    .word 12\nquantity: .word 7\ntotal:    .word 1') + '\n' },
       task({ id: 'swap', title: 'Swap two words', task: '`r0` and `r1` are the addresses of two words. Exchange the words.', hint: 'Load both words into `r2` and `r3` before you store anything.', call: 'swap', doc: 'exchange the words at the addresses r0 and r1', sample: 'ldr r0, =first\nldr r1, =second', then: 'ldr r1, =first\nldr r0, [r1]\nsvc #2                  @ should print 222', body: 'ldr r2, [r0]\nldr r3, [r1]\nstr r3, [r0]\nstr r2, [r1]\nbx lr', extra: '.data\nfirst:  .word 111\nsecond: .word 222', cases: [{ args: [[111], [222]], after: { 0: [222], 1: [111] } }, { args: [[-1], [0]], after: { 0: [0], 1: [-1] } }] }),
+    ]),
+    lesson('constants', 'Loading constants', 'Choose between an immediate, a shifted immediate, two halves and the literal pool.', [
+      'An instruction has 16 or 32 bits, and some of them must say what to do. So a 32-bit constant can never fit inside one. ARM offers four ways around this. Which one to use depends on the **value**.',
+      { table: [['Way', 'Holds', 'Takes', 'Example'],
+        ['1. Immediate', '0 to 255', '2 bytes', '`movs r0, #200`'],
+        ['2. Shifted or repeated immediate', '8 bits at any position, or a repeated byte', '4 bytes', '`mov r0, #0xab0000`'],
+        ['3. Low and high half', '`movw`: 0 to 65535. With `movt`: anything', '4 or 8 bytes', '`movw r0, #0x5678` and `movt r0, #0x1234`'],
+        ['4. Literal pool', 'anything, also addresses', '2 or 4 bytes, and 4 for the value', '`ldr r0, =0x12345678`']] },
+      '**1. Immediate.** The value stands in the instruction itself. For 0 to 255 in `r0` to `r7`, `movs` is the shortest and best choice. It changes the flags, though. If you still need them, write `mov`, which takes 4 bytes.',
+      '**2. Shifted immediate.** The instruction stores 8 bits and a position. This suits masks and round hexadecimal numbers. Look at the binary digits: if all the ones lie within 8 neighbouring places, the constant fits. So `0xab0000` and `0x3fc00` do, but `0x10001` is too wide for it.',
+      'Thumb-2 can also repeat a byte: `0x00ab00ab`, `0xab00ab00` or `0xabababab`. And if the **inverse** of a value fits, the assembler uses [[mvn]]. That covers `0xffffff00` and small negative numbers.',
+      demo('movs r0, #200           @ 2 bytes\nmov r0, #0xab0000       @ 4 bytes\nmov r0, #0x3fc00        @ 4 bytes\nmov r0, #0x00ab00ab     @ 4 bytes\nmov r0, #-2             @ 4 bytes\nsvc #0'),
+      'You never write the shift yourself. Write the value, and the assembler finds the encoding or reports an error. [[operand2|The reference]] has the exact rules.',
+      '**Often you need no register at all.** Such constants also fit in `add`, `sub`, `and`, `orr`, `cmp` and others. `orr r0, r0, #0x8000` is better than first loading `0x8000`. Load a constant only if it does not fit, or if you use it several times.',
+      '**3. Two halves.** [[movw]] holds any 16-bit value, such as 1000 or `0x1234`, and clears the upper half. If the upper half is not 0, [[movt]] then fills it and leaves the lower half alone. So `movw` always comes first.',
+      demo('movw r0, #1000          @ 4 bytes\nmovw r1, #0x5678        @ r1 = 0x5678\nmovt r1, #0x1234        @ r1 = 0x12345678\nsvc #0'),
+      '**4. Literal pool.** The assembler puts the value in memory just after the code, and `ldr` loads it from there, relative to `pc`. The place with these values is the **pool**. This is what `ldr r0, =value` does. You can also do it by hand, and see that there is no magic:',
+      demo('ldr r0, =0x12345678     @ r0 = 0x12345678\nldr r1, number          @ r1 = 0x12345678\nsvc #0\n\n.align 2\nnumber: .word 0x12345678'),
+      'In the simulator, look at the Machine code tab. The first `ldr` has turned into a load from an address, and the value stands after the program.',
+      'The `=` form is clever: if the value fits way 1, 2 or 3 in a single instruction, the assembler uses that instead. `ldr r0, =200` becomes a `mov`. So it is never wrong to write it.',
+      '**Two halves or the pool?** Both hold any value. This is the real choice for large constants:',
+      { table: [['', '`movw` and `movt`', 'Pool'],
+        ['Size, used once', '8 bytes', '6 bytes with `r0` to `r7`, otherwise 8'],
+        ['Size, used three times', '24 bytes', '10 bytes: the value is stored once'],
+        ['Reads memory', 'no', 'yes, which can be slow if the code is in flash memory'],
+        ['Distance', 'no limit', 'the pool must be within 4095 bytes, or 1020 for the 2-byte `ldr`'],
+        ['Easy to write', 'you split the value', 'one line']] },
+      'So use the pool for small code and by default, and the halves where speed matters. Compilers usually choose the halves when they optimise for speed, and the pool when they optimise for size.',
+      '**Addresses.** You seldom know the address of a label, because the linker decides it. `ldr r1, =counter` is the usual way. The halves can do it too, with `#:lower16:counter` in `movw` and `#:upper16:counter` in `movt`. For a label close by in the code, [[adr]] computes the address without a constant.',
+      '**Long programs.** The pool goes at the end of the code. If that is too far away, place one earlier with `.ltorg`. Put it where the CPU never arrives, such as after `bx lr` or `b`. Otherwise the CPU would run your constants as instructions.',
+      demo('bl big\nsvc #4                  @ print 0xdeadbeef\nsvc #0\n\nbig:\nldr r0, =0xdeadbeef\nbx lr\n.ltorg                  @ the pool goes here'),
+      '**Which one? Go down this list and take the first that fits:**',
+      { list: ['Can the constant stand in the instruction that uses it? Then load nothing.',
+        'From 0 to 255, and the flags may change: `movs`.',
+        '8 neighbouring bits, a repeated byte, or the inverse of one: `mov`.',
+        'Up to 65535: `movw`, or just `mov`, which becomes `movw` where needed.',
+        'The address of a label nearby in the code: `adr`.',
+        'Anything else: `ldr` with `=`. If speed matters most, `movw` and `movt`.'] },
+      '**In ARM state**, every instruction has 4 bytes, so way 1 is not shorter. The 8 bits can only be rotated by an even number of places, and there are no repeated bytes. `ldr r0, =0x1234` goes to the pool there, so write `movw` yourself. A later unit covers ARM state.',
+    ], [
+      ['Which way fits `0x40000000`, a typical address of a hardware device?', 'A shifted immediate. It has a single 1 bit, so `mov r0, #0x40000000` does it.'],
+      ['Which way fits 1000?', 'A shifted immediate: 1000 is `0x3e8`, and its ones lie within 8 places. 1001 is `0x3e9` and needs `movw`.'],
+      ['What does `movt r0, #0x2000` leave in the lower half of `r0`?', 'Whatever was there before. This is why `movw` comes first.'],
+      ['Why does `.ltorg` belong after a `bx lr`?', 'The pool is data. After a return, the CPU never runs into it.'],
+    ], [
+      task({ id: 'one-instruction', title: 'One instruction', task: 'Return `0x00ff00ff`, a mask for every second byte, without `ldr` and with a single instruction besides `bx lr`.', hint: 'It is a repeated byte.', call: 'mask', doc: 'r0 = 0x00ff00ff', sample: '', then: 'svc #4                  @ print r0 in hexadecimal', body: 'mov r0, #0x00ff00ff\nbx lr', hex: true, avoid: ['ldr'], bytes: 6, cases: [{ args: [], result: 0x00ff00ff }] }),
+      task({ id: 'two-halves', title: 'No memory access', task: 'Return `0x2000abcd` without reading memory.', hint: '`movw` for the low half first, then `movt`.', call: 'address', doc: 'r0 = 0x2000abcd', sample: '', then: 'svc #4                  @ print r0 in hexadecimal', body: 'movw r0, #0xabcd\nmovt r0, #0x2000\nbx lr', hex: true, avoid: ['ldr'], cases: [{ args: [], result: 0x2000abcd }] }),
+      task({ id: 'no-constant', title: 'No register needed', task: 'Add `0x30000` to `r0` and then clear its lowest 8 bits. Use no other register, in at most 10 bytes with `bx lr`.', hint: 'Both constants fit in the instructions that use them: `add` and `bic`.', call: 'adjust', doc: 'r0 = (r0 + 0x30000) with bits 0 to 7 clear', sample: 'ldr r0, =0x12345678', then: 'svc #4                  @ print r0 in hexadecimal', body: 'add r0, r0, #0x30000\nbic r0, r0, #0xff\nbx lr', hex: true, bytes: 10, cases: [{ args: [0x12345678], result: 0x12375600 }, { args: [0], result: 0x30000 }, { args: [0xffffffff], result: 0x2ff00 }] }),
     ]),
     lesson('sizes', 'Values of other sizes', 'Load and store 8, 16, 32 and 64-bit values.', [
       'Not every value is a word. A character takes 8 bits, a sound sample often 16, and a file size may need 64. The letters after `ldr` and `str` give the size:',
@@ -558,7 +607,7 @@ export const UNITS: Unit[] = [
       'You have now met every ARMv7 instruction that an application can use, and the system instructions of Cortex-M. Left out are those that only an operating system on ARMv7-A needs, such as `smc` and `rfe`, and what ARMv8 added later, such as `crc32b`. This page brings them together. Use it to look back: pick a line, and see whether you can say what each instruction does. If not, the lesson is named beside it.',
       '**The integer set**, on every Cortex-M3 and later:',
       { table: [['Task', 'Instructions', 'Lesson'],
-        ['Make a value', '`mov` `mvn` `movw` `movt` `adr`', 'Making values and addresses'],
+        ['Make a value', '`mov` `mvn` `movw` `movt` `adr`', 'Loading constants; Making values and addresses'],
         ['Add and subtract', '`add` `adc` `sub` `sbc` `rsb`', 'Registers and arithmetic; 64-bit numbers'],
         ['Logic', '`and` `orr` `eor` `bic` `orn`', 'Working on single bits'],
         ['Shift', '`lsl` `lsr` `asr` `ror` `rrx`', 'Rotations and the bit that falls out'],
@@ -623,4 +672,5 @@ export const UNITS: Unit[] = [
 ]
 
 export const LESSONS = UNITS.flatMap((u) => u.lessons)
+for (const l of LESSONS) l.uses = USES[l.id]
 export const EXERCISES = LESSONS.flatMap((l) => l.exercises)
