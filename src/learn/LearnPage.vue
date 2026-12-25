@@ -59,7 +59,7 @@ onBeforeUnmount(() => removeEventListener('hashchange', navigate))
         <h1 ref="heading" tabindex="-1">Learn ARM assembly</h1>
         <p v-if="current" class="none">There is no lesson called “{{ current }}”.</p>
         <p>A course for learning on your own, from the first instruction to interrupts. It teaches Thumb-2, the instruction set of Cortex-M microcontrollers, and then the ARM instruction set of larger processors. Everything runs in this browser. You need no experience with assembly. Having written a few small programs in any language helps.</p>
-        <p>Take the lessons in order. Each one explains an idea, shows a program to run and step through, and ends with exercises. Write your solution in the page and press Check: it runs your code with different inputs and says what went wrong.</p>
+        <p>Take the lessons in order. Each one explains an idea, shows a program to run and step through, and ends with exercises. Write your solution in the page and press Check: it runs your code with different inputs and says what went wrong. If a check fails, “Step through this case” opens the simulator with exactly that input.</p>
         <p>{{ total ? `You have solved ${total} of ${EXERCISES.length} exercises.` : `There are ${LESSONS.length} lessons and ${EXERCISES.length} exercises.` }} Your progress and code are saved in this browser only.</p>
         <p><a class="button" :href="`#${next.id}`">{{ total ? `Continue with “${next.title}”` : 'Start with the first lesson' }}</a></p>
         <template v-for="u in UNITS" :key="u.title">

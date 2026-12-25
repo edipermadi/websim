@@ -5,8 +5,10 @@ import { isAbsolute, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { check } from '../src/learn/check'
 import { layout } from '../src/learn/frame'
+import { junk } from '../src/learn/reproduce'
 import { EXERCISES, LESSONS } from '../src/learn/lessons'
 import { assemble } from '../src/core/assembler'
+import { Machine, RAM_BASE } from '../src/core/machine'
 import { examples } from '../src/examples'
 import { runExample } from '../src/thumb2'
 import { ARM } from '../src/arm/book'
@@ -78,6 +80,54 @@ describe('course', () => {
     expect(failure(check(exercise('swap'), 'nop\nsvc #0\n'))).toBe('The label swap is missing.')
     expect(failure(altered('add64', 'adds', 'add'))).toMatch(/should return r1 = 0x00000001, r0 = 0x00000000, but/)
     expect(check(exercise('swap'), 'movs r0, #999\n').errors[0].line).toBe(1)
+  })
+  it.each(EXERCISES.filter((x) => x.call).map((x) => [x.id, x] as const))('%s: a failed case can be repeated in the simulator', (_id, x) => {
+    // Expecting something else makes every case fail with correct code, so the outcome is known.
+    const cases = x.cases!.map((c) => ({ ...c, result: (c.result ?? 0) ^ 0x5a5a5a5a }))
+    const r = check({ ...x, cases }, x.solution)
+    for (const [k, c] of x.cases!.entries()) {
+      const source = r.results[k].program!
+      expect(source.startsWith(x.solution.trimEnd())).toBe(true)
+      const { program, errors } = assemble(source)
+      expect(errors).toEqual([])
+      const m = new Machine()
+      m.load(program!)
+      for (let n = 0; n < 200_000 && m.step(); n++);
+      expect(m.stopped?.kind, m.stopped?.message).toBe('exit')
+      if (c.result !== undefined) expect(m.r[0]).toBe(c.result >>> 0)
+      if (c.high !== undefined) expect(m.r[1]).toBe(c.high >>> 0)
+      if (c.output !== undefined) expect(m.output).toBe(c.output)
+      for (const [arg, v] of Object.entries(c.after ?? {})) {
+        const at = program!.symbols.get(`check_r${arg}`)! - RAM_BASE
+        const want = typeof v === 'string' ? [...new TextEncoder().encode(v), 0] : [...new Uint8Array(Int32Array.from(v).buffer)]
+        expect([...m.ram.slice(at, at + want.length)]).toEqual(want)
+      }
+      for (let n = 4; n < 12; n++) expect(m.r[n]).toBe(junk(n))
+    }
+  })
+  it('repeats failures as they happened, and only when it can', () => {
+    const rerun = (source: string) => { const m = new Machine(); m.load(assemble(source).program!); for (let n = 0; n < 200_000 && m.step(); n++); return m }
+    const failed = (r: ReturnType<typeof check>) => r.results.find((c) => !c.ok)!
+    expect(rerun(failed(altered('smaller', 'ble', 'bge')).program!).r[0]).toBe(20)
+    // Code without a return must not run into the added lines.
+    expect(rerun(failed(altered('perimeter', /bx +lr/, 'nop')).program!).stopped?.kind).toBe('fault')
+    // A register that was never set holds the same junk.
+    expect(rerun(failed(altered('sum-to', /movs +r1, #0/, 'nop')).program!).r[0]).toBe((junk(1) + 55) >>> 0)
+    const total = check(exercise('total'), exercise('total').solution.replace(/mul +r0, r0, r2/, 'movs r0, #84'))
+    expect(total.results.map((c) => c.ok)).toEqual([true, false, false])
+    expect(total.results[1].program).toMatch(/price: +\.word 250\nquantity: +\.word 4\n/)
+    expect(failed(altered('smaller', 'ble', '_start:\n bge')).program).toBeUndefined()
+    expect(failed(altered('times-ten', /lsls +r0, r0, #1/, 'movs r1, #2\n mul r0, r0, r1')).program).toBeUndefined()
+  })
+  it('bug hunts fail in a way that can be stepped through', () => {
+    const hunts = EXERCISES.filter((x) => x.id.startsWith('hunt-'))
+    expect(hunts).toHaveLength(7)
+    for (const x of hunts) for (const r of check(x, x.starter).results) expect(!!r.program, `${x.id}: ${r.text}`).toBe(!r.ok)
+    // These are said to work for some inputs, and to run forever.
+    const starts = (id: string) => check(exercise(id), exercise(id).starter).results
+    for (const id of ['hunt-larger', 'hunt-digits']) expect(starts(id)[0].ok, id).toBe(true)
+    expect(starts('hunt-lost').map((r) => r.ok)).toEqual([false, true, false])
+    for (const id of ['hunt-squares', 'hunt-return']) for (const r of starts(id)) expect(r.text, id).toMatch(/still running/)
   })
   it('checks ARM exercises in ARM state', () => {
     for (const x of EXERCISES.filter((x) => x.arm)) {

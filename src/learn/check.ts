@@ -4,9 +4,10 @@ import { Machine, RAM_BASE } from '../core/machine'
 import { ARM } from '../arm/book'
 import type { Book } from '../thumb2/book'
 import { THUMB } from '../thumb2/names'
+import { junk, reproduceCase, reproduceTrial } from './reproduce'
 import type { Arg, Case, Exercise, Trial } from './types'
 
-export interface Result { ok: boolean; text: string }
+export interface Result { ok: boolean; text: string; /** For a failure: a program that shows it in the simulator. */ program?: string }
 export interface Report { ok: boolean; errors: Diagnostic[]; results: Result[] }
 
 const MAX_STEPS = 200_000
@@ -45,7 +46,7 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   const name = x.call!
   m.load(program)
   // Registers that are not arguments hold junk, as they would in a real program.
-  for (let k = 0; k < 13; k++) m.r[k] = 0xbad00000 + k * 0x1111
+  for (let k = 0; k < 13; k++) m.r[k] = junk(k)
   let at = ARGUMENTS
   const places: number[] = []
   c.args.forEach((a, k) => {
@@ -132,8 +133,14 @@ export function check(x: Exercise, source: string): Report {
   if (x.call && !program.symbols.has(x.call)) results.push({ ok: false, text: `The label ${x.call} is missing.` })
   else if (x.arm && x.call && !isArm(program, x.call)) results.push({ ok: false, text: `${x.call} is not ARM code. Keep the lines .cpu cortex-a15 and .arm at the top.` })
   else {
-    for (const c of x.cases ?? []) results.push(checkCase(program, x, c))
-    for (const t of x.trials ?? []) results.push(checkTrial(program, t))
+    for (const c of x.cases ?? []) {
+      const r = checkCase(program, x, c)
+      results.push(r.ok ? r : { ...r, program: reproduceCase(source, x, c, isArm(program, x.call!), r.text) })
+    }
+    for (const t of x.trials ?? []) {
+      const r = checkTrial(program, t)
+      results.push(r.ok ? r : { ...r, program: reproduceTrial(source, t) })
+    }
     const used = instructions(source, x.arm ? ARM : THUMB)
     for (const n of x.avoid ?? []) if (used.has(n)) results.push({ ok: false, text: `This exercise is about doing it without ${n}.` })
     if (x.bytes && x.call) {
