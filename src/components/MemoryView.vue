@@ -2,9 +2,8 @@
 import { computed, ref } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
-import { CODE_BASE, RAM_BASE } from '../core/machine'
 
-const { machine, tick, program, memoryAddress } = useSimulator()
+const { arch, machine, tick, program, memoryAddress } = useSimulator()
 const query = ref('')
 const invalid = ref(false)
 const ROWS = 32
@@ -39,9 +38,9 @@ const lines = computed(() => {
       <input v-model="query" list="symbols" aria-label="Address or label" placeholder="Address or label" :aria-invalid="invalid" spellcheck="false" />
       <datalist id="symbols"><option v-for="s in symbols" :key="s.name" :value="s.name" /></datalist>
       <button>Go</button>
-      <button type="button" @click="jump(RAM_BASE)">Data</button>
-      <button type="button" @click="jump(machine.r[13])">Stack</button>
-      <button type="button" @click="jump(CODE_BASE)">Code</button>
+      <button type="button" @click="jump(arch.ramBase)">Data</button>
+      <button type="button" @click="jump(machine.sp)">Stack</button>
+      <button type="button" @click="jump(arch.codeBase)">Code</button>
       <button type="button" aria-label="Earlier addresses" @click="move(-ROWS)">↑</button>
       <button type="button" aria-label="Later addresses" @click="move(ROWS)">↓</button>
       <span v-if="invalid" class="skip">No such label, and not a hex address.</span>

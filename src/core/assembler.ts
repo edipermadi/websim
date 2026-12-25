@@ -1,19 +1,15 @@
 import { COND_NAMES } from './bits'
-import { doubleBits, singleBits } from './vfp'
 import { dspByName } from './dsp'
+import { emitData, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from './source'
 import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './encoder'
 import { regNumber, type EncodeEnv } from './operands'
 import { encodeArm } from './encoder-arm'
-import { AsmError, evaluate, parseString, splitOperands, type ExprEnv } from './expr'
+import { AsmError, evaluate, splitOperands, type ExprEnv } from './expr'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type FpuKind, type Image, type Profile } from './machine'
 
-export interface Diagnostic { line: number; message: string }
+export type { Diagnostic }
 
-export interface ListingEntry {
-  address: number
-  size: number
-  line: number
-  kind: 'code' | 'data'
+export interface ListingEntry extends SourceListing {
   /** Encoded for ARM state rather than Thumb. */
   arm: boolean
 }
@@ -33,11 +29,7 @@ export interface AssembleResult {
 
 type Section = 'text' | 'data' | 'bss'
 
-interface Statement {
-  line: number
-  labels: string[]
-  op: string
-  args: string
+interface Statement extends SourceStatement {
   /** Size only grows between passes, which guarantees that layout converges. */
   size: number
   arm: boolean
@@ -48,76 +40,7 @@ interface Statement {
 const IGNORED = new Set(('.syntax .cpu .arch .global .globl .extern .type .size .func .endfunc .file .ident ' +
   '.eabi_attribute .weak .fnstart .fnend .cantunwind .loc .arch_extension').split(' '))
 
-/** Removes comments while keeping line structure, and splits on `;`. */
-function parseSource(source: string, errors: Diagnostic[]): Statement[] {
-  const out: Statement[] = []
-  let block = false
-  source.split(/\r?\n/).forEach((raw, idx) => {
-    const line = idx + 1
-    let text = ''
-    const parts: string[] = []
-    for (let i = 0; i < raw.length; i++) {
-      if (block) {
-        if (raw.startsWith('*/', i)) { block = false; i++ }
-        continue
-      }
-      const ch = raw[i]
-      if (raw.startsWith('/*', i)) { block = true; i++; text += ' '; continue }
-      if (ch === '@' || raw.startsWith('//', i) || (ch === '#' && !raw.slice(0, i).trim())) break
-      if (ch === ';') { parts.push(text); text = ''; continue }
-      if (ch === '"') {
-        let j = i + 1
-        while (j < raw.length && raw[j] !== '"') j += raw[j] === '\\' ? 2 : 1
-        text += raw.slice(i, j + 1)
-        i = j
-        continue
-      }
-      if (ch === "'" && i + 1 < raw.length) {
-        const len = raw[i + 1] === '\\' ? 3 : 2
-        text += raw.slice(i, i + len)
-        i += len - 1
-        continue
-      }
-      text += ch
-    }
-    parts.push(text)
-    for (const part of parts) {
-      let rest = part.trim()
-      const labels: string[] = []
-      for (let m; (m = /^([A-Za-z_.$][\w.$]*|\d+)\s*:\s*/.exec(rest)); rest = rest.slice(m[0].length)) labels.push(m[1])
-      const eq = /^([A-Za-z_.$][\w.$]*)\s*=\s*(.+)$/.exec(rest)
-      if (eq) rest = `.set ${eq[1]}, ${eq[2]}`
-      const om = /^(\S+)\s*(.*)$/s.exec(rest)
-      if (!labels.length && !om) continue
-      out.push({ line, labels, op: om ? om[1].toLowerCase() : '', args: om ? om[2].trim() : '', size: 0, arm: false })
-    }
-  })
-  if (block) errors.push({ line: source.split('\n').length, message: 'Unterminated /* comment' })
-  return out
-}
-
-function unknownInstruction(name: string): string {
-  const near = ALL_BASES.find((b) => Math.abs(b.length - name.length) <= 1 && distance(b, name) === 1)
-  return `Unknown instruction "${name}"${near ? `. Did you mean "${near}"?` : ''}`
-}
-
-function distance(a: string, b: string): number {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
-  for (let i = 1; i <= a.length; i++) {
-    const next = [i]
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
-    row = next
-  }
-  return row[b.length]
-}
-
-function parseReal(text: string): number {
-  const t = text.replace(/^([+-]?)0[efdr](?=[+-]?[\d.])/i, '$1')
-  const m = /^([+-]?)(inf(?:inity)?|nan)$/i.exec(t)
-  if (m) return /nan/i.test(m[2]) ? NaN : m[1] === '-' ? -Infinity : Infinity
-  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(t)) throw new AsmError(`"${text}" is not a decimal number`)
-  return Number(t)
-}
+const startsComment = (line: string, at: number) => line[at] === '@' || line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim())
 
 /** From `.fpu` if present, else what the named CPU usually has, else whatever the code needs. */
 function chooseFpu(statements: Statement[], profile: Profile, errors: Diagnostic[]): FpuKind {
@@ -172,7 +95,7 @@ function chooseProfile(statements: Statement[], errors: Diagnostic[]): Profile {
 
 export function assemble(source: string): AssembleResult {
   const errors: Diagnostic[] = []
-  const statements = parseSource(source, errors)
+  const statements: Statement[] = parseSource(source, errors, startsComment).map((st) => ({ ...st, size: 0, arm: false }))
   const equs = new Map<string, { expr: string; line: number }>()
   const functions = new Set<string>()
   const defined = new Map<string, number>()
@@ -210,7 +133,7 @@ export function assemble(source: string): AssembleResult {
     }
     if (st.op && st.op[0] !== '.' && !/^it[te]{0,3}$/.test(st.op)) {
       const m = parseMnemonic(st.op)
-      if (!m) errors.push({ line: st.line, message: unknownInstruction(st.op) })
+      if (!m) errors.push({ line: st.line, message: unknownInstruction(st.op, ALL_BASES) })
       else { st.mnemonic = m; st.operands = splitOperands(st.args) }
     }
   }
@@ -294,17 +217,6 @@ export function assemble(source: string): AssembleResult {
       poolId++
     }
 
-    const data = (st: Statement, size: number) => {
-      const parts = splitOperands(st.args)
-      if (!parts.length) throw new AsmError(`${st.op} needs at least one value`)
-      const e = env(size === 4)
-      const values = parts.map((p) => evaluate(p, e))
-      for (const v of values) {
-        if (v >= 2 ** (8 * size) || v < -(2 ** (8 * size - 1))) throw new AsmError(`Value ${v} does not fit in ${size} byte${size > 1 ? 's' : ''}`)
-        emit(v < 0 ? v + 2 ** (8 * size) : v, size)
-      }
-    }
-
     const directive = (st: Statement): void => {
       const args = splitOperands(st.args)
       const num = (k: number, dflt?: number): number => {
@@ -314,10 +226,7 @@ export function assemble(source: string): AssembleResult {
         }
         return evaluate(args[k], env())
       }
-      const fill = (n: number, v: number, size = 1) => {
-        if (n < 0 || n * size > CODE_SIZE) throw new AsmError(`Size ${n * size} is out of range`)
-        for (let k = 0; k < n; k++) emit(v, size)
-      }
+      if (emitData(st.op, st.args, emit, (size) => env(size === 4), CODE_SIZE)) return
       switch (st.op) {
         case '.text': section = 'text'; return
         case '.data': section = 'data'; return
@@ -331,21 +240,6 @@ export function assemble(source: string): AssembleResult {
           return
         }
         case '.fpu': case '.thumb_func': case '.equ': case '.set': case '.equiv': return
-        case '.word': case '.long': case '.int': case '.4byte': data(st, 4); return
-        case '.hword': case '.short': case '.half': case '.2byte': data(st, 2); return
-        case '.byte': data(st, 1); return
-        case '.float': case '.single': case '.double':
-          if (!args.length) throw new AsmError(`${st.op} needs at least one value`)
-          for (const a of args) {
-            const v = parseReal(a)
-            if (st.op === '.double') { const b = doubleBits(v); emit(Number(b & 0xffffffffn), 4); emit(Number(b >> 32n), 4) }
-            else emit(Number(singleBits(v)), 4)
-          }
-          return
-        case '.ascii': for (const a of args) for (const b of parseString(a)) emit(b, 1); return
-        case '.asciz': case '.string': for (const a of args) { for (const b of parseString(a)) emit(b, 1); emit(0, 1) } return
-        case '.space': case '.skip': case '.zero': fill(num(0), num(1, 0)); return
-        case '.fill': { const size = num(1, 1); if (size < 1 || size > 4) throw new AsmError('.fill size must be 1 to 4'); fill(num(0), num(2, 0), size); return }
         case '.align': case '.p2align': align(2 ** num(0, 2), args[1] ? num(1) : undefined); return
         case '.balign': align(num(0), args[1] ? num(1) : undefined); return
         case '.even': align(2); return

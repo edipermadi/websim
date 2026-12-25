@@ -1,0 +1,51 @@
+export const SERVICES: [string, string][] = [
+  ['1', 'Print a0 as a signed integer'], ['4', 'Print the zero-terminated string at a0'], ['10', 'Exit'], ['11', 'Print the character in a0'],
+  ['34', 'Print a0 in hexadecimal'], ['35', 'Print a0 in binary'], ['36', 'Print a0 as an unsigned integer'],
+  ['64', 'Print a2 bytes from the address in a1, with a0 = 1, as on Linux'], ['93', 'Exit with the code in a0, as on Linux'],
+]
+
+/** Register names, their numbers, their use and who must preserve them. */
+export const ABI: [string, string][] = [
+  ['zero', 'x0. Always 0; writing to it has no effect'], ['ra', 'x1. Return address, set by call and jal'], ['sp', 'x2. Stack pointer; a function must preserve it'],
+  ['gp, tp', 'x3, x4. Used by compilers and operating systems'], ['t0-t6', 'x5-x7, x28-x31. Temporary; a function may change them'],
+  ['s0-s11', 'x8, x9, x18-x27. Saved; a function must preserve them. s0 is also called fp'], ['a0-a7', 'x10-x17. Arguments; a0 and a1 also hold the result. A function may change them'],
+]
+
+/** One-line descriptions, shown in the inspector and the reference tab. */
+export const GROUPS: { title: string; entries: Record<string, string> }[] = [
+  { title: 'Arithmetic', entries: {
+    add: 'Add two registers', addi: 'Add a constant, -2048 to 2047', sub: 'Subtract rs2 from rs1',
+    lui: 'Put a constant in the upper 20 bits and clear the lower 12', auipc: 'Add a constant for the upper 20 bits to the pc',
+    slt: 'Set rd to 1 if rs1 < rs2, signed, otherwise to 0', slti: 'Set rd to 1 if rs1 is less than a constant, signed, otherwise to 0',
+    sltu: 'Set rd to 1 if rs1 < rs2, unsigned, otherwise to 0', sltiu: 'Set rd to 1 if rs1 is less than a constant, unsigned, otherwise to 0',
+  } },
+  { title: 'Logic and shifts', entries: {
+    and: 'Bitwise AND', andi: 'Bitwise AND with a constant', or: 'Bitwise OR', ori: 'Bitwise OR with a constant', xor: 'Bitwise exclusive OR', xori: 'Bitwise exclusive OR with a constant',
+    sll: 'Shift left by the low 5 bits of rs2', slli: 'Shift left by a constant', srl: 'Shift right by the low 5 bits of rs2, filling with zeros', srli: 'Shift right by a constant, filling with zeros',
+    sra: 'Shift right by the low 5 bits of rs2, copying the sign', srai: 'Shift right by a constant, copying the sign',
+  } },
+  { title: 'Loads and stores', entries: {
+    lw: 'Load a word', lh: 'Load a halfword and extend its sign', lhu: 'Load a halfword and clear the upper bits', lb: 'Load a byte and extend its sign', lbu: 'Load a byte and clear the upper bits',
+    sw: 'Store a word', sh: 'Store the low halfword of rs2', sb: 'Store the low byte of rs2',
+  } },
+  { title: 'Branches and jumps', entries: {
+    beq: 'Branch if equal', bne: 'Branch if not equal', blt: 'Branch if rs1 < rs2, signed', bge: 'Branch if rs1 ≥ rs2, signed', bltu: 'Branch if rs1 < rs2, unsigned', bgeu: 'Branch if rs1 ≥ rs2, unsigned',
+    jal: 'Jump, and put the address of the next instruction in rd', jalr: 'Jump to an address in a register, and put the address of the next instruction in rd',
+  } },
+  { title: 'Multiply and divide (M)', entries: {
+    mul: 'Multiply, keeping the low 32 bits', mulh: 'High 32 bits of a signed product', mulhu: 'High 32 bits of an unsigned product', mulhsu: 'High 32 bits of signed rs1 times unsigned rs2',
+    div: 'Signed division, rounding toward zero; by zero gives -1', divu: 'Unsigned division; by zero gives 0xffffffff', rem: 'Signed remainder; by zero gives rs1', remu: 'Unsigned remainder; by zero gives rs1',
+  } },
+  { title: 'System', entries: {
+    ecall: 'Ask the system for a service, chosen by a7', ebreak: 'Stop at a breakpoint', fence: 'Order memory accesses; no effect here',
+  } },
+  { title: 'Pseudo-instructions', entries: {
+    'li rd, n': 'Load any 32-bit constant: addi, lui, or both', 'la rd, label': 'Load an address: auipc and addi', 'mv rd, rs': 'Copy a register: addi with 0', 'nop': 'Do nothing: addi zero, zero, 0',
+    'not, neg': 'Invert all bits: xori with -1; negate: sub from zero', 'seqz, snez': 'Set rd to 1 if rs is zero, or not zero', 'sltz, sgtz': 'Set rd to 1 if rs is negative, or positive',
+    'j label': 'Jump: jal zero', 'jr rs': 'Jump to an address: jalr zero', 'call label': 'Call a function: jal ra', 'ret': 'Return: jalr zero, 0(ra)', 'tail label': 'Jump to a function that returns to your caller',
+    'beqz, bnez': 'Compare with zero and branch; also blez, bgez, bltz, bgtz', 'bgt, ble': 'blt and bge with the registers swapped; also bgtu, bleu', 'lw rd, label': 'Load from a label: auipc and lw', 'sw rs, label, t0': 'Store to a label, using t0 for the address',
+    'sext.b, zext.b': 'Extend a byte to 32 bits, signed or unsigned; also sext.h, zext.h',
+  } },
+]
+const ALL = new Map(GROUPS.flatMap((g) => Object.entries(g.entries)))
+export const describeOp = (op: string): string => ALL.get(op) ?? 'Not an instruction of RV32IM'

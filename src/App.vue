@@ -2,18 +2,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CodeEditor from './components/CodeEditor.vue'
 import DisassemblyView from './components/DisassemblyView.vue'
-import InstructionInspector from './components/InstructionInspector.vue'
 import MemoryView from './components/MemoryView.vue'
-import ReferenceView from './components/ReferenceView.vue'
-import RegisterPanel from './components/RegisterPanel.vue'
 import StackView from './components/StackView.vue'
 import ThemeSelect from './components/ThemeSelect.vue'
 import { SPEEDS, useSimulator } from './composables/useSimulator'
-import { examples } from './examples'
 import { sendToExercise } from './learn/handoff'
 
 const sim = useSimulator()
-const { machine, tick, running, status, speed, program, source, exercise } = sim
+const { arch, machine, tick, running, status, speed, program, source, exercise } = sim
+
+const { examples } = arch
 
 const TABS = ['Machine code', 'Memory', 'Stack', 'Reference'] as const
 const tab = ref<(typeof TABS)[number]>('Machine code')
@@ -91,7 +89,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <template>
   <header>
-    <h1>ARM v7 simulator <span>ARM and Thumb-2</span></h1>
+    <h1>{{ arch.title }} <span>{{ arch.subtitle }}</span></h1>
     <div class="controls">
       <button type="button" class="primary" :disabled="!program" title="F8" @click="sim.run">{{ running ? 'Pause' : 'Run' }}</button>
       <button type="button" :disabled="!canStep" title="F9" @click="sim.step">Step</button>
@@ -122,8 +120,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </section>
     </div>
     <div class="right">
-      <RegisterPanel @inspect="inspect" />
-      <InstructionInspector />
+      <component :is="arch.registers" @inspect="inspect" />
+      <component :is="arch.inspector" />
       <section class="panel tabs">
         <div role="tablist" class="tablist">
           <button v-for="t in TABS" :key="t" type="button" role="tab" :aria-selected="tab === t" @click="tab = t">{{ t }}</button>
@@ -132,7 +130,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <DisassemblyView v-if="tab === 'Machine code'" />
           <MemoryView v-else-if="tab === 'Memory'" />
           <StackView v-else-if="tab === 'Stack'" />
-          <ReferenceView v-else />
+          <component :is="arch.reference" v-else />
         </div>
       </section>
     </div>

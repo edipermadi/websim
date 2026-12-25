@@ -3,6 +3,7 @@ import { decode, isWide, type Instr } from './decoder'
 import { decodeArm } from './decoder-arm'
 import { structureRegs } from './decoder-neon'
 import { CCR, CFSR, SystemControl, exceptionName, isSystemAddress } from './system'
+import type { MemWrite, StopReason } from '../arch'
 import { FPV5_OPS, Fpu, formatFloat } from './vfp'
 
 export const CODE_BASE = 0x00008000
@@ -33,11 +34,6 @@ export class SimFault extends Error {
   constructor(message: string, readonly status = message.startsWith('Usage fault') ? CFSR.UNDEFINSTR : 0, readonly address?: number) { super(message) }
 }
 
-export interface StopReason {
-  kind: 'exit' | 'fault' | 'breakpoint' | 'loop'
-  message: string
-}
-
 /** A loaded image: raw bytes for the code and RAM regions plus the entry point. */
 export interface Image {
   code: Uint8Array
@@ -52,8 +48,6 @@ export interface Image {
   /** Instruction set at the entry point. */
   entryThumb: boolean
 }
-
-export interface MemWrite { address: number; old: Uint8Array }
 
 export class Machine {
   readonly r = new Uint32Array(16)
@@ -126,6 +120,8 @@ export class Machine {
     this.depth = 0
   }
 
+  get pc(): number { return this.r[15] }
+  get sp(): number { return this.r[13] }
   get canUndo(): boolean { return this.depth > 0 && this.executed > 0 }
   get apsr(): number { return ((this.n << 31) | (this.z << 30) | (this.c << 29) | (this.v << 28) | (this.q << 27) | (this.ge << 16)) >>> 0 }
   set apsr(x: number) {

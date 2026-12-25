@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
+import type { Machine } from '../core/machine'
 import FloatRegisters from './FloatRegisters.vue'
 import { COND_NAMES, REG_NAMES, hex } from '../core/bits'
 
 const emit = defineEmits<{ inspect: [address: number] }>()
-const { machine, tick, previous, program } = useSimulator()
+const { machine, tick, previous, program } = useSimulator<Machine>()
 const float = ref(false)
 const hasFpu = computed(() => { void tick.value; return machine.fpuKind !== 'none' })
 watch(program, () => { if (!hasFpu.value) float.value = false }, { flush: 'post' })

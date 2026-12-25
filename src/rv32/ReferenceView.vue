@@ -1,0 +1,40 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { ABI, GROUPS, SERVICES } from './reference'
+
+const filter = ref('')
+const groups = computed(() => {
+  const q = filter.value.trim().toLowerCase()
+  return GROUPS.map((g) => ({ title: g.title, entries: Object.entries(g.entries).filter(([n, d]) => !q || n.includes(q) || d.toLowerCase().includes(q)) })).filter((g) => g.entries.length)
+})
+</script>
+
+<template>
+  <div class="mem">
+    <div class="mem-bar"><input v-model="filter" type="search" aria-label="Search instructions" placeholder="Search instructions" /></div>
+    <div class="scroll reference">
+      <template v-if="!filter.trim()">
+        <h3>Simulator services</h3>
+        <p>Put the number in <code>a7</code> and use <code>ecall</code>. The numbers are those of the RARS simulator.</p>
+        <dl><template v-for="[n, d] in SERVICES" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+        <h3>Registers</h3>
+        <dl><template v-for="[n, d] in ABI" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+        <h3>Memory map</h3>
+        <dl>
+          <dt>00010000</dt><dd>Code and .rodata, 128 KB, read-only</dd>
+          <dt>20000000</dt><dd>.data, then .bss, 64 KB of RAM</dd>
+          <dt>20010000</dt><dd>Initial sp; the stack grows down from here</dd>
+        </dl>
+        <h3>Keys</h3>
+        <dl>
+          <dt>F8</dt><dd>Run or pause</dd><dt>F9</dt><dd>Step</dd><dt>Shift F9</dt><dd>Step back</dd><dt>F10</dt><dd>Step over a call</dd><dt>Ctrl B</dt><dd>Toggle a breakpoint on the current line</dd>
+        </dl>
+      </template>
+      <section v-for="g in groups" :key="g.title">
+        <h3>{{ g.title }}</h3>
+        <dl><template v-for="[n, d] in g.entries" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+      </section>
+      <p v-if="!groups.length" class="empty">No instruction matches “{{ filter }}”.</p>
+    </div>
+  </div>
+</template>

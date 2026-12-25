@@ -1,14 +1,9 @@
 import { computed, ref, shallowRef } from 'vue'
-import { assemble, type Diagnostic, type Program } from '../core/assembler'
+import type { Arch, CoreMachine, CoreProgram, Row } from '../arch'
 import { hex } from '../core/bits'
-import { disassemble } from '../core/disasm'
-import { CODE_BASE, Machine, RAM_BASE } from '../core/machine'
-import { decode } from '../core/decoder'
-import { decodeArm } from '../core/decoder-arm'
-import { examples } from '../examples'
+import type { Diagnostic } from '../core/source'
 import { exerciseFromHash, programFromHash, programHash } from '../share'
 
-const STORAGE_KEY = 'websim.source'
 const OUTPUT_LIMIT = 200_000
 /** Time spent simulating per frame, leaving the rest for rendering. */
 const FRAME_BUDGET_MS = 10
@@ -20,49 +15,34 @@ export const SPEEDS = [
   { label: 'Full speed', hz: Infinity },
 ]
 
-export interface Row {
-  address: number
-  line: number
-  bytes: string
-  mnemonic: string
-  operands: string
-  label?: string
-  data: boolean
-}
-
 // The machine is mutable and large, so it stays outside Vue's reactivity.
 // `tick` is bumped after each batch of work to refresh the views.
-const machine = new Machine()
+let arch: Arch
+let machine: CoreMachine
 const tick = ref(0)
 const source = ref('')
 /** The course exercise that this program came from, or ''. */
 const exercise = ref('')
 const errors = ref<Diagnostic[]>([])
-const program = shallowRef<Program | null>(null)
+const program = shallowRef<CoreProgram | null>(null)
 const running = ref(false)
 const speed = ref(Infinity)
 const notice = ref('')
 const breakpointLines = ref<number[]>([])
-const previous = shallowRef(new Uint32Array(17))
-const previousFp = shallowRef<Uint32Array>(new Uint32Array(65))
-const memoryAddress = ref(RAM_BASE)
+const previous = shallowRef<Uint32Array>(new Uint32Array())
+const previousFp = shallowRef<Uint32Array>(new Uint32Array())
+const memoryAddress = ref(0)
 
 let frame = 0
 let debounce = 0
 let breakAddresses = new Set<number>()
 
 const refresh = () => { tick.value++ }
-const snapshot = () => {
-  const s = new Uint32Array(17)
-  s.set(machine.r)
-  s[16] = machine.apsr
-  previous.value = s
-  previousFp.value = machine.fpu.save()
-}
+const snapshot = () => { [previous.value, previousFp.value] = arch.snapshot() }
 
 function build(): void {
   pause()
-  const result = assemble(source.value)
+  const result = arch.assemble(source.value)
   errors.value = result.errors
   program.value = result.program
   if (result.program) reset()
@@ -70,7 +50,7 @@ function build(): void {
 
 /** Shows a program and saves it for the next visit. */
 function setSource(text: string, immediate = false): void {
-  try { localStorage.setItem(STORAGE_KEY, text) } catch { /* storage may be blocked */ }
+  try { localStorage.setItem(arch.storageKey, text) } catch { /* storage may be blocked */ }
   // The address may still hold a linked program, which would win over the saved one on reload.
   const hash = exercise.value && `#exercise=${exercise.value}`
   if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash)
@@ -94,7 +74,7 @@ function flush(): boolean {
 function reset(): void {
   pause()
   if (!program.value) return
-  machine.load(program.value)
+  arch.load(program.value)
   notice.value = ''
   syncBreakpoints()
   snapshot()
@@ -137,11 +117,10 @@ function back(): void {
 
 function stepOver(): void {
   if (running.value || !flush() || finished()) return
-  const pc = machine.r[15]
-  const i = machine.instructionAt(pc)
-  if (!i || (i.op !== 'bl' && i.op !== 'blx')) return step()
-  const sp = machine.r[13]
-  start(() => machine.r[15] === pc + i.size && machine.r[13] >= sp, Infinity)
+  const back = arch.callReturn()
+  if (back === null) return step()
+  const { sp } = machine
+  start(() => machine.pc === back && machine.sp >= sp, Infinity)
 }
 
 function run(): void {
@@ -160,8 +139,8 @@ function start(until: () => boolean, fixedRate: number | null): void {
   let first = true
 
   const one = (): boolean => {
-    if (!first && breakAddresses.has(machine.r[15])) {
-      notice.value = `Paused at breakpoint, 0x${hex(machine.r[15])}.`
+    if (!first && breakAddresses.has(machine.pc)) {
+      notice.value = `Paused at breakpoint, 0x${hex(machine.pc)}.`
       return false
     }
     first = false
@@ -197,40 +176,12 @@ function pause(): void {
   running.value = false
 }
 
-const rows = computed<Row[]>(() => {
-  const p = program.value
-  if (!p) return []
-  const names = new Map<number, string>()
-  for (const [name, address] of p.symbols) if (!names.has(address)) names.set(address, name)
-  const half = (a: number) => p.code[a - CODE_BASE] | (p.code[a - CODE_BASE + 1] << 8)
-  let it = 0
-  return p.listing.map((e) => {
-    const label = names.get(e.address)
-    if (e.kind === 'data') {
-      it = 0
-      const shown = Math.min(e.size, 8)
-      const bytes = [...p.code.subarray(e.address - CODE_BASE, e.address - CODE_BASE + shown)]
-      const word = e.size === 4 && e.address % 4 === 0
-      return {
-        address: e.address, line: e.line, label, data: true,
-        bytes: bytes.slice(0, 4).map((b) => hex(b, 2)).join(' ') + (e.size > 4 ? ' …' : ''),
-        mnemonic: word ? '.word' : '.byte',
-        operands: word ? `0x${hex(half(e.address) + half(e.address + 2) * 65536)}` : e.size > 8 ? `${e.size} bytes` : bytes.map((b) => `0x${hex(b, 2)}`).join(', '),
-      }
-    }
-    const h1 = half(e.address)
-    const h2 = e.size === 4 ? half(e.address + 2) : 0
-    const i = e.arm ? decodeArm(h1 + h2 * 65536) : decode(h1, h2)
-    const d = disassemble(i, { address: e.address, inIT: it !== 0, itCond: it >> 4, symbol: (a) => names.get(a) })
-    it = i.op === 'it' ? i.imm : it & 7 ? (it & 0xe0) | ((it << 1) & 0x1f) : 0
-    return { address: e.address, line: e.line, label, data: false, bytes: e.arm ? hex(h1 + h2 * 65536) : hex(h1, 4) + (i.size === 4 ? ` ${hex(h2, 4)}` : ''), ...d }
-  })
-})
+const rows = computed<Row[]>(() => (program.value ? arch.rows(program.value) : []))
 
 /** Source line of the next instruction; 0 when there is none to show. */
 const currentLine = computed(() => {
   void tick.value
-  return program.value?.lineOf.get(machine.r[15]) ?? 0
+  return program.value?.lineOf.get(machine.pc) ?? 0
 })
 
 const status = computed<{ kind: string; text: string }>(() => {
@@ -253,11 +204,19 @@ async function init(): Promise<void> {
     return
   }
   let text: string | null = null
-  try { text = localStorage.getItem(STORAGE_KEY) } catch { /* storage may be blocked */ }
-  setSource(text ?? examples[0].source, true)
+  try { text = localStorage.getItem(arch.storageKey) } catch { /* storage may be blocked */ }
+  setSource(text ?? arch.examples[0].source, true)
 }
 
-export const useSimulator = () => ({
-  machine, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
+/** Sets the CPU of this page. Must come before any view is created. */
+export function useArch<M extends CoreMachine, P extends CoreProgram>(a: Arch<M, P>): void {
+  arch = a as unknown as Arch
+  machine = a.machine
+  memoryAddress.value = a.ramBase
+}
+
+/** The one simulator of the page. Views for a single CPU name its machine type. */
+export const useSimulator = <M extends CoreMachine = CoreMachine>() => ({
+  arch, machine: machine as M, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
   init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

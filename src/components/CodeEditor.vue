@@ -5,7 +5,7 @@ import { RangeSet, StateEffect, StateField, type Text } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, drawSelection, gutter, keymap, lineNumbers, type DecorationSet } from '@codemirror/view'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
-import { assembly, diagnostics } from '../assembly-language'
+import { diagnostics } from '../editor-language'
 
 const sim = useSimulator()
 const host = ref<HTMLElement>()
@@ -65,7 +65,7 @@ onMounted(() => {
         initialSpacer: () => marker,
         domEventHandlers: { mousedown(v, line) { v.dispatch({ effects: toggle.of(line.from) }); return true } },
       }),
-      lineNumbers(), lintGutter(), history(), drawSelection(), current, assembly,
+      lineNumbers(), lintGutter(), history(), drawSelection(), current, sim.arch.language,
       keymap.of([
         { key: 'Mod-b', run: (v) => { v.dispatch({ effects: toggle.of(v.state.doc.lineAt(v.state.selection.main.head).from) }); return true } },
         ...defaultKeymap, ...historyKeymap, indentWithTab,

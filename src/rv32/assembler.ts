@@ -1,0 +1,344 @@
+import type { CoreProgram } from '../arch'
+import { AsmError, evaluate, splitOperands, type ExprEnv } from '../core/expr'
+import { emitData, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
+import { ISA, encode, regNumber } from './isa'
+import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
+
+export interface Program extends Image, CoreProgram {}
+
+type Section = 'text' | 'data' | 'bss'
+interface Statement extends SourceStatement {
+  /** Size only grows between passes, which guarantees that layout converges. */
+  size: number
+}
+
+const IGNORED = new Set('.global .globl .type .size .option .attribute .file .ident .local .weak .extern .p2alignl'.split(' '))
+
+/** Pseudo-instructions that are one other instruction with its operands rearranged. `$0` is the first operand. */
+const ALIASES: Record<string, string> = {
+  nop: 'addi zero, zero, 0', mv: 'addi $0, $1, 0', move: 'addi $0, $1, 0', not: 'xori $0, $1, -1', neg: 'sub $0, zero, $1',
+  seqz: 'sltiu $0, $1, 1', snez: 'sltu $0, zero, $1', sltz: 'slt $0, $1, zero', sgtz: 'slt $0, zero, $1', sgt: 'slt $0, $2, $1', sgtu: 'sltu $0, $2, $1',
+  'zext.b': 'andi $0, $1, 255', ret: 'jalr zero, 0(ra)',
+  beqz: 'beq $0, zero, $1', bnez: 'bne $0, zero, $1', blez: 'bge zero, $0, $1', bgez: 'bge $0, zero, $1', bltz: 'blt $0, zero, $1', bgtz: 'blt zero, $0, $1',
+  bgt: 'blt $1, $0, $2', ble: 'bge $1, $0, $2', bgtu: 'bltu $1, $0, $2', bleu: 'bgeu $1, $0, $2',
+  j: 'jal zero, $0', tail: 'jal zero, $0',
+}
+/** Written with a constant, these mean their immediate form. */
+const WITH_CONSTANT: Record<string, string> = { add: 'addi', and: 'andi', or: 'ori', xor: 'xori', slt: 'slti', sltu: 'sltiu', sll: 'slli', srl: 'srli', sra: 'srai' }
+const EXTEND: Record<string, [string, number]> = { 'sext.b': ['srai', 24], 'sext.h': ['srai', 16], 'zext.h': ['srli', 16] }
+const OTHER = ['li', 'la', 'lla', 'call', 'jr', 'unimp']
+
+/** Every name that can start an instruction. */
+export const MNEMONICS = new Set([...ISA.keys(), ...Object.keys(ALIASES), ...Object.keys(EXTEND), ...OTHER])
+
+const ALIAS_COUNT = new Map(Object.entries(ALIASES).map(([name, to]) => [name, Math.max(-1, ...[...to.matchAll(/\$(\d)/g)].map((m) => +m[1])) + 1]))
+const HI = (v: number) => (v + 0x800) & 0xfffff000
+const LOW = (v: number) => (v << 20) >> 20
+/** Constants up to 0xffffffff stand for the negative number with the same bits. */
+const signed = (v: number) => (v > 0x7fffffff && v <= 0xffffffff ? v - 2 ** 32 : v)
+
+export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
+  const errors: Diagnostic[] = []
+  const statements: Statement[] = parseSource(source, errors, (line, at) => line[at] === '#').map((st) => ({ ...st, size: 0 }))
+  const equs = new Map<string, string>()
+  const defined = new Map<string, number>()
+
+  for (const st of statements) {
+    for (const l of st.labels) {
+      if (/^\d+$/.test(l)) continue
+      if (defined.has(l)) errors.push({ line: st.line, message: `Label "${l}" is already defined on line ${defined.get(l)}` })
+      else defined.set(l, st.line)
+      if (regNumber(l) >= 0) errors.push({ line: st.line, message: `"${l}" is a register name and cannot be a label` })
+    }
+    if (st.op === '.equ' || st.op === '.set' || st.op === '.equiv') {
+      const [name, ...expr] = splitOperands(st.args)
+      if (!name || !expr.length) errors.push({ line: st.line, message: `${st.op} needs a name and a value` })
+      else equs.set(name, expr.join(','))
+    }
+    if (st.op && st.op[0] !== '.' && !MNEMONICS.has(st.op)) errors.push({ line: st.line, message: st.op === '//' ? 'Comments start with #' : unknownInstruction(st.op, MNEMONICS) })
+  }
+  if (errors.length) return { program: null, errors }
+
+  let symbols = new Map<string, number>()
+  let locals = new Map<string, number[]>()
+  /** What each auipc with %pcrel_hi points to, for the %pcrel_lo that belongs to it. */
+  let anchors = new Map<number, number>()
+
+  const run = (final: boolean) => {
+    let changed = false
+    const newSymbols = new Map<string, number>()
+    const newLocals = new Map<string, number[]>()
+    const newAnchors = new Map<number, number>()
+    const bytes: Record<Section, number[]> = { text: [], data: [], bss: [] }
+    // .bss follows .data, so its base comes from the previous pass.
+    const bssBase = symbols.get('\0bss') ?? RAM_BASE
+    const listing: SourceListing[] = []
+    const lineOf = new Map<number, number>()
+    let section: Section = 'text'
+
+    const here = () => (section === 'text' ? CODE_BASE : section === 'data' ? RAM_BASE : bssBase) + bytes[section].length
+    const resolve = (name: string, seen: Set<string>): number | undefined => {
+      const lm = /^(\d+)([bf])$/.exec(name)
+      if (lm) {
+        const at = (newLocals.get(lm[1]) ?? []).length
+        const v = lm[2] === 'b' ? newLocals.get(lm[1])?.[at - 1] : locals.get(lm[1])?.[at]
+        // Unknown on early passes only: anything nearby will do until layout settles.
+        return v ?? (final ? undefined : here() + 4)
+      }
+      const equ = equs.get(name)
+      if (equ !== undefined) {
+        if (seen.has(name)) throw new AsmError(`"${name}" is defined in terms of itself`)
+        const inner = new Set(seen).add(name)
+        return evaluate(equ, { here: here(), lookup: (n) => resolve(n, inner) })
+      }
+      return symbols.get(name) ?? (!final && defined.has(name) ? here() + 4 : undefined)
+    }
+    const env = (): ExprEnv => ({ here: here(), lookup: (n) => resolve(n, new Set()) })
+    const emit = (value: number, size: number) => { for (let k = 0; k < size; k++) bytes[section].push(Math.floor(value / 2 ** (8 * k)) & 0xff) }
+    const align = (n: number, fill?: number) => {
+      if (!Number.isInteger(n) || n < 1 || n > 4096 || n & (n - 1)) throw new AsmError('Alignment must be a power of two up to 4096')
+      while (here() % n) {
+        // Pad code with nops, as GNU as does, so that falling through is harmless.
+        if (section === 'text' && fill === undefined && here() % 4 === 0) {
+          listing.push({ address: here(), size: 4, line: 0, kind: 'code' })
+          emit(0x13, 4)
+        } else emit(fill ?? 0, 1)
+      }
+    }
+
+    const directive = (st: Statement): void => {
+      const args = splitOperands(st.args)
+      const num = (k: number, dflt: number) => (args[k] ? evaluate(args[k], env()) : dflt)
+      if (emitData(st.op, st.args, emit, env, CODE_SIZE)) return
+      switch (st.op) {
+        case '.text': section = 'text'; return
+        case '.rodata': section = 'text'; return
+        case '.data': section = 'data'; return
+        case '.bss': section = 'bss'; return
+        case '.section': {
+          const name = args[0]?.replace(/"/g, '') ?? ''
+          if (/^\.(text|rodata|init)/.test(name)) section = 'text'
+          else if (/^\.s?data/.test(name)) section = 'data'
+          else if (/^\.s?bss/.test(name)) section = 'bss'
+          else throw new AsmError(`Unknown section "${name}" (use .text, .rodata, .data or .bss)`)
+          return
+        }
+        case '.equ': case '.set': case '.equiv': return
+        case '.align': case '.p2align': align(2 ** num(0, 2), args[1] ? num(1, 0) : undefined); return
+        case '.balign': align(num(0, 1), args[1] ? num(1, 0) : undefined); return
+        default: if (!IGNORED.has(st.op)) throw new AsmError(`Unknown directive "${st.op}"`)
+      }
+    }
+
+    /** The machine code of a statement: one instruction, or two for some pseudo-instructions. */
+    const instruction = (op: string, args: string[], size: number): number[] => {
+      const pc = here()
+      const count = (n: number, form: string) => { if (args.length !== n || args.some((a) => !a)) throw new AsmError(`${op} needs ${n ? `${n} operand${n > 1 ? 's' : ''}` : 'no operands'}: ${`${op} ${form}`.trim()}`) }
+      const reg = (k: number): number => {
+        const n = regNumber(args[k])
+        if (n < 0) throw new AsmError(/^\(?-?\d/.test(args[k]) ? `${op} needs a register here, not the constant ${args[k]}` : `"${args[k]}" is not a register`)
+        return n
+      }
+      const value = (text: string) => evaluate(text, env())
+      /** A 12-bit constant, or a %lo part of an address. */
+      const imm12 = (text: string): number => {
+        const part = /^%(lo|pcrel_lo)\s*\((.*)\)$/.exec(text)
+        if (part?.[1] === 'lo') return LOW(value(part[2]))
+        if (part) {
+          const at = value(part[2])
+          const target = newAnchors.get(at) ?? anchors.get(at)
+          if (target === undefined && final) throw new AsmError('%pcrel_lo needs the label of an auipc with %pcrel_hi')
+          return LOW((target ?? at) - at)
+        }
+        const v = signed(value(text))
+        if (v < -2048 || v > 2047) throw new AsmError(`${v} does not fit: ${op} takes -2048 to 2047. Put larger constants in a register with li`)
+        return v
+      }
+      const upper = (text: string): number => {
+        const part = /^%(hi|pcrel_hi)\s*\((.*)\)$/.exec(text)
+        if (part?.[1] === 'hi') return HI(value(part[2]))
+        if (part) {
+          const target = value(part[2])
+          newAnchors.set(pc, target)
+          return HI(target - pc)
+        }
+        const v = value(text)
+        if (v < 0 || v > 0xfffff) throw new AsmError(`${op} takes 0 to 0xfffff, the upper 20 bits`)
+        return v << 12
+      }
+      /** `offset(register)`; null when the operand has another form. */
+      const memory = (text: string): { rs1: number; imm: number } | null => {
+        const m = /^(.*)\(\s*([\w]+)\s*\)$/s.exec(text)
+        if (!m || regNumber(m[2]) < 0) return null
+        return { rs1: regNumber(m[2]), imm: m[1].trim() ? imm12(m[1].trim()) : 0 }
+      }
+      const target = (text: string, reach: number): number => {
+        if (regNumber(text) >= 0) throw new AsmError(`${op} needs a label, not a register${op === 'j' || op === 'jal' || op === 'call' ? '. To jump to an address in a register, use jr or jalr' : ''}`)
+        const offset = value(text) - pc
+        if (offset & 3 && final) throw new AsmError(`The target 0x${(pc + offset).toString(16)} is not a multiple of 4`)
+        if (Math.abs(offset) >= reach && final) throw new AsmError('The target is too far away')
+        return offset
+      }
+      const jal = (rd: number, text: string) => [encode('jal', { rd, imm: target(text, 2 ** 20) })]
+
+      if (op in ALIASES) {
+        const n = ALIAS_COUNT.get(op)!
+        count(n, ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
+        const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
+        return instruction(name, operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), size)
+      }
+      if (op in EXTEND) {
+        count(2, 'rd, rs')
+        const [right, imm] = EXTEND[op]
+        return [encode('slli', { rd: reg(0), rs1: reg(1), imm }), encode(right, { rd: reg(0), rs1: reg(0), imm })]
+      }
+      switch (op) {
+        case 'li': {
+          count(2, 'rd, constant')
+          if (defined.has(args[1])) throw new AsmError(`"${args[1]}" is a label. Use la to get its address`)
+          const v = value(args[1])
+          if (v < -0x80000000 || v > 0xffffffff) throw new AsmError(`${v} does not fit in 32 bits`)
+          const rd = reg(0)
+          const low = LOW(v)
+          if (size <= 4 && low === (v | 0)) return [encode('addi', { rd, imm: low })]
+          const lui = encode('lui', { rd, imm: HI(v) })
+          return low || size > 4 ? [lui, encode('addi', { rd, rs1: rd, imm: low })] : [lui]
+        }
+        case 'la': case 'lla': {
+          count(2, 'rd, label')
+          const rd = reg(0)
+          const offset = value(args[1]) - pc
+          return [encode('auipc', { rd, imm: HI(offset) }), encode('addi', { rd, rs1: rd, imm: LOW(offset) })]
+        }
+        case 'call': count(1, 'label'); return jal(1, args[0])
+        case 'jal':
+          if (args.length === 1) return jal(1, args[0])
+          count(2, 'rd, label')
+          return jal(reg(0), args[1])
+        case 'jr': case 'jalr': {
+          const all = op === 'jr' ? ['zero', ...args] : args.length === 1 ? ['ra', ...args] : args
+          const form = op === 'jr' ? 'rs' : 'rd, offset(rs)'
+          if (all.length < 2 || all.length > 3 || all.some((a) => !a)) throw new AsmError(`${op} needs a register that holds the address: ${op} ${form}`)
+          const rd = regNumber(all[0])
+          if (rd < 0) throw new AsmError(`"${all[0]}" is not a register`)
+          const m = all.length === 2 ? memory(all[1]) : null
+          if (m) return [encode('jalr', { rd, ...m })]
+          const rs1 = regNumber(all[1])
+          if (rs1 < 0) throw new AsmError(`"${all[1]}" is not a register${defined.has(all[1]) ? `. To go to a label, use ${op === 'jr' ? 'j' : 'jal or call'}` : ''}`)
+          return [encode('jalr', { rd, rs1, imm: all[2] ? imm12(all[2]) : 0 })]
+        }
+        case 'unimp': count(0, ''); return [0xc0001073]
+        case 'ecall': case 'ebreak': count(0, ''); return [encode(op, {})]
+        case 'fence': {
+          if (!args.length) return [encode(op, { imm: 0xff })]
+          count(2, 'before, after')
+          const set = (a: string) => {
+            if (!/^i?o?r?w?$/.test(a)) throw new AsmError(`"${a}" is not a set for fence: use the letters i, o, r and w in this order`)
+            return [...'iorw'].reduce((n, c, k) => n | (a.includes(c) ? 8 >> k : 0), 0)
+          }
+          return [encode(op, { imm: (set(args[0]) << 4) | set(args[1]) })]
+        }
+      }
+
+      const { format } = ISA.get(op)!
+      switch (format) {
+        case 'R': {
+          count(3, 'rd, rs1, rs2')
+          if (regNumber(args[2]) < 0) {
+            if (op in WITH_CONSTANT) return instruction(WITH_CONSTANT[op], args, size)
+            if (/^\(?[-\d']/.test(args[2])) throw new AsmError(op === 'sub' ? 'sub takes registers only. To subtract a constant, add a negative one with addi' : `${op} takes registers only. Put the constant in a register with li`)
+          }
+          return [encode(op, { rd: reg(0), rs1: reg(1), rs2: reg(2) })]
+        }
+        case 'I':
+          count(3, 'rd, rs1, constant')
+          if (regNumber(args[2]) >= 0) throw new AsmError(`${op} takes a constant. To use two registers, write ${op.replace('i', '')}`)
+          return [encode(op, { rd: reg(0), rs1: reg(1), imm: imm12(args[2]) })]
+        case 'shift': {
+          count(3, 'rd, rs1, distance')
+          if (regNumber(args[2]) >= 0) throw new AsmError(`${op} takes a constant. To use two registers, write ${op.slice(0, -1)}`)
+          const imm = value(args[2])
+          if (imm < 0 || imm > 31) throw new AsmError('Shift distances go from 0 to 31')
+          return [encode(op, { rd: reg(0), rs1: reg(1), imm })]
+        }
+        case 'load': case 'S': {
+          const load = format === 'load'
+          if (!load && args.length === 3) {
+            // A store to a label needs a register to build the address in.
+            const offset = value(args[1]) - pc
+            const rs1 = reg(2)
+            return [encode('auipc', { rd: rs1, imm: HI(offset) }), encode(op, { rs1, rs2: reg(0), imm: LOW(offset) })]
+          }
+          count(2, load ? 'rd, offset(rs1)' : 'rs2, offset(rs1)')
+          const m = memory(args[1])
+          if (m) return [encode(op, load ? { rd: reg(0), ...m } : { rs2: reg(0), ...m })]
+          if (regNumber(args[1]) >= 0) throw new AsmError(`Put the address register in parentheses: ${op} ${args[0]}, 0(${args[1]})`)
+          if (!load) throw new AsmError(`${op} needs an address such as 0(${'a1'}). To store to a label, add a spare register: ${op} ${args[0]}, ${args[1]}, t0`)
+          const rd = reg(0)
+          const offset = value(args[1]) - pc
+          return [encode('auipc', { rd, imm: HI(offset) }), encode(op, { rd, rs1: rd, imm: LOW(offset) })]
+        }
+        case 'B': {
+          count(3, 'rs1, rs2, label')
+          const offset = target(args[2], 2 ** 20)
+          const f = { rs1: reg(0), rs2: reg(1) }
+          if (size <= 4 && offset >= -4096 && offset < 4096) return [encode(op, { ...f, imm: offset })]
+          // Out of reach: jump over a jal with the opposite condition, as GNU as does.
+          const opposite: Record<string, string> = { beq: 'bne', bne: 'beq', blt: 'bge', bge: 'blt', bltu: 'bgeu', bgeu: 'bltu' }
+          return [encode(opposite[op], { ...f, imm: 8 }), encode('jal', { imm: offset - 4 })]
+        }
+        default: count(2, 'rd, constant'); return [encode(op, { rd: reg(0), imm: upper(args[1]) })]
+      }
+    }
+
+    for (const st of statements) {
+      if (st.op === '.end') break
+      for (const l of st.labels) {
+        if (/^\d+$/.test(l)) newLocals.set(l, [...(newLocals.get(l) ?? []), here()])
+        else newSymbols.set(l, here())
+      }
+      if (!st.op) continue
+      const isCode = st.op[0] !== '.'
+      const start = here()
+      const before = section as Section
+      const listed = listing.length
+      try {
+        if (isCode) {
+          if (section !== 'text') throw new AsmError('Instructions must be in the .text section')
+          if (start % 4) throw new AsmError('Instruction is not word aligned; add .align 2 after the data above')
+          const words = instruction(st.op, splitOperands(st.args), st.size)
+          if (words.length * 4 > st.size) { st.size = words.length * 4; changed = true }
+          for (const w of words) {
+            listing.push({ address: here(), size: 4, line: st.line, kind: 'code' })
+            lineOf.set(here(), st.line)
+            emit(w, 4)
+          }
+        } else directive(st)
+      } catch (e) {
+        if (!(e instanceof AsmError)) throw e
+        if (final) errors.push({ line: st.line, message: e.message })
+        // Keep later addresses sensible while layout is still settling.
+        if (isCode && section === 'text') { st.size ||= 4; emit(0, st.size) }
+      }
+      if (!isCode && before === 'text' && section === 'text' && listing.length === listed && here() > start) listing.push({ address: start, size: here() - start, line: st.line, kind: 'data' })
+    }
+    newSymbols.set('\0bss', RAM_BASE + ((bytes.data.length + 7) & ~7))
+    const same = (a: Map<unknown, unknown>, b: Map<unknown, unknown>) => a.size === b.size && [...a].every(([k, v]) => String(b.get(k)) === String(v))
+    if (!same(symbols, newSymbols) || !same(locals, newLocals) || !same(anchors, newAnchors)) changed = true
+    symbols = newSymbols
+    locals = newLocals
+    anchors = newAnchors
+    return { changed, sections: bytes, listing, lineOf }
+  }
+
+  for (let pass = 0; pass < 50 && run(false).changed; pass++);
+  const { sections: { text, data, bss }, listing, lineOf } = run(true)
+  if (!text.length && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
+  if (text.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
+  if (((data.length + 7) & ~7) + bss.length > RAM_SIZE) errors.push({ line: 1, message: 'Data does not fit in 64 KB of RAM' })
+  if (errors.length) return { program: null, errors: errors.sort((a, b) => a.line - b.line) }
+
+  symbols.delete('\0bss')
+  const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
+  return { program: { code: Uint8Array.from(text), data: Uint8Array.from(data), entry, symbols, listing, lineOf }, errors: [] }
+}

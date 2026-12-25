@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
+import type { Machine } from '../core/machine'
 import { COND_NAMES, hex } from '../core/bits'
 import { disassemble } from '../core/disasm'
 import { fieldsOf } from '../core/fields'
@@ -8,7 +9,7 @@ import { describeOp } from '../reference'
 import { ARM } from '../arm/book'
 import { THUMB } from '../thumb2/names'
 
-const { machine, tick, program } = useSimulator()
+const { machine, tick, program } = useSimulator<Machine>()
 
 const info = computed(() => {
   void tick.value

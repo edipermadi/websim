@@ -1,0 +1,75 @@
+import type { Extension } from '@codemirror/state'
+import type { Component } from 'vue'
+import type { Diagnostic, SourceListing } from './core/source'
+import type { Example } from './examples'
+
+export interface StopReason {
+  kind: 'exit' | 'fault' | 'breakpoint' | 'loop'
+  message: string
+}
+export interface MemWrite { address: number; old: Uint8Array }
+
+/** What the shared views need from a CPU. */
+export interface CoreMachine {
+  readonly r: Uint32Array
+  readonly pc: number
+  readonly sp: number
+  readonly canUndo: boolean
+  readonly executed: number
+  readonly output: string
+  readonly stopped: StopReason | null
+  readonly lastWrites: MemWrite[]
+  /** Executes one instruction. Returns false once the machine has stopped. */
+  step(): boolean
+  undo(): boolean
+  /** Reads one byte without faulting; null when unmapped. */
+  peek(address: number): number | null
+}
+
+export interface CoreProgram {
+  code: Uint8Array
+  data: Uint8Array
+  symbols: Map<string, number>
+  listing: SourceListing[]
+  /** 1-based source line for each instruction address. */
+  lineOf: Map<number, number>
+}
+
+/** A line of the machine code view. */
+export interface Row {
+  address: number
+  line: number
+  bytes: string
+  mnemonic: string
+  operands: string
+  label?: string
+  data: boolean
+}
+
+/** Everything that differs between the simulators. The rest of the page is shared. */
+export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram = CoreProgram> {
+  title: string
+  subtitle: string
+  storageKey: string
+  examples: Example[]
+  language: Extension
+  codeBase: number
+  ramBase: number
+  stackTop: number
+  /** What the return address register holds at the start. */
+  returnAddress: number
+  machine: M
+  assemble(source: string): { program: P | null; errors: Diagnostic[] }
+  load(program: P): void
+  /** Register values to compare with, to show what changed: the core registers and more, then the floating-point ones. */
+  snapshot(): [Uint32Array, Uint32Array]
+  rows(program: P): Row[]
+  /** If the next instruction is a call, the address it returns to. */
+  callReturn(): number | null
+  /** Names special values on the stack. */
+  hint?(value: number): string
+  emptyStack: string
+  registers: Component
+  inspector: Component
+  reference: Component
+}

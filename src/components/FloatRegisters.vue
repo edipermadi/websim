@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
+import type { Machine } from '../core/machine'
 import { hex } from '../core/bits'
 import { formatFloat } from '../core/vfp'
 
-const { machine, tick, previousFp } = useSimulator()
+const { machine, tick, previousFp } = useSimulator<Machine>()
 const VIEWS = { s: 'Single (s)', d: 'Double (d)', f32: 'Quad (q), f32', i32: 'Quad (q), 32-bit', i16: 'Quad (q), 16-bit', i8: 'Quad (q), 8-bit' }
 const chosen = ref<keyof typeof VIEWS>('s')
 const hasNeon = computed(() => { void tick.value; return machine.fpuKind === 'neon' })

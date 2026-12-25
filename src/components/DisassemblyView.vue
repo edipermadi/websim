@@ -4,7 +4,7 @@ import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
 
 const { machine, tick, rows, running } = useSimulator()
-const pc = computed(() => { void tick.value; return machine.r[15] })
+const pc = computed(() => { void tick.value; return machine.pc })
 const box = ref<HTMLElement>()
 
 async function follow() {

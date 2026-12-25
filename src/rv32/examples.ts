@@ -1,0 +1,295 @@
+import type { Example } from '../examples'
+
+export const examples: Example[] = [
+  {
+    id: 'hello', title: 'Hello, world', output: 'Hello, RISC-V!\n',
+    source: `# Prints a string one character at a time.
+# A service is chosen by a7: 1 integer, 4 string, 10 exit, 11 character, 34 hex
+
+        .text
+        .globl  _start
+_start:
+        la      s0, message     # address of the first character
+next:
+        lbu     a0, 0(s0)       # load a byte
+        beqz    a0, done        # stop at the zero terminator
+        li      a7, 11
+        ecall                   # print the character in a0
+        addi    s0, s0, 1
+        j       next
+done:
+        li      a7, 10
+        ecall                   # exit
+
+        .data
+message:
+        .asciz  "Hello, RISC-V!\\n"
+`,
+  },
+  {
+    id: 'fibonacci', title: 'Fibonacci', output: '0 1 1 2 3 5 8 13 21 34 55 89 ',
+    source: `# First twelve Fibonacci numbers.
+        .equ    COUNT, 12
+
+_start:
+        li      s0, 0           # current
+        li      s1, 1           # next
+        li      s2, COUNT
+loop:
+        mv      a0, s0
+        li      a7, 1
+        ecall                   # print integer
+        li      a0, ' '
+        li      a7, 11
+        ecall                   # print character
+
+        add     t0, s0, s1      # step the pair forward
+        mv      s0, s1
+        mv      s1, t0
+        addi    s2, s2, -1
+        bnez    s2, loop
+
+        li      a7, 10
+        ecall
+`,
+  },
+  {
+    id: 'array-sum', title: 'Sum of an array', output: 'sum = 100\n',
+    source: `# Walks through an array with a pointer.
+_start:
+        la      a0, values
+        li      a1, 5
+        call    sum
+        mv      s0, a0          # printing uses a0
+
+        la      a0, label
+        li      a7, 4
+        ecall                   # print string
+        mv      a0, s0
+        li      a7, 1
+        ecall
+        li      a0, '\\n'
+        li      a7, 11
+        ecall
+        li      a7, 10
+        ecall
+
+# a0 = sum of the a1 words at a0
+sum:
+        li      t0, 0
+        slli    a1, a1, 2       # a word has 4 bytes
+        add     a1, a0, a1      # end of the array
+        bgeu    a0, a1, 2f      # nothing to add
+1:
+        lw      t1, 0(a0)
+        add     t0, t0, t1
+        addi    a0, a0, 4
+        bltu    a0, a1, 1b
+2:
+        mv      a0, t0
+        ret
+
+        .data
+values: .word   10, 20, 30, 45, -5
+label:  .asciz  "sum = "
+`,
+  },
+  {
+    id: 'factorial', title: 'Recursion and the stack', output: '10! = 3628800\n',
+    source: `# Each call keeps its own n and return address on the stack.
+_start:
+        li      a0, 10
+        call    factorial
+        mv      s0, a0
+
+        la      a0, label
+        li      a7, 4
+        ecall
+        mv      a0, s0
+        li      a7, 1
+        ecall
+        li      a0, '\\n'
+        li      a7, 11
+        ecall
+        li      a7, 10
+        ecall
+
+# a0 = a0!
+factorial:
+        li      t0, 2
+        blt     a0, t0, 1f      # 0! and 1! are 1
+        addi    sp, sp, -16     # sp stays a multiple of 16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        mv      s0, a0          # keep n
+        addi    a0, a0, -1
+        call    factorial
+        mul     a0, a0, s0
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+1:
+        li      a0, 1
+        ret
+
+        .data
+label:  .asciz  "10! = "
+`,
+  },
+  {
+    id: 'sort', title: 'Bubble sort', output: '-7 0 3 8 15 42 ',
+    source: `# Sorts words in place, then prints them.
+        .equ    COUNT, 6
+
+_start:
+        la      a0, values
+        li      a1, COUNT
+        call    sort
+
+        la      s0, values
+        li      s1, COUNT
+1:
+        lw      a0, 0(s0)
+        li      a7, 1
+        ecall
+        li      a0, ' '
+        li      a7, 11
+        ecall
+        addi    s0, s0, 4
+        addi    s1, s1, -1
+        bnez    s1, 1b
+        li      a7, 10
+        ecall
+
+# Sorts the a1 signed words at a0, a1 at least 1
+sort:
+        addi    a1, a1, -1      # pairs to compare
+        beqz    a1, 3f
+        mv      t0, a0
+        mv      t1, a1
+1:
+        lw      t2, 0(t0)
+        lw      t3, 4(t0)
+        ble     t2, t3, 2f      # already in order
+        sw      t3, 0(t0)
+        sw      t2, 4(t0)
+2:
+        addi    t0, t0, 4
+        addi    t1, t1, -1
+        bnez    t1, 1b
+        j       sort            # the largest is now last
+3:
+        ret
+
+        .data
+values: .word   42, 8, -7, 15, 0, 3
+`,
+  },
+  {
+    id: 'add64', title: '64-bit addition without a carry flag', output: '0x00000003 0x00000001',
+    source: `# RISC-V has no flags. A sum wrapped if it is less than one of its inputs.
+_start:
+        li      a0, 0xffffffff  # low half of the first number
+        li      a1, 1           # high half
+        li      a2, 2           # low half of the second number
+        li      a3, 1           # high half
+
+        add     a0, a0, a2      # low halves
+        sltu    t0, a0, a2      # t0 = 1 if that wrapped: the carry
+        add     a1, a1, a3      # high halves
+        add     a1, a1, t0
+
+        mv      s0, a0
+        mv      a0, a1
+        li      a7, 34
+        ecall                   # high half in hexadecimal
+        li      a0, ' '
+        li      a7, 11
+        ecall
+        mv      a0, s0
+        li      a7, 34
+        ecall                   # low half
+        li      a7, 10
+        ecall
+`,
+  },
+  {
+    id: 'primes', title: 'Sieve of primes', output: '2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 ',
+    source: `# Crosses out the multiples of every prime.
+        .equ    LIMIT, 50
+
+_start:
+        la      s0, crossed     # one byte for each number
+        li      s1, 2           # candidate
+        li      s2, LIMIT
+next:
+        add     t0, s0, s1
+        lbu     t1, 0(t0)
+        bnez    t1, skip        # crossed out: not prime
+
+        mv      a0, s1
+        li      a7, 1
+        ecall
+        li      a0, ' '
+        li      a7, 11
+        ecall
+
+        mul     t0, s1, s1      # smaller multiples are crossed out already
+        li      t2, 1
+1:
+        bge     t0, s2, skip
+        add     t1, s0, t0
+        sb      t2, 0(t1)
+        add     t0, t0, s1
+        j       1b
+skip:
+        addi    s1, s1, 1
+        blt     s1, s2, next
+        li      a7, 10
+        ecall
+
+        .bss
+crossed:
+        .space  LIMIT
+`,
+  },
+  {
+    id: 'jump-table', title: 'Jump table', output: '13 -1 42 ',
+    source: `# Calls a function chosen by a number.
+_start:
+        li      s0, 0           # which one
+1:
+        la      t0, table
+        slli    t1, s0, 2       # an address has 4 bytes
+        add     t0, t0, t1
+        lw      t0, 0(t0)
+        li      a0, 6
+        li      a1, 7
+        jalr    t0              # call the address in t0
+        li      a7, 1
+        ecall
+        li      a0, ' '
+        li      a7, 11
+        ecall
+        addi    s0, s0, 1
+        li      t0, 3
+        blt     s0, t0, 1b
+        li      a7, 10
+        ecall
+
+plus:
+        add     a0, a0, a1
+        ret
+minus:
+        sub     a0, a0, a1
+        ret
+times:
+        mul     a0, a0, a1
+        ret
+
+        .data
+table:  .word   plus, minus, times
+`,
+  },
+]
