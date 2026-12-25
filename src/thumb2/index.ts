@@ -44,6 +44,7 @@ export function encodingOf(x: Article, form: Form): Encoding {
   const sample = form[1]
   let r = assemble(`${HEADERS[x.on]}${sample}\n`)
   if (r.errors.length && x.on === 'base') r = assemble(`${HEADERS.a}${sample}\n`)
+  if (r.errors.length && x.on === 'fp') r = assemble(`${HEADERS.fpv5}${sample}\n`)
   if (!r.program) return { size: 2, halves: [], error: r.errors[0]?.message }
   const c = r.program.code
   const first = c[0] | (c[1] << 8)

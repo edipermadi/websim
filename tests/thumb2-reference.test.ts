@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { assemble } from '../src/core/assembler'
 import { ALL_BASES } from '../src/core/encoder'
 import { NEON_BASES } from '../src/core/encoder-neon'
+import { decode } from '../src/core/decoder'
+import { disassemble } from '../src/core/disasm'
 import { fieldsOf } from '../src/core/fields'
+import { SYSREGS } from '../src/core/sysregs'
 import { ENTRIES } from '../src/core/neon-table'
 import { ARTICLES, CHAPTERS, anchor, articleFor, encodingOf, exampleSource, lookup, runExample, search } from '../src/thumb2'
 import { HEADERS, type Block } from '../src/thumb2/types'
@@ -119,6 +123,33 @@ describe('Thumb-2 reference', () => {
       expect([r[1], r[2], r[3]]).toEqual([String(s), `${i1} ${i2}`, `${j1} ${j2}`])
     })
     expect(rows.length).toBe(5)
+  })
+  it('special-registers shows the real numbers', () => {
+    const [regs, masks] = CHAPTERS.find((c) => c.id === 'special-registers')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b ? [b.table.slice(1)] : []))
+    const code = (s: string) => assemble(`.cpu cortex-m4\n${s}\n`).program!.code
+    expect(regs.map((r) => r[0].slice(1, -1)).sort()).toEqual(Object.keys(SYSREGS).sort())
+    for (const [name, number] of regs) expect(code(`mrs r0, ${name.slice(1, -1)}`)[2], name).toBe(+number)
+    for (const [name, mask] of masks) expect((code(`msr ${name.slice(1, -1)}, r0`)[3] >> 2 & 3).toString(2).padStart(2, '0'), name).toBe(mask.slice(1, -1))
+  })
+  it.each(['', '-dsp-thumb', '-fp-thumb', '-other-thumb', '-neon-thumb'])('draws an encoding for every instruction in encodings%s', (file) => {
+    const drawn = new Map(ARTICLES.map((a) => [a, a.forms.map((f) => encodingOf(a, f).halves.flat().map((b) => (b.fixed ? b.text : '.'.repeat(b.width))).join(''))]))
+    const fits = (p: string, bits: string) => p.length === bits.length && [...p].every((c, k) => c === '.' || c === bits[k])
+    const missing: string[] = []
+    let checked = 0
+    for (const [source, hex] of JSON.parse(readFileSync(`tests/fixtures/encodings${file}.json`, 'utf8')) as [string, string][]) {
+      const conditional = source.startsWith('it')
+      if (!/^([0-9a-f]{4}){1,3}$/.test(hex) || source.startsWith('.')) continue
+      const bytes = hex.match(/../g)!.slice(conditional ? 2 : 0).map((b) => parseInt(b, 16))
+      if (bytes.length > 4) continue
+      // The mnemonic comes from the bits, because the assembler may pick another instruction than the source names.
+      const text = disassemble(decode(bytes[0] | (bytes[1] << 8), (bytes[2] ?? 0) | ((bytes[3] ?? 0) << 8)), { address: 0 }).mnemonic
+      const x = ARTICLES.filter((a) => [articleFor(text), articleFor(text, true)].some((n) => n && lookup(n) === a))
+      const bits = [1, 0, 3, 2].slice(0, bytes.length).map((k) => bytes[k].toString(2).padStart(8, '0')).join('')
+      checked++
+      if (!x.some((a) => drawn.get(a)!.some((p) => fits(p, bits)))) missing.push(`${source} (${text})`)
+    }
+    expect(checked).toBeGreaterThan(50)
+    expect(missing).toEqual([])
   })
   it('register-fields shows real encodings and field values', () => {
     const rows = CHAPTERS.find((c) => c.id === 'register-fields')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b && b.table[0][1] === 'Encoding' ? b.table.slice(1) : []))

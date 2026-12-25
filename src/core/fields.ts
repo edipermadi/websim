@@ -12,7 +12,7 @@ export interface Field {
 
 const NAMES: Record<string, string> = {
   d: 'Rd', D: 'Rd', n: 'Rn', m: 'Rm', t: 'Rt', u: 'Rt2', a: 'Ra', l: 'RdLo', h: 'RdHi', i: 'imm', o: 'op', c: 'cond', S: 'S',
-  y: 'shift', r: 'list', k: 'mask', P: 'P', U: 'U', W: 'W', L: 'L', j: 'J', s: 'sign', w: 'width-1', e: 'msb', f: 'sat', b: 'lsb', A: 'Vd', N: 'Vn', M: 'Vm', E: 'D', F: 'N', G: 'M', Z: 'sz', v: 'rot', g: 'Rs', B: 'B', Q: 'Q', z: 'H', x: 'SYSm', q: 'mask',
+  y: 'shift', r: 'list', k: 'mask', P: 'P', U: 'U', W: 'W', L: 'L', j: 'J', s: 'sign', w: 'width-1', e: 'msb', f: 'sat', b: 'lsb', A: 'Vd', N: 'Vn', M: 'Vm', E: 'D', F: 'N', G: 'M', Z: 'sz', v: 'rot', g: 'Rs', B: 'B', X: 'sx', Q: 'Q', z: 'H', x: 'SYSm', q: 'mask',
   p: 'coproc', O: 'opc1', T: 'opc2', H: 'CRn', J: 'CRd', K: 'CRm', I: 'N',
 }
 
@@ -162,9 +162,9 @@ cccc1110111L0001tttt101000010000
 cccc11101BQ0NNNNtttt1011F0B10000
 cccc1110UooLNNNNtttt1011Foo10000
 cccc11101E110oooAAAA101Zo1G0MMMM
-cccc11101E11o111AAAA101Zo1G0MMMM
+cccc11101E110111AAAA101Zo1G0MMMM
 cccc11101E111o0oAAAA101Zo1G0MMMM
-cccc11101E111o1oAAAA101Zo1i0iiii
+cccc11101E111o1UAAAA101ZX1i0iiii
 cccc11101E11iiiiAAAA101Z0000iiii
 cccc1110oEooNNNNAAAA101ZFoG0MMMM
 cccc1100010Luuuutttt101Z00G1MMMM

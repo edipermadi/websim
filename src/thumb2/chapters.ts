@@ -35,6 +35,14 @@ export const CHAPTERS: Chapter[] = [
     'An instruction changes N, Z, C and V only if it ends in `s`, or is [[cmp]], [[cmn]], [[tst]] or [[teq]].',
     { table: [['Condition', 'Meaning after `cmp a, b`', 'Test'], ['`eq`', 'equal', 'Z'], ['`ne`', 'not equal', 'not Z'], ['`hs` / `cs`', 'a ≥ b, unsigned', 'C'], ['`lo` / `cc`', 'a < b, unsigned', 'not C'], ['`mi`', 'negative', 'N'], ['`pl`', 'zero or positive', 'not N'], ['`vs`', 'overflow', 'V'], ['`vc`', 'no overflow', 'not V'], ['`hi`', 'a > b, unsigned', 'C and not Z'], ['`ls`', 'a ≤ b, unsigned', 'not C or Z'], ['`ge`', 'a ≥ b, signed', 'N = V'], ['`lt`', 'a < b, signed', 'N ≠ V'], ['`gt`', 'a > b, signed', 'not Z and N = V'], ['`le`', 'a ≤ b, signed', 'Z or N ≠ V'], ['`al`', 'always', 'none']] },
   ] },
+  { id: 'special-registers', title: 'Special registers', blocks: [
+    '[[mrs]] and [[msr]] name a special register by a number, in the `SYSm` field of the encoding. These are the ones on ARMv7-M:',
+    { table: [['Register', 'SYSm', 'Holds'], ['`apsr`', '0', 'flags N, Z, C, V, Q and GE'], ['`iapsr`', '1', '`ipsr` and `apsr` together'], ['`eapsr`', '2', '`epsr` and `apsr` together'], ['`xpsr`', '3', 'all three status registers'], ['`ipsr`', '5', 'number of the current exception, 0 outside one'], ['`epsr`', '6', 'execution state; always reads as 0'], ['`iepsr`', '7', '`ipsr` and `epsr` together'], ['`msp`', '8', 'main stack pointer'], ['`psp`', '9', 'process stack pointer'], ['`primask`', '16', 'bit 0 blocks ordinary interrupts; see [[cpsid]]'], ['`basepri`', '17', 'lowest priority to block; 0 blocks nothing'], ['`basepri_max`', '18', '`basepri`, but a write can only block more'], ['`faultmask`', '19', 'bit 0 also blocks most faults'], ['`control`', '20', 'bit 0: unprivileged; bit 1: use `psp`; bit 2: FPU state in use']] },
+    'When `msr` writes `apsr`, the `mask` field says which flags change:',
+    { table: [['Operand', 'mask', 'Writes'], ['`apsr_nzcvq`', '`10`', 'N, Z, C, V and Q'], ['`apsr_g`', '`01`', 'GE, with the DSP instructions'], ['`apsr_nzcvqg`', '`11`', 'both']] },
+    'For every other register, `mask` is `10`.',
+    'ARMv7-A has no such numbers. There, `mrs` reads `apsr` or `cpsr`, which are the same register here, with `SYSm` 0.',
+  ] },
   { id: 'width', title: '16-bit and 32-bit encodings', blocks: [
     'The CPU looks at the top five bits of a halfword. If they are `11101`, `11110` or `11111`, it is the first half of a 32-bit instruction. Anything else is a complete 16-bit instruction. Instructions only need to be aligned to 2 bytes.',
     'The assembler picks the shortest encoding that fits. Add `.w` to force the 32-bit form, or `.n` to require the 16-bit one.',
