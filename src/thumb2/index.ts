@@ -4,6 +4,7 @@ import { fieldsOf } from '../core/fields'
 import { Machine } from '../core/machine'
 import { formatFloat } from '../core/vfp'
 import { CHAPTERS } from './chapters'
+import { neonFields } from './neon-forms'
 import { SECTIONS } from './names'
 import { HEADERS, type Article, type Availability, type Chapter, type Form, type Section } from './types'
 
@@ -11,7 +12,7 @@ export { CHAPTERS }
 export * from './names'
 export const AVAILABILITY: Record<Availability, string> = {
   base: 'All ARMv7 CPUs', dsp: 'ARMv7E-M (Cortex-M4, M7) and ARMv7-A', fp: 'CPUs with an FPU (Cortex-M4, M7, A15)',
-  fpv5: 'CPUs with FPv5 (Cortex-M7)', m: 'ARMv7-M (Cortex-M3, M4, M7) in this simulator', a: 'ARMv7-A',
+  fpv5: 'CPUs with FPv5 (Cortex-M7)', m: 'ARMv7-M (Cortex-M3, M4, M7) in this simulator', a: 'ARMv7-A', neon: 'ARMv7-A CPUs with NEON (Cortex-A15)',
 }
 
 export interface BitField { text: string; /** Bits wide. */ width: number; fixed: boolean; name: string }
@@ -48,8 +49,9 @@ export function encodingOf(x: Article, form: Form): Encoding {
   const first = c[0] | (c[1] << 8)
   const size = first >>> 11 >= 0x1d ? 4 : 2
   const raw = size === 4 ? first * 65536 + (c[2] | (c[3] << 8)) : first
-  const fields = (fieldsOf(raw, size) ?? []).map((f) => {
-    const name = labelFor(f.name, f.bits, form)
+  const vector = x.on === 'neon' ? neonFields(raw) : null
+  const fields = (vector ?? fieldsOf(raw, size) ?? []).map((f) => {
+    const name = vector ? (form[3]?.[f.name] ?? f.name) : labelFor(f.name, f.bits, form)
     return { text: name || f.bits, width: f.bits.length, fixed: !name, name, high: f.high }
   }).reduce<(BitField & { high: number })[]>((all, f) => {
     // Join neighbouring fixed bits, but not across the two halfwords.
@@ -69,8 +71,20 @@ export function exampleSource(x: Article): string {
 
 export interface Outcome { registers: [string, string][]; flags: string; output: string; message: string; ok: boolean }
 
-/** Runs a program and reports what it changed. */
-export function runExample(source: string): Outcome {
+/** The lanes of a NEON register, lane 0 first. `what` is like `q0.s16`. */
+function lanes(m: Machine, what: string): string {
+  const [, bank, number, kind, size] = /^([dq])(\d+)\.([usxf])(\d+)$/.exec(what)!
+  const bits = Number(size)
+  const first = Number(number) * (bank === 'q' ? 2 : 1)
+  return `{${Array.from({ length: (bank === 'q' ? 128 : 64) / bits }, (_, k) => {
+    if (kind === 'f') return formatFloat(m.fpu.single(first * 2 + k), true)
+    const v = m.fpu.neon.get(first, k, bits, kind === 's')
+    return kind === 'x' ? `0x${v.toString(16).padStart(bits / 4, '0')}` : String(v)
+  }).join(', ')}}`
+}
+
+/** Runs a program and reports what it changed. `show` lists NEON registers, which replace the s registers. */
+export function runExample(source: string, show = ''): Outcome {
   const { program, errors } = assemble(source)
   if (!program) return { registers: [], flags: '', output: '', message: errors[0].message, ok: false }
   const m = new Machine()
@@ -79,12 +93,13 @@ export function runExample(source: string): Outcome {
   const fp = m.fpu.words.slice()
   for (let k = 0; k < 10000 && m.step(); k++) { /* run to the end */ }
   const registers: [string, string][] = []
-  const show = (v: number) => (v >>> 0 < 10 ? String(v) : `0x${hex(v)} (${v | 0})`)
+  const word = (v: number) => (v >>> 0 < 10 ? String(v) : `0x${hex(v)} (${v | 0})`)
   // Registers the example names are listed even if they end up as zero.
   const code = source.replace(/@.*/g, '')
   const shown = (name: string, changed: boolean) => changed || new RegExp(`\\b${name}\\b`).test(code)
-  for (let k = 0; k < 13; k++) if (shown(`r${k}`, m.r[k] !== before[k])) registers.push([`r${k}`, show(m.r[k])])
-  for (let k = 0; k < 32; k++) if (shown(`s${k}`, m.fpu.words[k] !== fp[k])) registers.push([`s${k}`, `${formatFloat(m.fpu.single(k), true)} (0x${hex(m.fpu.words[k])})`])
+  for (let k = 0; k < 13; k++) if (shown(`r${k}`, m.r[k] !== before[k])) registers.push([`r${k}`, word(m.r[k])])
+  for (const what of show.split(' ').filter(Boolean)) registers.push([what, lanes(m, what)])
+  for (let k = 0; k < 32 && !show; k++) if (shown(`s${k}`, m.fpu.words[k] !== fp[k])) registers.push([`s${k}`, `${formatFloat(m.fpu.single(k), true)} (0x${hex(m.fpu.words[k])})`])
   if (m.fpu.fpscr) registers.push(['fpscr', `0x${hex(m.fpu.fpscr)}`])
   const bit = (n: number) => (m.apsr >>> n) & 1
   const ge = (m.apsr >>> 16) & 15
@@ -96,7 +111,9 @@ export function search(query: string): { chapters: Chapter[]; sections: Section[
   const q = query.trim().toLowerCase()
   if (!q) return { chapters: CHAPTERS, sections: SECTIONS }
   const named = SECTIONS.map((s) => ({ title: s.title, articles: s.articles.filter((x) => x.names.some((n) => n.includes(q)) || x.title.toLowerCase().includes(q)) })).filter((s) => s.articles.length)
-  const chapters = CHAPTERS.filter((c) => c.title.toLowerCase().includes(q) || c.id.includes(q))
+  // A directive such as .word is found through the tables that list it.
+  const lists = (c: Chapter) => q.length > 1 && c.blocks.some((b) => typeof b === 'object' && 'table' in b && b.table.some((r) => (r[0].match(/\.\w+/g) ?? []).some((d) => d.startsWith(q[0] === '.' ? q : `.${q}`))))
+  const chapters = CHAPTERS.filter((c) => c.title.toLowerCase().includes(q) || c.id.includes(q) || lists(c))
   if (named.length || chapters.length) return { chapters, sections: named }
   return { chapters, sections: SECTIONS.map((s) => ({ title: s.title, articles: s.articles.filter((x) => x.about.toLowerCase().includes(q)) })).filter((s) => s.articles.length) }
 }

@@ -29,7 +29,7 @@ const info = computed(() => {
   }))
   const halves = i.size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields]
   return {
-    pc, text, halves, form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op), article: i.arm ? null : articleFor(text.mnemonic),
+    pc, text, halves, form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op), article: i.arm ? null : articleFor(text.mnemonic, !!i.neon || i.op === 'vmovlane' || i.op === 'vdupcore'),
     cond: cond === 14 ? null : { name: COND_NAMES[cond], pass: machine.passed(cond) },
   }
 })

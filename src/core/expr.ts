@@ -10,7 +10,8 @@ export interface ExprEnv {
 const ESCAPES: Record<string, number> = { n: 10, t: 9, r: 13, b: 8, f: 12, '0': 0, '\\': 92, "'": 39, '"': 34 }
 const TOKEN = /\s*(0[xX][0-9a-fA-F]+|0[bB][01]+(?![\w])|\d+[bf](?![\w])|\d+|'(?:\\.|[^\\])'?|[A-Za-z_.$][\w.$]*|<<|>>|[-+*/%&|^~()])/y
 
-const LEVELS: string[][] = [['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
+/** Lowest precedence first. This is the order of GNU as, which differs from C. */
+const LEVELS: string[][] = [['+', '-'], ['|', '^', '&'], ['*', '/', '%', '<<', '>>']]
 
 /** Evaluates an integer expression. Unknown symbols are reported as errors. */
 export function evaluate(text: string, env: ExprEnv): number {
@@ -26,38 +27,42 @@ export function evaluate(text: string, env: ExprEnv): number {
   if (!tokens.length) throw new AsmError('Expected an expression')
   let p = 0
 
-  const primary = (): number => {
+  // GNU as calculates in 64 bits and stores the low 32. Inverting, or shifting a negative
+  // number right, makes large values out of ordinary ones, so only then are high bits dropped.
+  let wraps = false
+  const int = (v: bigint) => BigInt.asIntN(64, v)
+  const primary = (): bigint => {
     const t = tokens[p++]
     if (t === undefined) throw new AsmError(`Expression "${text.trim()}" ends too early`)
-    if (t === '-') return -primary()
+    if (t === '-') return int(-primary())
     if (t === '+') return primary()
-    if (t === '~') return ~primary()
+    if (t === '~') { wraps = true; return ~primary() }
     if (t === '(') {
       const v = binary(0)
       if (tokens[p++] !== ')') throw new AsmError('Missing ")" in expression')
       return v
     }
-    if (t[0] === "'") return t[1] === '\\' ? (ESCAPES[t[2]] ?? t.charCodeAt(2)) : t.charCodeAt(1)
+    if (t[0] === "'") return BigInt(t[1] === '\\' ? (ESCAPES[t[2]] ?? t.charCodeAt(2)) : t.charCodeAt(1))
     if (/^\d+[bf]$/.test(t) && !/^0b/i.test(t)) return symbol(t)
-    if (/^0[xX]/.test(t)) return parseInt(t.slice(2), 16)
-    if (/^0[bB]/.test(t)) return parseInt(t.slice(2), 2)
+    if (/^0[xX]/.test(t)) return BigInt(t)
+    if (/^0[bB]/.test(t)) return BigInt(t)
     if (/^\d/.test(t)) {
       if (t.length > 1 && t[0] === '0') {
         if (/[89]/.test(t)) throw new AsmError(`"${t}" is not a valid octal number (a leading 0 means octal)`)
-        return parseInt(t, 8)
+        return BigInt(`0o${t.slice(1)}`)
       }
-      return Number(t)
+      return BigInt(t)
     }
     if (/^[A-Za-z_.$]/.test(t)) return symbol(t)
     throw new AsmError(`Unexpected "${t}" in expression`)
   }
-  const symbol = (name: string): number => {
-    if (name === '.') return env.here
+  const symbol = (name: string): bigint => {
+    if (name === '.') return BigInt(env.here)
     const v = env.lookup(name)
     if (v === undefined) throw new AsmError(/^\d+[bf]$/.test(name) ? `No local label "${name}"` : `Undefined symbol "${name}"`)
-    return v
+    return BigInt(v)
   }
-  const binary = (level: number): number => {
+  const binary = (level: number): bigint => {
     if (level === LEVELS.length) return primary()
     let a = binary(level + 1)
     while (LEVELS[level].includes(tokens[p])) {
@@ -67,21 +72,22 @@ export function evaluate(text: string, env: ExprEnv): number {
         case '|': a = a | b; break
         case '^': a = a ^ b; break
         case '&': a = a & b; break
-        case '<<': a = b > 31 ? 0 : a << b; break
-        case '>>': a = b > 31 ? 0 : a >>> b; break
-        case '+': a = a + b; break
-        case '-': a = a - b; break
-        case '*': a = a * b; break
+        case '<<': a = b < 0n || b > 63n ? 0n : int(a << b); break
+        case '>>': wraps ||= a < 0n; a = b < 0n || b > 63n ? 0n : int(BigInt.asUintN(64, a) >> b); break
+        case '+': a = int(a + b); break
+        case '-': a = int(a - b); break
+        case '*': a = int(a * b); break
         default:
-          if (b === 0) throw new AsmError('Division by zero in expression')
-          a = op === '/' ? Math.trunc(a / b) : a % b
+          if (b === 0n) throw new AsmError('Division by zero in expression')
+          a = op === '/' ? a / b : a % b
       }
     }
     return a
   }
   const v = binary(0)
   if (p < tokens.length) throw new AsmError(`Unexpected "${tokens[p]}" in expression "${text.trim()}"`)
-  return v
+  if (v < -0x80000000n && (wraps || v >= -0xffffffffn)) return Number(BigInt.asUintN(32, v))
+  return Number(wraps && v > 0xffffffffn ? BigInt.asIntN(32, v) : v)
 }
 
 /** Splits on commas that are not inside brackets, braces or quotes. */

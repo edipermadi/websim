@@ -1,0 +1,47 @@
+import type { Chapter } from './types'
+
+/** Chapters about writing programs, rather than about the instructions. */
+export const DIRECTIVES: Chapter = { id: 'directives', title: 'Assembler directives', blocks: [
+  'Directives start with a dot. They tell the assembler where to put things and what data to store, and are not instructions themselves. These follow the GNU assembler, `as`.',
+  '**Sections.** A program starts in `.text`. You can switch back and forth, and each section continues where it left off.',
+  { table: [['Directive', 'What follows goes in'], ['`.text`', 'code memory, from `0x00008000`; read-only'], ['`.data`', 'RAM, from `0x20000000`, with starting values'], ['`.bss`', 'RAM after `.data`; use it for space that starts as zero'], ['`.section name`', 'the named section; here `.text`, `.rodata`, `.data` or `.bss`. `.rodata` holds constants and shares code memory']] },
+  '**Data.** Each of these takes one or more values separated by commas.',
+  { table: [['Directive', 'Stores'], ['`.word`, `.long`, `.int`, `.4byte`', '4 bytes per value, which can be a label'], ['`.hword`, `.short`, `.half`, `.2byte`', '2 bytes per value'], ['`.byte`', '1 byte per value'], ['`.float`, `.single`', 'a single-precision number'], ['`.double`', 'a double-precision number, low word first'], ['`.ascii "text"`', 'the characters only'], ['`.asciz "text"`, `.string "text"`', 'the characters and a zero byte'], ['`.space n, value`, `.skip`, `.zero`', 'n bytes; the value is optional and normally 0'], ['`.fill count, size, value`', 'count copies of a value of 1 to 4 bytes']] },
+  { code: 'ldr   r0, =text\nsvc   #3                @ print the string\nldr   r1, =table\nldrh  r0, [r1, #2]\nsvc   #2                @ print 200\nsvc   #0\n.data\ntext:  .asciz "second entry: "\n.align 1\ntable: .hword 100, 200, 300', run: true },
+  '**Alignment.** Data directives do not align anything. After bytes, strings or halfwords, align before you store words or continue with code.',
+  { table: [['Directive', 'Moves to a multiple of'], ['`.align n`, `.p2align n`', '2 to the power n: `.align 2` means 4 bytes, `.align 3` means 8'], ['`.balign n`', 'n bytes'], ['`.even`', '2 bytes']] },
+  'In code, the gap is filled with [[nop]], so running into it is harmless. Anywhere else it is filled with zeros.',
+  '**Names and constants.**',
+  { table: [['Directive', 'Effect'], ['`.equ name, value`, `.set`, `.equiv`', 'gives a constant a name; takes no memory'], ['`.global name`, `.globl`', 'makes a name visible to other files; no effect here, where there is only one'], ['`.type name, %function`', 'marks a label as a function'], ['`.thumb_func`', 'marks the next label as a function']] },
+  'Marking a function matters when you take its address. `ldr r0, =name` and `.word name` then set bit 0, which [[bx]] and [[blx]] need to stay in Thumb state. A direct [[bl]] works without it.',
+  'A constant has one value for the whole program here. If you define it twice, the last definition applies everywhere. In `as`, each use sees the latest value before it.',
+  { code: '.equ  SIZE, 4\nldr   r1, =list\nmovs  r0, #SIZE * 2     @ 8\nldr   r2, =SIZE + 1     @ 5\nsvc   #0\n.bss\nlist: .space SIZE * 4   @ room for four words' },
+  '**Expressions** can use numbers, names, labels, `.` for the current address, and parentheses. The order of operations differs from C, so use parentheses when you mix operators.',
+  { table: [['Priority', 'Operators'], ['first', '`-` and `~` in front of a value'], ['second', '`*` `/` `%` `<<` `>>`'], ['third', '`&` `|` `^`'], ['last', '`+` `-`']] },
+  'So `1 + 2 << 1` is 5. Numbers can be decimal, `0x` hexadecimal, `0b` binary, or octal if they start with 0. A character such as `\'A\'` is its code.',
+  '**CPU and code generation.**',
+  { table: [['Directive', 'Effect'], ['`.cpu name`, `.arch name`', 'selects the CPU, such as `cortex-m4`; this decides which instructions are accepted'], ['`.fpu name`', 'selects the floating-point unit, such as `fpv4-sp-d16`'], ['`.thumb`, `.code 16`', 'Thumb code follows'], ['`.arm`, `.code 32`', 'ARM code follows; not on Cortex-M'], ['`.ltorg`, `.pool`', 'places the [[literals|literal pool]] here'], ['`.syntax unified`', 'the modern syntax, which this simulator always uses; `as` needs the line'], ['`.end`', 'ignores the rest of the file']] },
+  'Naming a Cortex-A CPU starts the program in ARM state, so add `.thumb` after it to write Thumb code. Put `.ltorg` where the program cannot run into it, such as after an unconditional branch.',
+  'Lines meant for linkers and debuggers, such as `.size` and `.file`, are accepted and ignored. Macros, `.rept`, `.if`, `.include`, `.org`, `.quad` and `.req` are not supported by this simulator.',
+] }
+
+export const CALLS: Chapter = { id: 'calls', title: 'Calling functions', blocks: [
+  '[[bl]] jumps to a function and puts the return address in `lr`. The function returns with `bx lr`. Everything else is a convention, the ARM procedure call standard (AAPCS). Following it lets your code work with functions from a C compiler.',
+  '**Who may change what**',
+  { table: [['Register', 'In a call', 'After the call'], ['`r0`-`r3`', 'first four arguments', '`r0` holds the result; assume the others are lost'], ['`r4`-`r8`, `r10`, `r11`', '', 'unchanged: a function that uses them must restore them'], ['`r9`', '', 'unchanged on most systems; some reserve it'], ['`r12`', '', 'assume it is lost'], ['`sp`', 'a multiple of 8', 'unchanged'], ['`lr`', 'return address', 'assume it is lost'], ['flags', '', 'assume they are lost']] },
+  'A function that calls nothing can often do all its work in `r0`-`r3` and `r12`, and needs no stack.',
+  '**Saving registers.** [[bl]] overwrites `lr`, so a function that calls another must save it first. The usual way is to push `lr` at the start and pop it straight into `pc` at the end, which also returns. A value needed after a call goes in a register such as `r4`, whose old contents are pushed too.',
+  { code: 'movs  r0, #5\nbl    factorial\nsvc   #2                @ print 120\nsvc   #0\n\nfactorial:\ncmp   r0, #1\nbls   1f\npush  {r4, lr}\nmov   r4, r0            @ keep n across the call\nsubs  r0, r0, #1\nbl    factorial\nmuls  r0, r4, r0\npop   {r4, pc}          @ restore r4 and return\n1: movs r0, #1\nbx    lr', run: true },
+  '`sp` must be a multiple of 8 at every call to outside code. Pushing an even number of registers keeps it that way. If you need to save an odd number, push one more.',
+  '**More than four arguments.** The rest go on the stack, the fifth at the lowest address. The caller makes room for them and removes them afterwards. The function finds them at `[sp]` when it starts, and further up once it has pushed something.',
+  { code: 'sub   sp, sp, #8\nmovs  r0, #5\nstr   r0, [sp]          @ fifth argument\nmovs  r0, #6\nstr   r0, [sp, #4]      @ sixth argument\nmovs  r0, #1\nmovs  r1, #2\nmovs  r2, #3\nmovs  r3, #4\nbl    sum6\nadd   sp, sp, #8\nsvc   #2                @ print 21\nsvc   #0\n\nsum6:\npush  {r4, lr}\nadds  r0, r0, r1\nadds  r0, r0, r2\nadds  r0, r0, r3\nldrd  r1, r4, [sp, #8]  @ above the two saved registers\nadds  r0, r0, r1\nadds  r0, r0, r4\npop   {r4, pc}', run: true },
+  '**Local variables** also go on the stack. Subtract their size from `sp` after the push, and add it back before the pop. The stack grows down, so inside such a function it looks like this:',
+  { table: [['Address', 'Contents'], ['higher', 'arguments five and up, written by the caller'], ['', 'saved registers and `lr`'], ['`sp`', 'local variables']] },
+  'Never keep data below `sp`: an interrupt can overwrite it.',
+  '**Other argument types**',
+  { table: [['Type', 'Passed in', 'Returned in'], ['8 or 16 bits', 'one register, extended to 32 bits by the caller', '`r0`, extended'], ['64-bit integer', '`r0:r1` or `r2:r3`, low word first; an odd register is skipped', '`r0:r1`'], ['structure of up to 4 bytes', 'one register', '`r0`'], ['larger structure', 'registers, then the stack', 'memory: the caller passes its address in `r0`, and the arguments start at `r1`'], ['`float`, hard-float', '`s0`-`s15`', '`s0`'], ['`double`, hard-float', '`d0`-`d7`', '`d0`'], ['`float`, `double`, soft-float', 'like integers of the same size', '`r0` or `r0:r1`']] },
+  'With hard-float, a function must also preserve `s16`-`s31`; see [[fp-registers]]. Functions with a variable number of arguments, such as `printf`, always use the soft-float rules.',
+  '**Calling through a pointer.** Load the address into a register and use [[blx]]. Bit 0 of the address must be 1, so mark the function with `.thumb_func`; see [[directives]].',
+  { code: 'ldr   r3, =double_it\nmovs  r0, #21\nblx   r3\nsvc   #2                @ print 42\nsvc   #0\n\n.thumb_func\ndouble_it:\nlsls  r0, r0, #1\nbx    lr', run: true },
+  '**Tail calls.** If the last thing a function does is call another, it can restore its registers and jump there with [[b]]. The other function then returns directly to the original caller.',
+] }

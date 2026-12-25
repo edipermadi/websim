@@ -217,6 +217,12 @@ for (const list of [otherThumb, otherArm]) {
   for (const m of ['fldmiax', 'fldmfdx', 'fstmiax', 'fstmeax']) list.push(`${m} r0, {d1}`, `${m} r8!, {d0-d15}`, `${m} sp!, {d16-d31}`)
   for (const m of ['fldmdbx', 'fldmeax', 'fstmdbx', 'fstmfdx']) list.push(`${m} r0!, {d1}`, `${m} sp!, {d8-d23}`)
 }
+// A list with one register becomes a plain load or store.
+for (const r of ['r1', 'r8']) for (const b of ['r0', 'r9', 'sp']) for (const w of ['', '!']) for (const m of ['ldm', 'ldmdb', 'stm', 'stmdb', 'ldm.w', 'stm.w']) {
+  // GNU as 2.44 encodes ldm sp, {r8} as ldr r0, [sp], and refuses .w there.
+  if (b !== 'sp' || w || !/^(ldm|stm)/.test(m) || (r === 'r1' && !m.endsWith('.w')) || m.endsWith('db')) otherThumb.push(`${m} ${b}${w}, {${r}}`)
+}
+otherThumb.push('ldm r0, {r0}', 'stm r0, {r0}', 'stm r0!, {r0}', 'ldm r8, {pc}', 'ldm r8!, {lr}', 'it eq; ldmeq r8!, {r1}')
 otherThumb.push('it eq; fldmiaxeq r0!, {d0-d3}')
 otherArm.push('fstmdbxne r0!, {d0-d3}', 'fldmiax pc, {d0}', 'vldmia pc, {s0-s3}', 'vstmia pc, {d0}', 'vstr s1, [pc, #8]', 'vstr d1, [pc, #-1020]', 'vstr s1, x; nop; x: .word 1', 'vmov s8, s9, sp, r7', 'vmov s8, s9, r7, sp', 'vmov sp, r7, s8, s9', 'vmov d0, sp, r1',
   'vmov r0, sp, d0', 'vmov s0, sp', 'vmov sp, s0', 'vmov.32 d0[1], sp', 'vmov.32 sp, d0[0]', 'vmov.16 d0[1], sp', 'vmov.u8 sp, d17[3]', 'vdup.32 q0, sp', 'vmrs sp, fpscr')

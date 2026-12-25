@@ -559,7 +559,7 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
   function multiple(load: boolean, db: boolean, wback: boolean, rn: number, list: number): number[] {
     if (canNarrow && !db && low(rn) && list < 256) {
       const inList = (list & (1 << rn)) !== 0
-      if (load ? wback !== inList : wback && (!inList || !(list & ((1 << rn) - 1)))) return narrow((load ? 0xc800 : 0xc000) | (rn << 8) | list)
+      if (load ? wback !== inList && (wback || popcount(list) > 1) : wback && (!inList || !(list & ((1 << rn) - 1)))) return narrow((load ? 0xc800 : 0xc000) | (rn << 8) | list)
     }
     if (canNarrow && rn === 13 && wback && db === !load && !(list & ~(0xff | (1 << (load ? 15 : 14))))) {
       return narrow((load ? 0xbc00 : 0xb400) | (list & 0xff) | (list >> 8 ? 0x100 : 0))
@@ -567,8 +567,12 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     if (list & 0x2000) fail('sp cannot be in this register list')
     if (!load && list & 0x8000) fail('pc cannot be stored')
     if (load && (list & 0xc000) === 0xc000) fail('lr and pc cannot both be loaded')
-    if (popcount(list) < 2) fail(`A single-register "${base}" has no 32-bit encoding; use ${load ? 'ldr' : 'str'}`)
     if (wback && list & (1 << rn)) fail('The base register cannot be in the list when it is written back')
+    // The 32-bit forms need two registers, so GNU as uses a plain load or store for one.
+    if (popcount(list) === 1) {
+      const at = db ? [`[r${rn}, #-4]${wback ? '!' : ''}`] : wback ? [`[r${rn}]`, '#4'] : [`[r${rn}]`]
+      return encode({ ...m, base: load ? 'ldr' : 'str' }, [`r${31 - Math.clz32(list)}`, ...at], env, forceWide)
+    }
     return wide((db ? 0xe900 : 0xe880) | (wback ? 0x20 : 0) | (load ? 0x10 : 0) | rn, list)
   }
 

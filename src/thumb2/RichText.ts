@@ -1,15 +1,16 @@
 import { h, type FunctionalComponent, type VNodeChild } from 'vue'
-import { lookup } from './names'
+import { lookup, nameOf } from './names'
 
-/** Renders the article markup: `code`, [[name]] and [[name|text]]. */
+/** Renders the article markup: `code`, **strong**, [[name]] and [[name|text]]. */
 export const RichText: FunctionalComponent<{ text: string }> = ({ text }) =>
-  text.split(/(`[^`]*`|\[\[[^\]]+\]\])/).map((part): VNodeChild => {
+  text.split(/(`[^`]*`|\*\*[^*]+\*\*|\[\[[^\]]+\]\])/).map((part): VNodeChild => {
     if (part[0] === '`') return h('code', part.slice(1, -1))
+    if (part.startsWith('**')) return h('strong', part.slice(2, -2))
     const link = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(part)
     if (!link) return part
     const target = lookup(link[1])
     const chapter = target && 'blocks' in target
-    const label = link[2] ?? (chapter ? target.title : link[1])
+    const label = link[2] ?? (!target ? link[1] : 'blocks' in target ? target.title : target.id === link[1] ? nameOf(target) : link[1])
     return h('a', { href: `#${link[1]}` }, chapter || link[2] ? label : h('code', label))
   })
 RichText.props = ['text']

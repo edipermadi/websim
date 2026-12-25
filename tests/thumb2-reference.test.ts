@@ -2,19 +2,22 @@ import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/core/assembler'
 import { ALL_BASES } from '../src/core/encoder'
 import { NEON_BASES } from '../src/core/encoder-neon'
-import { VFP_BASES } from '../src/core/encoder-vfp'
-import { ARTICLES, CHAPTERS, articleFor, encodingOf, exampleSource, lookup, runExample } from '../src/thumb2'
+import { ENTRIES } from '../src/core/neon-table'
+import { ARTICLES, CHAPTERS, anchor, articleFor, encodingOf, exampleSource, lookup, runExample, search } from '../src/thumb2'
 import { HEADERS, type Block } from '../src/thumb2/types'
 
 const text = (b: Block): string => (typeof b === 'string' ? b : 'table' in b ? b.table.flat().join(' ') : 'list' in b ? b.list.join(' ') : '')
 const accepts = (cpu: string, sample: string) => !assemble(`${cpu}${sample}\n`).errors.length
 
 describe('Thumb-2 reference', () => {
-  it('covers every Thumb mnemonic except NEON, once', () => {
+  it('covers every Thumb mnemonic once, or twice if NEON shares it', () => {
     const arm = 'rsc swp swpb ldmib ldmed ldmda ldmfa stmib stmfa stmda stmed'.split(' ')
-    const want = ALL_BASES.filter((b) => !arm.includes(b) && !(NEON_BASES.includes(b) && !VFP_BASES.includes(b)))
-    const have = ARTICLES.flatMap((x) => x.names)
-    expect([...have].sort()).toEqual([...new Set([...want, 'it'])].sort())
+    const want = ALL_BASES.filter((b) => !arm.includes(b))
+    const names = (neon: boolean) => ARTICLES.filter((x) => (x.on === 'neon') === neon).flatMap((x) => x.names)
+    const scalar = names(false), vector = names(true)
+    for (const list of [scalar, vector]) expect(new Set(list).size).toBe(list.length)
+    expect([...new Set([...scalar, ...vector])].sort()).toEqual([...new Set([...want, 'it'])].sort())
+    expect([...vector].sort()).toEqual([...new Set([...NEON_BASES, 'vmov'])].sort())
     for (const b of arm) expect(accepts('', `${b} r0, {r1}`), b).toBe(false)
   })
   it('has unique ids and working links', () => {
@@ -22,6 +25,7 @@ describe('Thumb-2 reference', () => {
     expect(new Set(ids).size).toBe(ids.length)
     const prose = [...CHAPTERS.map((c) => [c.id, c.blocks.map(text).join(' ')]), ...ARTICLES.map((x) => [x.id, [x.about, x.flags, ...x.notes, ...x.forms.map((f) => f[2] ?? ''), ...x.see.map((s) => `[[${s}]]`)].join(' ')])]
     for (const [id, t] of prose) {
+      expect(t, `link inside bold in ${id}`).not.toMatch(/\*\*[^*]*(\[\[|`)[^*]*\*\*(?=[ .,]|$)/)
       expect(t.split('`').length % 2, `backticks in ${id}`).toBe(1)
       for (const m of t.matchAll(/\[\[([^\]|]+)/g)) expect(lookup(m[1]), `${id} links to ${m[1]}`).toBeDefined()
     }
@@ -35,7 +39,7 @@ describe('Thumb-2 reference', () => {
       expect(e.halves.flat().reduce((n, f) => n + f.width, 0), syntax).toBe(e.size * 8)
     }
     if (!x.example) return
-    const r = runExample(exampleSource(x))
+    const r = runExample(exampleSource(x), x.show)
     if (['udf', 'bkpt'].includes(x.id)) expect(r.message).not.toBe('')
     else expect(r.ok, r.message).toBe(true)
   })
@@ -53,10 +57,90 @@ describe('Thumb-2 reference', () => {
     for (const s of ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nvldr s0, =0x3f8ccccd', 'ldr r0, =0x12345678\nbx lr\n.ltorg\nnop', 'yield.w\nwfe.w\nwfi.w\nsev.w', 'mrs r0, basepri_max\nmrs r1, control', '.cpu cortex-a15\n.thumb\nmrs r0, cpsr', '.cpu cortex-m7\n.fpu fpv5-d16\nvcvt.f64.f32 d0, s1\nvcvt.f32.f64 s0, d1\nvadd.f64 d0, d1, d2', '.cpu cortex-m4\nmsr apsr_g, r0\nmsr apsr_nzcvqg, r0', 'add pc, r0', 'sbc r0, r0, r0']) expect(assemble(`${s}\n`).errors, s).toEqual([])
     for (const s of ['.cpu cortex-m3\nmsr apsr_g, r0', 'it eq\ncbz r0, 1f\n1:', 'it eq\ncpsid i', 'cmp r0, r1, lsl r2', 'push {sp}', 'push {pc}', 'pop {sp}', 'push {r0, sp}', 'pop {r0, sp}', 'pop {lr, pc}', 'mlas r0, r1, r2, r3']) expect(assemble(`${s}\n`).errors.length, s).toBeGreaterThan(0)
   })
+  it.each([['directives', ['second entry: 200']], ['calls', ['120', '21', '42']], ['neon', ['204']]])('programs in %s print what they say', (id, want) => {
+    const page = CHAPTERS.find((c) => c.id === id)!
+    const results = page.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [runExample(`${b.code}\n`)] : []))
+    expect(results.map((r) => r.output.trim())).toEqual(want)
+    expect(results.every((r) => r.ok)).toBe(true)
+  })
+  it('the directives chapter matches the assembler', () => {
+    const cells = CHAPTERS.find((c) => c.id === 'directives')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b ? b.table.slice(1).map((r) => r[0]) : []))
+    const named = [...new Set(cells.join(' ').match(/\.[a-z_0-9]+/g))]
+    expect(named.length).toBeGreaterThan(40)
+    const args: Record<string, string> = { '.section': '.rodata', '.fill': '2, 4, 7', '.ascii': '"a"', '.asciz': '"a"', '.string': '"a"', '.equ': 'a, 1', '.set': 'a, 1', '.equiv': 'a, 1', '.type': 'f, %function', '.global': 'f', '.globl': 'f', '.cpu': 'cortex-m4', '.arch': 'armv7-m', '.fpu': 'fpv4-sp-d16', '.code': '16', '.syntax': 'unified' }
+    const bare = ['.text', '.data', '.bss', '.even', '.thumb_func', '.thumb', '.arm', '.ltorg', '.pool', '.end']
+    for (const d of named) expect(assemble(`nop\n${d} ${args[d] ?? (bare.includes(d) ? '' : '1')}\n`).errors, d).toEqual([])
+    for (const d of ['.macro m', '.rept 2', '.if 1', '.include "a"', '.org 4', '.quad 1', 'a .req r0', '.cpu cortex-m4\n.arm']) expect(assemble(`nop\n${d}\n`).errors.length, d).toBeGreaterThan(0)
+    const same = (a: string, b: string) => expect(assemble(`${a}\n`).program?.code, a).toEqual(assemble(`${b}\n`).program?.code)
+    same('ldr r0, =f\nbx r0\n.thumb_func\nf: nop', 'ldr r0, =f+1\nbx r0\nf: nop')
+    same('ldr r0, =f\nbx r0\n.type f, %function\nf: nop', 'ldr r0, =f+1\nbx r0\nf: nop')
+    same('.equ a, 1\nmovs r0, #a\n.equ a, 2', 'movs r0, #2')
+    same('nop\n.align 2\nnop', 'nop\nnop\nnop')
+    expect(assemble('.byte 1\n.word 2\n').program?.code.length).toBe(5)
+    expect(assemble('.cpu cortex-a15\nnop\n').program?.code.length).toBe(4)
+  })
+  it.each([['.word', 'directives'], ['ltorg', 'directives'], ['asciz', 'directives'], ['calling', 'calls']])('search finds %s', (q, want) => { expect(search(q).chapters.map((c) => c.id)).toContain(want) })
+  it('has a syntax form for every NEON opcode and type', () => {
+    for (const e of ENTRIES) {
+      const x = ARTICLES.find((a) => a.on === 'neon' && a.names.includes(e.name))!
+      const syntax = x.forms.filter((f) => f[0].split(/[. ]/)[0] === e.name)
+      expect(syntax.some((f) => (e.type ? f[0].includes(`.${e.type} `) || f[2]?.includes(`\`${e.type}\``) : !f[0].split(' ')[0].includes('.'))), `${e.name}.${e.type}`).toBe(true)
+    }
+  })
+  it('draws NEON fields that fit the bits', () => {
+    // Every type of a form must agree with the bits its diagram calls fixed.
+    const forms = ARTICLES.filter((x) => x.on === 'neon').flatMap((x) => x.forms.map((f) => [x, f] as const))
+    let compared = 0
+    for (const [x, form] of forms) {
+      const base = encodingOf(x, form).halves.flat()
+      for (const [, type] of (form[2] ?? '').matchAll(/`([suifp]?\d+(?:\.[suf]\d+)?)`/g)) {
+        const sample = form[1].replace(/^(\w+)\.[\w.]+/, `$1.${type}`).replace(/#8$/, type === 'i16' ? '#16' : type === 'i32' ? '#32' : '#8').replace('#0x1200', type === 'i8' ? '#0x12' : type === 'i64' ? '#0xff00' : type === 'f32' ? '#1.0' : '#0x1200')
+        const r = assemble(`${HEADERS.neon}${sample}\n`)
+        if (r.errors.length) { expect(/\[/.test(sample) || type.endsWith('.f32') || type.startsWith('f32.'), `${sample}: ${r.errors[0].message}`).toBe(true); continue }
+        const c = r.program!.code
+        const bits = (((c[1] << 24) | (c[0] << 16) | (c[3] << 8) | c[2]) >>> 0).toString(2).padStart(32, '0')
+        let at = 0
+        for (const f of base) { if (f.fixed && !(form[0].startsWith('vmov.type'))) expect(bits.slice(at, at + f.width), `${sample} in ${form[0]}`).toBe(f.text); at += f.width }
+        compared++
+      }
+    }
+    expect(compared).toBeGreaterThan(300)
+  })
+  it('the distances in branch-offsets encode as shown', () => {
+    // Beyond the size of code memory, so checked against the text with the formula it gives.
+    const rows = CHAPTERS.find((c) => c.id === 'branch-offsets')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b && b.table[0].length === 5 ? b.table.slice(1) : []))
+    const want = [0x1000, -4, 0x400000, -0x1000000, 0xfffffe]
+    rows.forEach((r, k) => {
+      const [hi, lo] = r[4].match(/[0-9a-f]{4}/g)!.map((h) => parseInt(h, 16))
+      const s = (hi >> 10) & 1, j1 = (lo >> 13) & 1, j2 = (lo >> 11) & 1
+      const i1 = 1 ^ j1 ^ s, i2 = 1 ^ j2 ^ s
+      expect(-s * 2 ** 24 + (i1 << 23) + (i2 << 22) + ((hi & 1023) << 12) + ((lo & 2047) << 1)).toBe(want[k])
+      expect([r[1], r[2], r[3]]).toEqual([String(s), `${i1} ${i2}`, `${j1} ${j2}`])
+    })
+    expect(rows.length).toBe(5)
+  })
+  it('register-lists shows real encodings', () => {
+    const rows = CHAPTERS.find((c) => c.id === 'register-lists')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b && b.table[0][2] === 'Encoding' ? b.table.slice(1) : []))
+    const encode = (s: string) => { const c = assemble(`${s}\n`).program!.code; return Array.from({ length: c.length / 2 }, (_, k) => (c[2 * k] | (c[2 * k + 1] << 8)).toString(16).padStart(4, '0')).join(' ') }
+    for (const [source, , code] of rows) expect(encode(source.replaceAll('`', '')), source).toBe(code.replaceAll('`', ''))
+    expect(rows.length).toBe(5)
+    expect(encode('ldm r0!, {r5, r3, r1}')).toBe('c82a')
+    expect(encode('ldm r0, {r1, r2}')).toBe('e890 0006')
+    expect(encode('ldm r0, {r0, r1}')).toBe('c803')
+    expect(encode('ldm r8!, {r1}')).toBe(encode('ldr r1, [r8], #4'))
+    expect(encode('ldm r0!, {r1}')).toBe('c802')
+  })
+  it('shows NEON results and links shared names', () => {
+    for (const x of ARTICLES) expect(!!x.show, x.id).toBe(x.on === 'neon')
+    expect(articleFor('vadd.i16', true)).toBe('vadd-neon')
+    expect(articleFor('vqadd.u8', true)).toBe('vqadd')
+    expect(lookup('vadd')).not.toBe(lookup('vadd-neon'))
+    for (const x of ARTICLES) for (const n of x.names) expect(lookup(anchor(x, n))).toBe(x)
+  })
   it('chapter code assembles', () => {
     for (const c of CHAPTERS) for (const b of c.blocks) if (typeof b === 'object' && 'code' in b) expect(assemble(`${b.code}\n`).errors, c.id).toEqual([])
   })
-  it.each([['addseq.w', 'add'], ['adds', 'add'], ['bls', 'b'], ['bl', 'bl'], ['ittet', 'it'], ['muls', 'mul'], ['teq', 'teq'], ['vcvtr.s32.f32', 'vcvt'], ['uqsub8ne', 'ssub8'], ['smlalbb', 'smlalbb'], ['lsls.w', 'lsl'], ['svc', 'svc'], ['mrs', 'mrs'], ['vmls.f32', 'vmla'], ['vand', null], ['blt', 'b']])('finds %s', (m, want) => {
+  it.each([['addseq.w', 'add'], ['adds', 'add'], ['bls', 'b'], ['bl', 'bl'], ['ittet', 'it'], ['muls', 'mul'], ['teq', 'teq'], ['vcvtr.s32.f32', 'vcvt'], ['uqsub8ne', 'ssub8'], ['smlalbb', 'smlalbb'], ['lsls.w', 'lsl'], ['svc', 'svc'], ['mrs', 'mrs'], ['vmls.f32', 'vmla'], ['vand', 'vand'], ['vadd.f32', 'vadd'], ['blt', 'b']])('finds %s', (m, want) => {
     const name = articleFor(m)
     const hit = name && lookup(name)
     expect(hit ? hit.id : null).toBe(want)

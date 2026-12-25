@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { programHash } from '../share'
 import BitDiagram from './BitDiagram.vue'
-import { ARTICLES, AVAILABILITY, CHAPTERS, SECTIONS, encodingOf, exampleSource, lookup, runExample, search } from './index'
+import { ARTICLES, AVAILABILITY, CHAPTERS, SECTIONS, anchor, encodingOf, exampleSource, lookup, nameOf, runExample, search } from './index'
 import { Code, RichText } from './RichText'
 
 const query = ref('')
@@ -18,7 +18,7 @@ const syntax = computed(() => [...new Set(encodings.value.map((e) => e.syntax))]
 const example = computed(() => {
   if (!article.value?.example) return null
   const source = exampleSource(article.value)
-  return { source, ...runExample(source) }
+  return { source, ...runExample(source, article.value.show) }
 })
 const link = ref('')
 watch(example, async (e) => {
@@ -27,17 +27,25 @@ watch(example, async (e) => {
   const hash = await programHash(e.source)
   if (example.value === e) link.value = `../${hash}`
 }, { immediate: true })
+/** Simulator links for the programs in a chapter, by block number. */
+const programs = ref<Record<number, string>>({})
+watch(chapter, async (c) => {
+  programs.value = {}
+  const links: Record<number, string> = {}
+  for (const [k, b] of c?.blocks.entries() ?? []) if (typeof b === 'object' && 'code' in b && b.run) links[k] = `../${await programHash(`${b.code}\n`)}`
+  if (chapter.value === c) programs.value = links
+}, { immediate: true })
 /** Neighbours in reading order. */
 const order = [...CHAPTERS.map((c) => c.id), ...ARTICLES.map((x) => x.id)]
 const beside = computed(() => {
   const at = page.value ? order.indexOf(page.value.id) : -1
-  const entry = (id: string | undefined) => { const p = id && lookup(id); return p ? { id: p.id, label: 'names' in p ? p.names[0] : p.title } : null }
+  const entry = (id: string | undefined) => { const p = id && lookup(id); return p ? { id: p.id, label: 'names' in p ? nameOf(p) : p.title } : null }
   return at < 0 ? null : { before: entry(order[at - 1]), after: entry(order[at + 1]) }
 })
 
 function route() {
   current.value = decodeURIComponent(location.hash.slice(1))
-  document.title = `${article.value ? `${article.value.names[0]}: ${article.value.title}` : chapter.value ? chapter.value.title : 'Thumb-2 instruction reference'}${page.value ? ' | Thumb-2 reference' : ''}`
+  document.title = `${article.value ? `${nameOf(article.value)}: ${article.value.title}` : chapter.value ? chapter.value.title : 'Thumb-2 instruction reference'}${page.value ? ' | Thumb-2 reference' : ''}`
 }
 function navigate() {
   query.value = ''
@@ -73,7 +81,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
       </section>
       <section v-for="s in found.sections" :key="s.title">
         <h2>{{ s.title }}</h2>
-        <div class="names"><template v-for="x in s.articles" :key="x.id"><a v-for="n in x.names" :key="n" :href="`#${n}`" :title="x.title" :aria-current="page === x ? 'page' : undefined" @click="query = ''">{{ n }}</a></template></div>
+        <div class="names"><template v-for="x in s.articles" :key="x.id"><a v-for="n in x.names" :key="n" :href="`#${anchor(x, n)}`" :title="x.title" :aria-current="page === x ? 'page' : undefined" @click="query = ''">{{ n }}</a></template></div>
       </section>
       <p v-if="!found.chapters.length && !found.sections.length" class="none">Nothing matches “{{ query }}”.</p>
     </nav>
@@ -129,7 +137,10 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
         <template v-for="(b, k) in chapter.blocks" :key="k">
           <p v-if="typeof b === 'string'"><RichText :text="b" /></p>
           <ul v-else-if="'list' in b"><li v-for="t in b.list" :key="t"><RichText :text="t" /></li></ul>
-          <Code v-else-if="'code' in b" :source="b.code" />
+          <template v-else-if="'code' in b">
+            <Code :source="b.code" />
+            <p v-if="programs[k]"><a class="button" :href="programs[k]">Open in the simulator</a></p>
+          </template>
           <div v-else class="table"><table>
             <thead><tr><th v-for="(c, n) in b.table[0]" :key="n"><RichText :text="c" /></th></tr></thead>
             <tbody><tr v-for="(r, n) in b.table.slice(1)" :key="n"><td v-for="(c, m) in r" :key="m"><RichText :text="c" /></td></tr></tbody>
@@ -140,12 +151,12 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
       <article v-else>
         <h1 ref="heading" tabindex="-1">Thumb-2 instruction reference</h1>
         <p v-if="current" class="none">There is no article called “{{ current }}”.</p>
-        <p>Every core, DSP and scalar floating-point instruction, with its encodings and, for nearly all, an example you can run. The bit diagrams and results come from the simulator itself.</p>
+        <p>Every core, DSP, floating-point and NEON instruction, with its encodings and, for nearly all, an example you can run. The bit diagrams and results come from the simulator itself.</p>
         <h2>Concepts</h2>
         <ul class="index"><li v-for="c in CHAPTERS" :key="c.id"><a :href="`#${c.id}`">{{ c.title }}</a></li></ul>
         <template v-for="s in SECTIONS" :key="s.title">
           <h2>{{ s.title }}</h2>
-          <dl class="listing"><template v-for="x in s.articles" :key="x.id"><dt><a v-for="n in x.names" :key="n" :href="`#${n}`"><code>{{ n }}</code></a></dt><dd>{{ x.title }}</dd></template></dl>
+          <dl class="listing"><template v-for="x in s.articles" :key="x.id"><dt><a v-for="n in x.names" :key="n" :href="`#${anchor(x, n)}`"><code>{{ n }}</code></a></dt><dd>{{ x.title }}</dd></template></dl>
         </template>
       </article>
 

@@ -229,6 +229,22 @@ describe('byte order, coprocessors and rarer instructions', () => {
   it('describes every instruction', () => { for (const base of [...COPROC_BASES, 'setend', 'dbg', 'pldw', 'bxj']) expect(describeOp(base), base).not.toMatch(/Undefined/) })
 })
 
+describe('expressions', () => {
+  // Values from GNU as, whose operator precedence differs from C.
+  it.each([['1+2<<1', 5], ['8|1+2', 11], ['6&3+1', 3], ['1|2^3', 0], ['2*3<<1', 12], ['16>>1*2', 16], ['7&3<<1', 6], ['1+6&2', 3], ['10-3|4', 3], ['~0&0xff', 255], ['5^1|2', 6], ['12-2-3', 7], ['(1+2)<<1', 6], ['-8>>1', -4], ['~0>>4', -1], ['5-(30/1^-13<<4>>2)', 51], ['1<<40>>38', 4], ['~0x80000000', 0x7fffffff], ['~0xffffffff', 0], ['0xffffffff>>4', 0x0fffffff], ['5>>40', 0], ['-7/2', -3], ['-7%2', -1], ['017', 15], ['0b101', 5]])('%s is %i', (e, want) => {
+    const code = assemble(`.word ${e}\n`).program!.code
+    expect(new DataView(code.buffer, code.byteOffset).getInt32(0, true)).toBe(want)
+  })
+})
+
+it.each(['0x123456789', '1<<32', '0xffffffff+1'])('.word %s does not fit', (e) => { expect(firstError(`.word ${e}`).message).toMatch(/does not fit/) })
+
+it.each(['ldm r0!, {r0}', 'ldm r8, {sp}', 'stm r8, {pc}', 'stmdb r8!, {r8}', 'ldm r8, {}'])('%s is rejected', (e) => { expect(assemble(`${e}\n`).errors).toHaveLength(1) })
+
+it('a one-register list from sp keeps the register', () => {
+  for (const [a, b] of [['ldm sp, {r8}', 'ldr r8, [sp]'], ['stm sp, {r8}', 'str r8, [sp]'], ['ldm.w sp, {r1}', 'ldr.w r1, [sp]']]) expect(assemble(`${a}\n`).program?.code).toEqual(assemble(`${b}\n`).program!.code)
+})
+
 describe('fldmx and sp in vmov', () => {
   it.each([
     ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nfldmiax r0!, {s0-s3}', /only takes d registers/], ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nfldmdbx r0, {d0}', /needs writeback/], ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nfstmiax pc, {d0}', /pc cannot be used/],
