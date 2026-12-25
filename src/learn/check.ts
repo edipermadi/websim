@@ -1,6 +1,8 @@
 import { assemble, type Diagnostic, type Program } from '../core/assembler'
 import { hex } from '../core/bits'
-import { CODE_BASE, Machine, RAM_BASE } from '../core/machine'
+import { Machine, RAM_BASE } from '../core/machine'
+import { ARM } from '../arm/book'
+import type { Book } from '../thumb2/book'
 import { THUMB } from '../thumb2/names'
 import type { Arg, Case, Exercise, Trial } from './types'
 
@@ -12,6 +14,10 @@ const MAX_STEPS = 200_000
 const ARGUMENTS = RAM_BASE + 0x8000
 const RETURNED = 0xfffffffe
 const machine = new Machine()
+
+const addressOf = (p: Program, label: string) => (p.symbols.get(label) ?? 0) & ~1
+/** Whether the code at a label is for ARM state. */
+const isArm = (p: Program, label: string) => { const at = addressOf(p, label); return !!p.listing.find((e) => e.address === at && e.kind === 'code')?.arm }
 
 const quote = (s: string) => JSON.stringify(s)
 const bytesOf = (a: Arg, at: number): number[] => {
@@ -44,7 +50,7 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   const places: number[] = []
   c.args.forEach((a, k) => {
     if (typeof a === 'number') { m.r[k] = a; places.push(0); return }
-    if (typeof a === 'object' && 'label' in a) { m.r[k] = (program.symbols.get(a.label) ?? 0) | 1; places.push(0); return }
+    if (typeof a === 'object' && 'label' in a) { m.r[k] = addressOf(program, a.label) | (isArm(program, a.label) ? 0 : 1); places.push(0); return }
     const bytes = bytesOf(a, at)
     m.ram.fill(0xa5, at - 16 - RAM_BASE, at + bytes.length + 16 - RAM_BASE)
     m.ram.set(bytes, at - RAM_BASE)
@@ -52,8 +58,8 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
     places.push(at)
     at += (bytes.length + 47) & ~15
   })
-  m.r[15] = program.symbols.get(name)! & ~1
-  m.thumb = 1
+  m.r[15] = addressOf(program, name)
+  m.thumb = isArm(program, name) ? 0 : 1
   const kept = m.r.slice(4, 14)
   const call = `${name}(${c.args.map((a) => describe(a, !!x.hex)).join(', ')})`
   const fail = (text: string): Result => ({ ok: false, text: `${call}: ${text}` })
@@ -107,12 +113,12 @@ function checkTrial(program: Program, t: Trial): Result {
 }
 
 /** The instructions in a source, as article ids. */
-function instructions(source: string): Set<string> {
+function instructions(source: string, book: Book): Set<string> {
   const used = new Set<string>()
   for (const line of source.split('\n')) {
     const word = /^\s*(?:[\w.$]+:\s*)*([a-z][\w.]*)/i.exec(line.replace(/(@|\/\/).*/, ''))
-    const name = word && THUMB.articleFor(word[1])
-    const article = name && THUMB.lookup(name)
+    const name = word && book.articleFor(word[1])
+    const article = name && book.lookup(name)
     if (article) used.add(article.id)
   }
   return used
@@ -124,16 +130,16 @@ export function check(x: Exercise, source: string): Report {
   if (!program) return { ok: false, errors, results: [] }
   const results: Result[] = []
   if (x.call && !program.symbols.has(x.call)) results.push({ ok: false, text: `The label ${x.call} is missing.` })
+  else if (x.arm && x.call && !isArm(program, x.call)) results.push({ ok: false, text: `${x.call} is not ARM code. Keep the lines .cpu cortex-a15 and .arm at the top.` })
   else {
     for (const c of x.cases ?? []) results.push(checkCase(program, x, c))
     for (const t of x.trials ?? []) results.push(checkTrial(program, t))
-    const used = instructions(source)
+    const used = instructions(source, x.arm ? ARM : THUMB)
     for (const n of x.avoid ?? []) if (used.has(n)) results.push({ ok: false, text: `This exercise is about doing it without ${n}.` })
     if (x.bytes && x.call) {
-      // Constants that the assembler places after the code belong to no line, and do not count.
-      const start = program.symbols.get(x.call)! & ~1
-      const last = Math.max(...[...program.lineOf.keys()].filter((a) => a < RAM_BASE))
-      const size = last - start + (program.code[last - CODE_BASE + 1] >= 0xe8 ? 4 : 2)
+      // Constants that the assembler places after the code do not count.
+      const start = addressOf(program, x.call)
+      const size = program.listing.reduce((n, e) => (e.kind === 'code' && e.address >= start ? n + e.size : n), 0)
       results.push(size <= x.bytes ? { ok: true, text: `${size} bytes of code` } : { ok: false, text: `The function takes ${size} bytes; the goal is ${x.bytes} or fewer.` })
     }
   }

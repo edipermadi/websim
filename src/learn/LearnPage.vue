@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ThemeSelect from '../components/ThemeSelect.vue'
-import { RichText } from '../thumb2/RichText'
-import TextBlocks from '../thumb2/TextBlocks.vue'
-import ExerciseCard from './ExerciseCard.vue'
+import LessonBody from './LessonBody.vue'
 import { EXERCISES, LESSONS, UNITS } from './lessons'
 import { progress } from './progress'
 import type { Lesson } from './types'
@@ -24,12 +22,14 @@ function route() {
   current.value = decodeURIComponent(location.hash.slice(1))
   document.title = lesson.value ? `${lesson.value.title} | Learn ARM assembly` : 'Learn ARM assembly'
 }
+/** The list of lessons can be taller than the window. */
+const showInList = () => document.querySelector('nav [aria-current]')?.scrollIntoView({ block: 'nearest' })
 function navigate() {
   route()
-  void nextTick(() => { scrollTo(0, 0); heading.value?.focus({ preventScroll: true }) })
+  void nextTick(() => { showInList(); scrollTo(0, 0); heading.value?.focus({ preventScroll: true }) })
 }
 route()
-onMounted(() => addEventListener('hashchange', navigate))
+onMounted(() => { addEventListener('hashchange', navigate); showInList() })
 onBeforeUnmount(() => removeEventListener('hashchange', navigate))
 </script>
 
@@ -52,24 +52,13 @@ onBeforeUnmount(() => removeEventListener('hashchange', navigate))
         <p class="place">Lesson {{ index + 1 }} of {{ LESSONS.length }}</p>
         <h1 ref="heading" tabindex="-1">{{ lesson.title }}</h1>
         <p class="about">{{ lesson.goal }}</p>
-        <TextBlocks :blocks="lesson.blocks" />
-
-        <template v-if="lesson.quiz.length">
-          <h2>Check yourself</h2>
-          <p>Answer each question in your head before you open it.</p>
-          <details v-for="[q, a] in lesson.quiz" :key="q"><summary><RichText :text="q" /></summary><p><RichText :text="a" /></p></details>
-        </template>
-
-        <template v-if="lesson.exercises.length">
-          <h2>Exercises</h2>
-          <ExerciseCard v-for="(x, k) in lesson.exercises" :key="x.id" :exercise="x" :number="k + 1" />
-        </template>
+        <LessonBody :lesson="lesson" />
       </article>
 
       <article v-else>
         <h1 ref="heading" tabindex="-1">Learn ARM assembly</h1>
         <p v-if="current" class="none">There is no lesson called “{{ current }}”.</p>
-        <p>A course for learning on your own, from the first instruction to interrupts. It teaches Thumb-2, the instruction set of Cortex-M microcontrollers, and everything runs in this browser. You need no experience with assembly. Having written a few small programs in any language helps.</p>
+        <p>A course for learning on your own, from the first instruction to interrupts. It teaches Thumb-2, the instruction set of Cortex-M microcontrollers, and then the ARM instruction set of larger processors. Everything runs in this browser. You need no experience with assembly. Having written a few small programs in any language helps.</p>
         <p>Take the lessons in order. Each one explains an idea, shows a program to run and step through, and ends with exercises. Write your solution in the page and press Check: it runs your code with different inputs and says what went wrong.</p>
         <p>{{ total ? `You have solved ${total} of ${EXERCISES.length} exercises.` : `There are ${LESSONS.length} lessons and ${EXERCISES.length} exercises.` }} Your progress and code are saved in this browser only.</p>
         <p><a class="button" :href="`#${next.id}`">{{ total ? `Continue with “${next.title}”` : 'Start with the first lesson' }}</a></p>
@@ -84,7 +73,7 @@ onBeforeUnmount(() => removeEventListener('hashchange', navigate))
           </ol>
         </template>
         <h2>While you learn</h2>
-        <p>Links in the lessons lead to the <a href="../thumb-2/">Thumb-2 reference</a>, which explains every instruction in detail. Use it as a dictionary, not as a book to read through.</p>
+        <p>Links in the lessons lead to the <a href="../thumb-2/">Thumb-2 reference</a> and the <a href="../arm/">ARM reference</a>, which explain every instruction in detail. Use them as dictionaries, not as books to read through.</p>
       </article>
 
       <footer v-if="lesson">

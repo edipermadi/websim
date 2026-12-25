@@ -5,6 +5,7 @@ import { EXERCISES, LESSONS } from '../src/learn/lessons'
 import { assemble } from '../src/core/assembler'
 import { examples } from '../src/examples'
 import { runExample } from '../src/thumb2'
+import { ARM } from '../src/arm/book'
 import { THUMB } from '../src/thumb2/names'
 import type { Block } from '../src/thumb2/types'
 
@@ -26,7 +27,8 @@ describe('course', () => {
       const text = [l.goal, ...l.blocks.flatMap(strings), ...l.quiz.flat(), ...l.exercises.flatMap((x) => [x.task, x.hint])]
       for (const t of text) {
         expect(t.split('`').length % 2, `backticks in ${l.id}: ${t}`).toBe(1)
-        for (const m of t.matchAll(/\[\[([^\]|]+)/g)) expect(THUMB.lookup(m[1]), `${l.id} links to ${m[1]}`).toBeDefined()
+        expect(t, 'code inside bold text').not.toMatch(/\*\*[^*]*`[^*]*\*\*(?=[ .,]|$)/)
+        for (const m of t.matchAll(/\[\[([^\]|]+)/g)) expect((l.arm ? ARM : THUMB).lookup(m[1]), `${l.id} links to ${m[1]}`).toBeDefined()
         for (const m of t.matchAll(/example "([^"]+)"/g)) expect(examples.map((e) => e.title), l.id).toContain(m[1])
       }
     }
@@ -70,6 +72,15 @@ describe('course', () => {
     expect(failure(check(exercise('swap'), 'nop\nsvc #0\n'))).toBe('The label swap is missing.')
     expect(failure(altered('add64', 'adds', 'add'))).toMatch(/should return r1 = 0x00000001, r0 = 0x00000000, but/)
     expect(check(exercise('swap'), 'movs r0, #999\n').errors[0].line).toBe(1)
+  })
+  it('checks ARM exercises in ARM state', () => {
+    for (const x of EXERCISES.filter((x) => x.arm)) {
+      const r = check(x, x.solution.replace('.arm\n', '.thumb\n'))
+      expect(r.ok, x.id).toBe(false)
+      if (!r.errors.length) expect(failure(r)).toMatch(/is not ARM code/)
+    }
+    expect(failure(altered('largest-of-three', /movlt +r0, r1/, 'bge 1f\n mov r0, r1\n1:'))).toMatch(/without b\./)
+    expect(failure(altered('call-twice', /blx +r4/, 'bl add_ten'))).toMatch(/call_twice\(.*should return/)
   })
   it('the sizes in the text are right', () => {
     const size = (s: string) => check({ ...exercise('shrink'), bytes: 1 }, s).results.at(-1)!.text

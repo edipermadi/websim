@@ -1,7 +1,8 @@
 import { demo, layout, lesson, task } from './frame'
+import { ARM_UNIT } from './arm-lessons'
 import type { Unit } from './types'
 
-/** The course. Links lead to the Thumb-2 reference. Every program, exercise and solution here is run by the tests. */
+/** The course. Links lead to the Thumb-2 reference, and in the ARM unit to the ARM one. Every program, exercise and solution here is run by the tests. */
 export const UNITS: Unit[] = [
   { title: 'First steps', lessons: [
     lesson('first-program', 'Your first program', 'Write, run and step through a program of a few instructions.', [
@@ -332,11 +333,14 @@ export const UNITS: Unit[] = [
       { id: 'tick-count', title: 'Count the ticks', task: 'The main program sleeps until `ticks` reaches 5, then prints it. The handler does nothing yet, so the program never ends. Make the handler add 1 to `ticks`.', hint: 'Load the address, load the word, add 1 and store it, in `r0` to `r3`.', trials: [{ output: '5', words: { ticks: 5 } }],
         ...(() => { const program = (handler: string) => layout(`ldr r0, =0xe000ed08     @ VTOR\nldr r1, =vectors\nstr r1, [r0]\nldr r0, =0xe000e010     @ SysTick\nmovs r1, #99\nstr r1, [r0, #4]\nmovs r1, #7\nstr r1, [r0]\nldr r4, =ticks\nwait:\nwfi\nldr r0, [r4]\ncmp r0, #5\nblo wait\nsvc #2                  @ print r0\nsvc #0\n\n.thumb_func\non_tick:\n${handler}\nbx lr\n\n.align 8\nvectors:\n.word 0x20010000\n.fill 14, 4, 0\n.word on_tick\n\n.data\nticks: .word 0`) + '\n'; return { starter: program('@ your code here'), solution: program('ldr r1, =ticks\nldr r0, [r1]\nadds r0, r0, #1\nstr r0, [r1]') } })() },
     ]),
+  ] },
+  ARM_UNIT,
+  { title: 'After the course', lessons: [
     lesson('next', 'Where to go next', 'Choose what to learn after this course.', [
-      'You can now read and write Thumb-2 code, follow the calling rules and handle an interrupt. That is the core of assembly programming. What comes next depends on your interest.',
+      'You can now read and write Thumb-2 and ARM code, follow the calling rules and handle an interrupt. That is the core of assembly programming. What comes next depends on your interest.',
       '**Read compiler output.** This is the best practice there is. Compile a small C function with `arm-none-eabi-gcc -mcpu=cortex-m4 -O2 -S` and explain every line. Look up what you do not know in the reference.',
       '**Go deeper into Cortex-M.** Read [[exceptions|exceptions]] and [[interrupts|interrupts and faults]], then the simulator\'s example "Interrupts: two tasks with PendSV". It switches between two tasks, the heart of an operating system. Then get a cheap development board and blink an LED without a library.',
-      '**Learn the ARM instruction set.** Most of what you know carries over: same registers, same names, same calling rules. The new parts are that almost every instruction can have a condition without `it`, and that operands can be shifted by a register. Start with the first chapters of the ARM reference and the simulator\'s examples whose names begin with "ARM".',
+      '**Write programs for Linux.** On a Raspberry Pi with a 32-bit system, `as` and `ld` turn your code into a real program. The instructions are the same, but the services differ: the number of the service goes in `r7`, and `svc #0` calls it.',
       '**Calculate with fractions.** The [[fp-registers|floating-point registers]] and instructions such as [[vadd]] and [[vmul]] follow the patterns you know. The example "Floating point: quadratic roots" is a good start.',
       '**Process many values at once.** The DSP instructions, such as [[uadd8]], work on four bytes in one register. [[neon|NEON]] does the same on 16 bytes at a time, on larger CPUs. Take the array sum from this course and see how much faster you can make it.',
       '**Ideas for small projects**',

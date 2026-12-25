@@ -26,6 +26,8 @@ export interface Exercise {
   hint: string
   starter: string
   solution: string
+  /** For ARM state rather than Thumb. */
+  arm?: boolean
   /** The function to call; without one, the whole program runs. */
   call?: string
   cases?: Case[]
@@ -37,5 +39,5 @@ export interface Exercise {
   /** The most bytes the function may take. */
   bytes?: number
 }
-export interface Lesson { id: string; title: string; goal: string; blocks: Block[]; quiz: [question: string, answer: string][]; exercises: Exercise[] }
+export interface Lesson { id: string; title: string; goal: string; blocks: Block[]; quiz: [question: string, answer: string][]; exercises: Exercise[]; /** About ARM state: links lead to the ARM reference. */ arm?: boolean }
 export interface Unit { title: string; lessons: Lesson[] }
