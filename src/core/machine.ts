@@ -1,0 +1,565 @@
+import { hex, ror32 } from './bits'
+import { decode, isWide, type Instr } from './decoder'
+
+export const CODE_BASE = 0x00008000
+export const CODE_SIZE = 0x00020000
+export const RAM_BASE = 0x20000000
+export const RAM_SIZE = 0x00010000
+export const STACK_TOP = RAM_BASE + RAM_SIZE
+/** LR at reset. Returning to it ends the program. */
+export const RETURN_ADDRESS = 0xffffffff
+
+const HISTORY = 20000
+/** r0-r15, packed flags + ITSTATE, exclusive monitor address. */
+const SNAP = 18
+
+export class SimFault extends Error {}
+
+export interface StopReason {
+  kind: 'exit' | 'fault' | 'breakpoint' | 'loop'
+  message: string
+}
+
+/** A loaded image: raw bytes for the code and RAM regions plus the entry point. */
+export interface Image {
+  code: Uint8Array
+  data: Uint8Array
+  entry: number
+}
+
+export interface MemWrite { address: number; old: Uint8Array }
+
+export class Machine {
+  readonly r = new Uint32Array(16)
+  n = 0; z = 0; c = 0; v = 0; q = 0
+  /** ITSTATE: condition in bits 7:4, remaining mask in bits 3:0. */
+  it = 0
+  /** PSP, PRIMASK, BASEPRI, FAULTMASK, CONTROL: stored, but with no effect on execution. */
+  readonly special = new Uint32Array(32)
+  readonly code = new Uint8Array(CODE_SIZE)
+  readonly ram = new Uint8Array(RAM_SIZE)
+  codeLength = 0
+  output = ''
+  executed = 0
+  stopped: StopReason | null = null
+  /** Memory written by the most recent instruction. */
+  lastWrites: MemWrite[] = []
+
+  private exclusive = 0
+  private next = 0
+  private cache: (Instr | undefined)[] = []
+  private readonly snaps = new Uint32Array(HISTORY * SNAP)
+  private readonly undoInfo: { writes: MemWrite[]; outLen: number; special: Uint32Array | null }[] = new Array(HISTORY)
+  private depth = 0
+  private writes: MemWrite[] = []
+  private savedSpecial: Uint32Array | null = null
+
+  load(image: Image): void {
+    this.code.fill(0)
+    this.code.set(image.code)
+    this.codeLength = image.code.length
+    this.ram.fill(0)
+    this.ram.set(image.data)
+    this.cache = []
+    this.r.fill(0)
+    this.r[13] = STACK_TOP
+    this.r[14] = RETURN_ADDRESS
+    this.r[15] = image.entry & ~1
+    this.special.fill(0)
+    this.n = this.z = this.c = this.v = this.q = this.it = 0
+    this.exclusive = 0
+    this.output = ''
+    this.executed = 0
+    this.stopped = null
+    this.lastWrites = []
+    this.depth = 0
+  }
+
+  get canUndo(): boolean { return this.depth > 0 && this.executed > 0 }
+  get apsr(): number { return ((this.n << 31) | (this.z << 30) | (this.c << 29) | (this.v << 28) | (this.q << 27)) >>> 0 }
+  set apsr(x: number) {
+    this.n = (x >>> 31) & 1; this.z = (x >>> 30) & 1; this.c = (x >>> 29) & 1; this.v = (x >>> 28) & 1; this.q = (x >>> 27) & 1
+  }
+
+  /** Decodes the instruction at an address; null when it cannot be fetched. */
+  instructionAt(address: number): Instr | null {
+    try { return this.fetch(address) } catch { return null }
+  }
+
+  /** Executes one instruction. Returns false once the machine has stopped. */
+  step(): boolean {
+    if (this.stopped && this.stopped.kind !== 'breakpoint') return false
+    this.stopped = null
+    const pc = this.r[15]
+    this.save()
+    this.writes = []
+    this.savedSpecial = null
+    const outLen = this.output.length
+    const slot = this.executed % HISTORY
+    try {
+      const i = this.fetch(pc)
+      this.next = (pc + i.size) >>> 0
+      const itBefore = this.it
+      const cond = itBefore ? itBefore >>> 4 : i.cond
+      if (this.passed(cond)) {
+        this.r[15] = pc + 4
+        this.exec(i, pc, itBefore !== 0)
+      }
+      if (itBefore && i.op !== 'it') this.it = itBefore & 7 ? (itBefore & 0xe0) | ((itBefore << 1) & 0x1f) : 0
+      this.r[15] = this.next
+      this.lastWrites = this.writes
+      this.undoInfo[slot] = { writes: this.writes, outLen, special: this.savedSpecial }
+      this.executed++
+      this.depth = Math.min(this.depth + 1, HISTORY)
+      const halt = this.stopped as StopReason | null
+      if (!halt && this.next === pc && i.op === 'b') this.stopped = { kind: 'loop', message: 'Reached a branch to itself (idle loop).' }
+      if (!halt && this.next === (RETURN_ADDRESS & ~1) >>> 0) {
+        this.stopped = { kind: 'exit', message: `Program returned. r0 = ${this.r[0] | 0}` }
+      }
+    } catch (e) {
+      if (!(e instanceof SimFault)) throw e
+      // A faulting instruction has no effect: roll back whatever it did.
+      this.restore(slot, { writes: this.writes, outLen, special: this.savedSpecial })
+      this.lastWrites = []
+      this.stopped = { kind: 'fault', message: `${e.message} (at 0x${hex(pc)})` }
+    }
+    return this.stopped === null
+  }
+
+  undo(): boolean {
+    if (!this.canUndo) return false
+    this.executed--
+    this.depth--
+    const slot = this.executed % HISTORY
+    this.restore(slot, this.undoInfo[slot])
+    this.lastWrites = []
+    this.stopped = null
+    return true
+  }
+
+  private save(): void {
+    const o = (this.executed % HISTORY) * SNAP
+    this.snaps.set(this.r, o)
+    this.snaps[o + 16] = this.apsr | this.it
+    this.snaps[o + 17] = this.exclusive
+  }
+
+  private restore(slot: number, info: { writes: MemWrite[]; outLen: number; special: Uint32Array | null }): void {
+    const o = slot * SNAP
+    this.r.set(this.snaps.subarray(o, o + 16))
+    this.apsr = this.snaps[o + 16]
+    this.it = this.snaps[o + 16] & 0xff
+    this.exclusive = this.snaps[o + 17]
+    for (let k = info.writes.length - 1; k >= 0; k--) this.ram.set(info.writes[k].old, info.writes[k].address - RAM_BASE)
+    if (info.special) this.special.set(info.special)
+    this.output = this.output.slice(0, info.outLen)
+  }
+
+  // ---- memory -------------------------------------------------------------
+
+  /** Reads one byte without faulting; null when unmapped. */
+  peek(address: number): number | null {
+    const a = address >>> 0
+    if (a >= RAM_BASE && a < STACK_TOP) return this.ram[a - RAM_BASE]
+    if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) return this.code[a - CODE_BASE]
+    return null
+  }
+
+  private read(address: number, size: number): number {
+    const a = address >>> 0
+    let mem = this.ram
+    let o = a - RAM_BASE
+    if (o < 0 || o + size > RAM_SIZE) {
+      mem = this.code
+      o = a - CODE_BASE
+      if (o < 0 || o + size > CODE_SIZE) {
+        throw new SimFault(`Bus fault: read of ${size} byte${size > 1 ? 's' : ''} from unmapped address 0x${hex(a)}`)
+      }
+    }
+    if (size === 4) return (mem[o] | (mem[o + 1] << 8) | (mem[o + 2] << 16) | (mem[o + 3] << 24)) >>> 0
+    return size === 2 ? mem[o] | (mem[o + 1] << 8) : mem[o]
+  }
+
+  private write(address: number, size: number, value: number): void {
+    const a = address >>> 0
+    const o = a - RAM_BASE
+    if (o < 0 || o + size > RAM_SIZE) {
+      if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) throw new SimFault(`Bus fault: write to read-only code memory at 0x${hex(a)}`)
+      throw new SimFault(`Bus fault: write to unmapped address 0x${hex(a)}`)
+    }
+    this.writes.push({ address: a, old: this.ram.slice(o, o + size) })
+    for (let k = 0; k < size; k++) this.ram[o + k] = value >>> (8 * k)
+  }
+
+  private aligned(address: number, size: number, what: string): void {
+    if (address % size) throw new SimFault(`Usage fault: ${what} requires ${size}-byte alignment, address is 0x${hex(address)}`)
+  }
+
+  private fetch(pc: number): Instr {
+    const o = pc - CODE_BASE
+    if (o >= 0 && o < CODE_SIZE) {
+      const cached = this.cache[o >>> 1]
+      if (cached) return cached
+      if (o >= this.codeLength) throw new SimFault('Execution ran past the end of the program. End with `bx lr`, `svc #0` or `b .`')
+    } else if (pc < RAM_BASE || pc >= STACK_TOP) {
+      throw new SimFault(`Bus fault: instruction fetch from unmapped address 0x${hex(pc)}`)
+    }
+    const h1 = this.read(pc, 2)
+    const i = decode(h1, isWide(h1) ? this.read(pc + 2, 2) : 0)
+    if (o >= 0 && o < CODE_SIZE) this.cache[o >>> 1] = i
+    return i
+  }
+
+  // ---- execution ----------------------------------------------------------
+
+  passed(cond: number): boolean {
+    switch (cond) {
+      case 0: return this.z === 1
+      case 1: return this.z === 0
+      case 2: return this.c === 1
+      case 3: return this.c === 0
+      case 4: return this.n === 1
+      case 5: return this.n === 0
+      case 6: return this.v === 1
+      case 7: return this.v === 0
+      case 8: return this.c === 1 && this.z === 0
+      case 9: return this.c === 0 || this.z === 1
+      case 10: return this.n === this.v
+      case 11: return this.n !== this.v
+      case 12: return this.z === 0 && this.n === this.v
+      case 13: return this.z === 1 || this.n !== this.v
+      default: return true
+    }
+  }
+
+  private carryOut = 0
+
+  /** Shift_C: returns the shifted value and leaves the carry in `carryOut`. */
+  private shift(value: number, type: number, amount: number): number {
+    this.carryOut = this.c
+    if (type === 4) {
+      this.carryOut = value & 1
+      return ((value >>> 1) | (this.c << 31)) >>> 0
+    }
+    if (amount === 0) return value
+    switch (type) {
+      case 0:
+        this.carryOut = amount <= 32 ? (amount === 32 ? value & 1 : (value >>> (32 - amount)) & 1) : 0
+        return amount >= 32 ? 0 : (value << amount) >>> 0
+      case 1:
+        this.carryOut = amount <= 32 ? (value >>> (amount - 1)) & 1 : 0
+        return amount >= 32 ? 0 : value >>> amount
+      case 2:
+        this.carryOut = amount >= 32 ? value >>> 31 : (value >>> (amount - 1)) & 1
+        return (value >> Math.min(amount, 31)) >>> 0
+      default: {
+        const res = ror32(value, amount)
+        this.carryOut = res >>> 31
+        return res
+      }
+    }
+  }
+
+  private addCarry(a: number, b: number, carry: number, s: boolean): number {
+    const sum = a + b + carry
+    const res = sum >>> 0
+    if (s) {
+      this.nz(res)
+      this.c = sum > 0xffffffff ? 1 : 0
+      this.v = ((a ^ res) & (b ^ res)) >>> 31
+    }
+    return res
+  }
+
+  private nz(res: number): void {
+    this.n = (res >>> 31) & 1
+    this.z = res === 0 ? 1 : 0
+  }
+
+  private setReg(n: number, value: number): void {
+    if (n === 15) this.next = (value & ~1) >>> 0
+    else this.r[n] = n === 13 ? value & ~3 : value
+  }
+
+  /** Interworking branch: bit 0 selects the instruction set and must be 1. */
+  private branchExchange(target: number): void {
+    if (!(target & 1)) {
+      throw new SimFault(`Usage fault: branch to 0x${hex(target)} with bit 0 clear would leave Thumb state. Mark the target with .thumb_func, or set bit 0`)
+    }
+    this.next = (target & ~1) >>> 0
+  }
+
+  private exec(i: Instr, pc: number, inIT: boolean): void {
+    const r = this.r
+    const s = i.sOutsideIT ? !inIT : i.s
+
+    switch (i.op) {
+      case 'and': case 'bic': case 'orr': case 'orn': case 'eor': case 'mov': case 'mvn': case 'tst': case 'teq': {
+        let b: number
+        if (i.useImm) { b = i.imm; this.carryOut = i.immCarry < 0 ? this.c : i.immCarry }
+        else b = this.shift(r[i.rm], i.shift, i.shiftAmount)
+        const a = i.rn >= 0 ? r[i.rn] : 0
+        let res: number
+        switch (i.op) {
+          case 'and': case 'tst': res = a & b; break
+          case 'bic': res = a & ~b; break
+          case 'orr': res = a | b; break
+          case 'orn': res = a | ~b; break
+          case 'eor': case 'teq': res = a ^ b; break
+          case 'mvn': res = ~b; break
+          default: res = b
+        }
+        res >>>= 0
+        if (i.rd >= 0) this.setReg(i.rd, res)
+        if (s) { this.nz(res); this.c = this.carryOut }
+        return
+      }
+      case 'add': case 'adc': case 'sub': case 'sbc': case 'rsb': case 'cmp': case 'cmn': {
+        const b = i.useImm ? i.imm : this.shift(r[i.rm], i.shift, i.shiftAmount)
+        const a = r[i.rn]
+        let res: number
+        switch (i.op) {
+          case 'add': case 'cmn': res = this.addCarry(a, b, 0, s); break
+          case 'adc': res = this.addCarry(a, b, this.c, s); break
+          case 'sbc': res = this.addCarry(a, ~b >>> 0, this.c, s); break
+          case 'rsb': res = this.addCarry(~a >>> 0, b, 1, s); break
+          default: res = this.addCarry(a, ~b >>> 0, 1, s)
+        }
+        if (i.rd >= 0) this.setReg(i.rd, res)
+        return
+      }
+      case 'addw': this.setReg(i.rd, r[i.rn] + i.imm); return
+      case 'subw': this.setReg(i.rd, r[i.rn] - i.imm); return
+      case 'adr': r[i.rd] = ((pc + 4) & ~3) + i.imm; return
+      case 'movw': r[i.rd] = i.imm; return
+      case 'movt': r[i.rd] = (r[i.rd] & 0xffff) | (i.imm << 16); return
+      case 'lsl': case 'lsr': case 'asr': case 'ror': {
+        const type = i.op === 'lsl' ? 0 : i.op === 'lsr' ? 1 : i.op === 'asr' ? 2 : 3
+        const res = this.shift(r[i.rn], type, r[i.rm] & 0xff)
+        r[i.rd] = res
+        if (s) { this.nz(res); this.c = this.carryOut }
+        return
+      }
+
+      case 'mul': { const res = Math.imul(r[i.rn], r[i.rm]) >>> 0; r[i.rd] = res; if (s) this.nz(res); return }
+      case 'mla': r[i.rd] = r[i.ra] + Math.imul(r[i.rn], r[i.rm]); return
+      case 'mls': r[i.rd] = r[i.ra] - Math.imul(r[i.rn], r[i.rm]); return
+      case 'umull': case 'umlal': case 'smull': case 'smlal': {
+        const signed = i.op[0] === 's'
+        let p = signed ? BigInt(r[i.rn] | 0) * BigInt(r[i.rm] | 0) : BigInt(r[i.rn]) * BigInt(r[i.rm])
+        if (i.op.endsWith('lal')) p += (BigInt(r[i.ra]) << 32n) | BigInt(r[i.rd])
+        r[i.rd] = Number(p & 0xffffffffn)
+        r[i.ra] = Number((p >> 32n) & 0xffffffffn)
+        return
+      }
+      case 'udiv': r[i.rd] = r[i.rm] === 0 ? 0 : Math.floor(r[i.rn] / r[i.rm]); return
+      case 'sdiv': r[i.rd] = r[i.rm] === 0 ? 0 : Math.trunc((r[i.rn] | 0) / (r[i.rm] | 0)); return
+
+      case 'sbfx': r[i.rd] = (r[i.rn] << (32 - i.lsb - i.width)) >> (32 - i.width); return
+      case 'ubfx': r[i.rd] = (r[i.rn] << (32 - i.lsb - i.width)) >>> (32 - i.width); return
+      case 'bfi': case 'bfc': {
+        const mask = ((0xffffffff >>> (32 - i.width)) << i.lsb) >>> 0
+        const src = i.op === 'bfi' ? r[i.rn] << i.lsb : 0
+        r[i.rd] = (r[i.rd] & ~mask) | (src & mask)
+        return
+      }
+      case 'ssat': case 'usat': {
+        const x = this.shift(r[i.rn], i.shift, i.shiftAmount) | 0
+        const signed = i.op === 'ssat'
+        const max = 2 ** (signed ? i.width - 1 : i.width) - 1
+        const min = signed ? -(2 ** (i.width - 1)) : 0
+        const res = Math.min(max, Math.max(min, x))
+        if (res !== x) this.q = 1
+        r[i.rd] = res
+        return
+      }
+      case 'sxtb': r[i.rd] = (ror32(r[i.rm], i.shiftAmount) << 24) >> 24; return
+      case 'sxth': r[i.rd] = (ror32(r[i.rm], i.shiftAmount) << 16) >> 16; return
+      case 'uxtb': r[i.rd] = ror32(r[i.rm], i.shiftAmount) & 0xff; return
+      case 'uxth': r[i.rd] = ror32(r[i.rm], i.shiftAmount) & 0xffff; return
+      case 'clz': r[i.rd] = Math.clz32(r[i.rm]); return
+      case 'rbit': {
+        let x = r[i.rm]
+        let y = 0
+        for (let k = 0; k < 32; k++) { y = (y << 1) | (x & 1); x >>>= 1 }
+        r[i.rd] = y
+        return
+      }
+      case 'rev': { const x = r[i.rm]; r[i.rd] = (x << 24) | ((x & 0xff00) << 8) | ((x >>> 8) & 0xff00) | (x >>> 24); return }
+      case 'rev16': { const x = r[i.rm]; r[i.rd] = ((x & 0x00ff00ff) << 8) | ((x >>> 8) & 0x00ff00ff); return }
+      case 'revsh': { const x = r[i.rm]; r[i.rd] = ((x << 24) >> 16) | ((x >>> 8) & 0xff); return }
+
+      case 'ldm': case 'pop': case 'stm': this.multiple(i, r[i.rn]); return
+      case 'ldmdb': case 'stmdb': case 'push': this.multiple(i, r[i.rn] - 4 * popcount(i.list)); return
+
+      case 'b': this.next = (pc + 4 + i.imm) >>> 0; return
+      case 'bl': r[14] = (pc + 4) | 1; this.next = (pc + 4 + i.imm) >>> 0; return
+      case 'bx': this.branchExchange(r[i.rm]); return
+      case 'blx': { const t = r[i.rm]; r[14] = (pc + 2) | 1; this.branchExchange(t); return }
+      case 'cbz': if (r[i.rn] === 0) this.next = pc + 4 + i.imm; return
+      case 'cbnz': if (r[i.rn] !== 0) this.next = pc + 4 + i.imm; return
+      case 'tbb': this.next = (pc + 4 + 2 * this.read(r[i.rn] + r[i.rm], 1)) >>> 0; return
+      case 'tbh': this.next = (pc + 4 + 2 * this.read(r[i.rn] + 2 * r[i.rm], 2)) >>> 0; return
+      case 'it': this.it = i.imm; return
+
+      case 'ldrex': case 'ldrexb': case 'ldrexh': case 'strex': case 'strexb': case 'strexh': this.exclusiveAccess(i); return
+      case 'clrex': this.exclusive = 0; return
+
+      case 'mrs': r[i.rd] = this.readSpecial(i.imm); return
+      case 'msr': this.writeSpecial(i.imm, r[i.rn]); return
+      case 'cpsid': case 'cpsie': {
+        const v = i.op === 'cpsid' ? 1 : 0
+        if (i.imm & 2) this.writeSpecial(16, v)
+        if (i.imm & 1) this.writeSpecial(19, v)
+        return
+      }
+      case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pli': return
+
+      case 'svc': this.supervisorCall(i.imm); return
+      case 'bkpt':
+        if (i.imm === 0xab) this.semihost()
+        else this.stopped = { kind: 'breakpoint', message: `Hit bkpt #${i.imm}.` }
+        return
+      case 'udf': throw new SimFault(`Usage fault: permanently undefined instruction (udf #${i.imm})`)
+      case 'undefined': throw new SimFault('Usage fault: undefined or unsupported instruction')
+      default: this.loadStore(i, pc)
+    }
+  }
+
+  private loadStore(i: Instr, pc: number): void {
+    const r = this.r
+    const base = i.rn === 15 ? (pc + 4) & ~3 : r[i.rn]
+    const delta = i.useImm ? i.imm : r[i.rm] << i.shiftAmount
+    const moved = (i.add ? base + delta : base - delta) >>> 0
+    const address = i.index ? moved : base
+
+    if (i.op === 'ldrd' || i.op === 'strd') {
+      this.aligned(address, 4, i.op)
+      if (i.op === 'ldrd') {
+        const lo = this.read(address, 4)
+        const hi = this.read(address + 4, 4)
+        if (i.wback) this.setReg(i.rn, moved)
+        this.setReg(i.rd, lo)
+        this.setReg(i.ra, hi)
+      } else {
+        this.write(address, 4, r[i.rd])
+        this.write(address + 4, 4, r[i.ra])
+        if (i.wback) this.setReg(i.rn, moved)
+      }
+      return
+    }
+
+    const op = i.op.length > 3 && i.op.endsWith('t') ? i.op.slice(0, -1) : i.op
+    if (op[0] === 's') {
+      this.write(address, op === 'str' ? 4 : op === 'strh' ? 2 : 1, r[i.rd])
+      if (i.wback) this.setReg(i.rn, moved)
+      return
+    }
+    let value: number
+    switch (op) {
+      case 'ldr': value = this.read(address, 4); break
+      case 'ldrh': value = this.read(address, 2); break
+      case 'ldrb': value = this.read(address, 1); break
+      case 'ldrsh': value = (this.read(address, 2) << 16) >> 16; break
+      case 'ldrsb': value = (this.read(address, 1) << 24) >> 24; break
+      default: throw new SimFault(`Usage fault: ${i.op} is not supported`)
+    }
+    if (i.wback) this.setReg(i.rn, moved)
+    if (i.rd === 15) this.branchExchange(value)
+    else this.setReg(i.rd, value)
+  }
+
+  private multiple(i: Instr, start: number): void {
+    const r = this.r
+    const load = i.op[0] === 'l' || i.op === 'pop'
+    const down = i.op.endsWith('db') || i.op === 'push'
+    let a = start >>> 0
+    this.aligned(a, 4, i.op)
+    const end = down ? a : a + 4 * popcount(i.list)
+    if (load) {
+      const values: [number, number][] = []
+      for (let k = 0; k < 16; k++) if (i.list & (1 << k)) { values.push([k, this.read(a, 4)]); a += 4 }
+      if (i.wback) this.setReg(i.rn, end)
+      for (const [k, v] of values) k === 15 ? this.branchExchange(v) : this.setReg(k, v)
+    } else {
+      for (let k = 0; k < 16; k++) if (i.list & (1 << k)) { this.write(a, 4, r[k]); a += 4 }
+      if (i.wback) this.setReg(i.rn, end)
+    }
+  }
+
+  private exclusiveAccess(i: Instr): void {
+    const r = this.r
+    const address = (r[i.rn] + i.imm) >>> 0
+    const size = i.op.endsWith('b') ? 1 : i.op.endsWith('h') ? 2 : 4
+    this.aligned(address, size, i.op)
+    if (i.op[0] === 'l') {
+      r[i.rd] = this.read(address, size)
+      this.exclusive = address
+    } else {
+      const ok = this.exclusive === address
+      if (ok) this.write(address, size, r[i.rd])
+      r[i.ra] = ok ? 0 : 1
+      this.exclusive = 0
+    }
+  }
+
+  private readSpecial(n: number): number {
+    if (n < 4) return this.apsr
+    if (n < 8) return 0
+    if (n === 8) return this.r[13]
+    return this.special[n === 18 ? 17 : n] ?? 0
+  }
+
+  private writeSpecial(n: number, value: number): void {
+    if (n < 4) { this.apsr = value; return }
+    if (n < 8) return
+    if (n === 8) { this.r[13] = value & ~3; return }
+    this.savedSpecial ??= this.special.slice()
+    if (n === 9) this.special[9] = value & ~3
+    else if (n === 16 || n === 19) this.special[n] = value & 1
+    else if (n === 17) this.special[17] = value & 0xff
+    else if (n === 18) { const x = value & 0xff; if (x && (x < this.special[17] || !this.special[17])) this.special[17] = x }
+    else if (n === 20) this.special[20] = value & 3
+  }
+
+  // ---- host services ------------------------------------------------------
+
+  private readString(address: number): string {
+    const bytes: number[] = []
+    for (let a = address; bytes.length < 65536; a++) {
+      const b = this.read(a, 1)
+      if (b === 0) return new TextDecoder().decode(new Uint8Array(bytes))
+      bytes.push(b)
+    }
+    throw new SimFault(`String at 0x${hex(address)} has no terminating zero byte`)
+  }
+
+  private supervisorCall(n: number): void {
+    const r0 = this.r[0]
+    switch (n) {
+      case 0: this.stopped = { kind: 'exit', message: `Program exited with code ${r0 | 0}.` }; return
+      case 1: this.output += String.fromCharCode(r0 & 0xff); return
+      case 2: this.output += String(r0 | 0); return
+      case 3: this.output += this.readString(r0); return
+      case 4: this.output += `0x${hex(r0)}`; return
+      default: throw new SimFault(`svc #${n} is not a simulator service (0 exit, 1 char, 2 integer, 3 string, 4 hex)`)
+    }
+  }
+
+  private semihost(): void {
+    const [op, arg] = this.r
+    switch (op) {
+      case 0x03: this.output += String.fromCharCode(this.read(arg, 1)); return
+      case 0x04: this.output += this.readString(arg); return
+      case 0x18: case 0x20: this.stopped = { kind: 'exit', message: 'Program exited (semihosting).' }; return
+      default: throw new SimFault(`Semihosting operation 0x${hex(op, 2)} is not supported`)
+    }
+  }
+}
+
+export const popcount = (v: number): number => {
+  let n = 0
+  for (; v; v &= v - 1) n++
+  return n
+}
+

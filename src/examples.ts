@@ -1,0 +1,310 @@
+export interface Example { id: string; title: string; source: string; output: string }
+
+const list: Example[] = [
+  {
+    id: 'hello', title: 'Hello, world',
+    output: 'Hello, Thumb-2!\n',
+    source: `@ Prints a string one character at a time.
+@ Simulator services: svc #0 exit, #1 char, #2 integer, #3 string, #4 hex
+
+        .text
+        .global _start
+_start:
+        ldr     r4, =message    @ address comes from the literal pool
+next:
+        ldrb    r0, [r4], #1    @ load a byte, then advance the pointer
+        cbz     r0, done        @ stop at the zero terminator
+        svc     #1              @ print the character in r0
+        b       next
+done:
+        movs    r0, #0
+        svc     #0              @ exit
+
+        .data
+message:
+        .asciz  "Hello, Thumb-2!\\n"
+`,
+  },
+  {
+    id: 'fibonacci', title: 'Fibonacci',
+    output: '0 1 1 2 3 5 8 13 21 34 55 89 ',
+    source: `@ First twelve Fibonacci numbers.
+        .equ    COUNT, 12
+
+_start:
+        movs    r4, #0          @ current
+        movs    r5, #1          @ next
+        movs    r6, #COUNT
+loop:
+        mov     r0, r4
+        svc     #2              @ print integer
+        movs    r0, #' '
+        svc     #1
+
+        adds    r0, r4, r5      @ step the pair forward
+        mov     r4, r5
+        mov     r5, r0
+        subs    r6, #1
+        bne     loop
+
+        movs    r0, #0
+        svc     #0
+`,
+  },
+  {
+    id: 'gcd', title: 'GCD with an IT block',
+    output: 'gcd = 21\n',
+    source: `@ Euclid by subtraction. Two conditional instructions, no inner branches.
+_start:
+        ldr     r0, =label
+        svc     #3
+
+        movw    r0, #1071
+        movw    r1, #462
+        bl      gcd
+        svc     #2
+        movs    r0, #'\\n'
+        svc     #1
+        movs    r0, #0
+        svc     #0
+
+        .thumb_func
+gcd:
+        cmp     r0, r1
+        ite     gt
+        subgt   r0, r0, r1      @ then: r0 > r1
+        suble   r1, r1, r0      @ else: r0 <= r1
+        cmp     r1, #0
+        bne     gcd
+        bx      lr
+
+        .section .rodata
+label:  .asciz  "gcd = "
+`,
+  },
+  {
+    id: 'factorial', title: 'Recursion and the stack',
+    output: '10! = 3628800\n',
+    source: `@ Recursive factorial. Open the Stack tab and watch the frames build up.
+_start:
+        ldr     r0, =label
+        svc     #3
+        movs    r0, #10
+        bl      factorial
+        svc     #2
+        movs    r0, #'\\n'
+        svc     #1
+        movs    r0, #0
+        svc     #0
+
+factorial:
+        cmp     r0, #1
+        bls     base
+        push    {r4, lr}
+        mov     r4, r0
+        subs    r0, #1
+        bl      factorial
+        mul     r0, r4, r0
+        pop     {r4, pc}
+base:
+        movs    r0, #1
+        bx      lr
+
+        .section .rodata
+label:  .asciz  "10! = "
+`,
+  },
+  {
+    id: 'sort', title: 'Bubble sort',
+    output: '-40 -7 0 3 12 19 64 255 ',
+    source: `@ Sorts signed words in place. Watch .data change in the Memory tab.
+        .equ    LEN, 8
+
+_start:
+        ldr     r0, =array
+        movs    r1, #LEN
+        bl      sort
+
+        ldr     r4, =array
+        movs    r5, #LEN
+print:
+        ldr     r0, [r4], #4
+        svc     #2
+        movs    r0, #' '
+        svc     #1
+        subs    r5, #1
+        bne     print
+        movs    r0, #0
+        svc     #0
+
+@ sort(r0 = base, r1 = length)
+sort:
+        push    {r4-r6, lr}
+outer:
+        subs    r1, #1
+        ble     sorted
+        mov     r2, r0          @ cursor
+        mov     r3, r1          @ comparisons left in this pass
+        movs    r6, #0          @ swapped?
+inner:
+        ldrd    r4, r5, [r2]
+        cmp     r4, r5
+        itt     gt
+        strdgt  r5, r4, [r2]    @ swap the pair
+        movgt   r6, #1
+        adds    r2, #4
+        subs    r3, #1
+        bne     inner
+        cmp     r6, #0
+        bne     outer
+sorted:
+        pop     {r4-r6, pc}
+
+        .data
+array:  .word   19, -7, 255, 0, 64, 3, -40, 12
+`,
+  },
+  {
+    id: 'jumptable', title: 'Jump table with TBB',
+    output: '7 + 3 = 10\n7 - 3 = 4\n7 * 3 = 21\n7 / 3 = 2\n',
+    source: `@ A switch statement built from a table branch.
+_start:
+        movs    r7, #0          @ operation 0..3
+each:
+        ldr     r0, =ops
+        ldrb    r1, [r0, r7]
+        movs    r0, #7
+        svc     #2
+        bl      space
+        mov     r0, r1
+        svc     #1
+        bl      space
+        movs    r0, #3
+        svc     #2
+        ldr     r0, =equals
+        svc     #3
+
+        movs    r2, #7
+        movs    r3, #3
+        tbb     [pc, r7]        @ pc + 4 + 2 * table[r7]
+table:
+        .byte   (op_add - table) / 2
+        .byte   (op_sub - table) / 2
+        .byte   (op_mul - table) / 2
+        .byte   (op_div - table) / 2
+op_add: adds    r0, r2, r3
+        b       show
+op_sub: subs    r0, r2, r3
+        b       show
+op_mul: mul     r0, r2, r3
+        b       show
+op_div: udiv    r0, r2, r3
+show:
+        svc     #2
+        movs    r0, #'\\n'
+        svc     #1
+        adds    r7, #1
+        cmp     r7, #4
+        blo     each
+        movs    r0, #0
+        svc     #0
+
+space:  movs    r0, #' '
+        svc     #1
+        bx      lr
+
+        .section .rodata
+ops:    .ascii  "+-*/"
+equals: .asciz  " = "
+`,
+  },
+  {
+    id: 'bitfields', title: 'Bit-field instructions',
+    output: 'red   0x000000ff\ngreen 0x00000080\nblue  0x00000040\n565   0x0000fc08\nrev   0x4080ff00\nclz   8\n',
+    source: `@ Unpacks a 24-bit colour with UBFX and repacks it as RGB565 with BFI.
+_start:
+        ldr     r4, =0x00ff8040
+
+        ubfx    r5, r4, #16, #8 @ red
+        ubfx    r6, r4, #8, #8  @ green
+        uxtb    r7, r4          @ blue
+
+        ldr     r0, =s_red
+        mov     r1, r5
+        bl      show
+        ldr     r0, =s_green
+        mov     r1, r6
+        bl      show
+        ldr     r0, =s_blue
+        mov     r1, r7
+        bl      show
+
+        lsrs    r1, r7, #3      @ blue  -> bits 4:0
+        lsrs    r2, r6, #2
+        bfi     r1, r2, #5, #6  @ green -> bits 10:5
+        lsrs    r2, r5, #3
+        bfi     r1, r2, #11, #5 @ red   -> bits 15:11
+        ldr     r0, =s_565
+        bl      show
+
+        rev     r1, r4          @ byte-reverse
+        ldr     r0, =s_rev
+        bl      show
+
+        ldr     r0, =s_clz
+        svc     #3
+        clz     r0, r4          @ count leading zeros
+        svc     #2
+        movs    r0, #'\\n'
+        svc     #1
+        movs    r0, #0
+        svc     #0
+
+show:   svc     #3              @ r0 = label, r1 = value
+        mov     r0, r1
+        svc     #4
+        movs    r0, #'\\n'
+        svc     #1
+        bx      lr
+
+        .section .rodata
+s_red:   .asciz "red   "
+s_green: .asciz "green "
+s_blue:  .asciz "blue  "
+s_565:   .asciz "565   "
+s_rev:   .asciz "rev   "
+s_clz:   .asciz "clz   "
+`,
+  },
+  {
+    id: 'crc32', title: 'CRC-32',
+    output: '0xcbf43926',
+    source: `@ CRC-32 of "123456789". The well-known check value is 0xcbf43926.
+_start:
+        ldr     r1, =text
+        ldr     r3, =0xedb88320 @ reflected polynomial
+        mov     r0, #-1
+byte:
+        ldrb    r2, [r1], #1
+        cbz     r2, finish
+        eors    r0, r2
+        movs    r4, #8
+bit:
+        lsrs    r0, r0, #1      @ the bit shifted out lands in carry
+        it      cs
+        eorcs   r0, r0, r3
+        subs    r4, #1
+        bne     bit
+        b       byte
+finish:
+        mvns    r0, r0
+        svc     #4
+        movs    r0, #0
+        svc     #0
+
+        .section .rodata
+text:   .asciz  "123456789"
+`,
+  },
+]
+export const examples = list

@@ -1,0 +1,122 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import CodeEditor from './components/CodeEditor.vue'
+import DisassemblyView from './components/DisassemblyView.vue'
+import InstructionInspector from './components/InstructionInspector.vue'
+import MemoryView from './components/MemoryView.vue'
+import ReferenceView from './components/ReferenceView.vue'
+import RegisterPanel from './components/RegisterPanel.vue'
+import StackView from './components/StackView.vue'
+import { SPEEDS, useSimulator } from './composables/useSimulator'
+import { examples } from './examples'
+
+const sim = useSimulator()
+const { machine, tick, running, status, speed, program, source } = sim
+
+const TABS = ['Machine code', 'Memory', 'Stack', 'Reference'] as const
+const tab = ref<(typeof TABS)[number]>('Machine code')
+const ready = ref(false)
+const shareLabel = ref('Share')
+const consoleBox = ref<HTMLElement>()
+
+const output = computed(() => { void tick.value; return machine.output.slice(-20000) })
+const executed = computed(() => { void tick.value; return machine.executed.toLocaleString('en') })
+const canUndo = computed(() => { void tick.value; return !running.value && machine.canUndo })
+const canStep = computed(() => {
+  void tick.value
+  return !running.value && program.value !== null && (!machine.stopped || machine.stopped.kind === 'breakpoint')
+})
+const example = computed(() => examples.find((e) => e.source === source.value)?.id ?? '')
+
+function loadExample(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const e = examples.find((x) => x.id === select.value)
+  const edited = !examples.some((x) => x.source === source.value) && source.value.trim() !== ''
+  if (e && (!edited || confirm('Replace your program with this example?'))) sim.setSource(e.source, true)
+  else select.value = example.value
+}
+
+function inspect(address: number) {
+  sim.memoryAddress.value = address
+  tab.value = 'Memory'
+}
+
+async function share() {
+  const url = await sim.shareUrl()
+  try {
+    await navigator.clipboard.writeText(url)
+    shareLabel.value = 'Link copied'
+  } catch {
+    // Clipboard access can be denied; leave the link in the address bar instead.
+    history.replaceState(null, '', url)
+    shareLabel.value = 'Link is in the address bar'
+  }
+  setTimeout(() => { shareLabel.value = 'Share' }, 2500)
+}
+
+function onKey(e: KeyboardEvent) {
+  const action = e.key === 'F8' ? sim.run : e.key === 'F9' ? (e.shiftKey ? sim.back : sim.step) : e.key === 'F10' ? sim.stepOver : null
+  if (!action) return
+  e.preventDefault()
+  action()
+}
+
+watch(output, async () => {
+  await nextTick()
+  if (consoleBox.value) consoleBox.value.scrollTop = consoleBox.value.scrollHeight
+})
+onMounted(async () => {
+  window.addEventListener('keydown', onKey)
+  await sim.init()
+  ready.value = true
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+</script>
+
+<template>
+  <header>
+    <h1>websim <span>ARM Thumb-2 simulator</span></h1>
+    <div class="controls">
+      <button type="button" class="primary" :disabled="!program" title="F8" @click="sim.run">{{ running ? 'Pause' : 'Run' }}</button>
+      <button type="button" :disabled="!canStep" title="F9" @click="sim.step">Step</button>
+      <button type="button" :disabled="!canStep" title="F10" @click="sim.stepOver">Step over</button>
+      <button type="button" :disabled="!canUndo" title="Shift F9" @click="sim.back">Step back</button>
+      <button type="button" :disabled="!program" @click="sim.reset">Reset</button>
+      <select v-model="speed" aria-label="Speed"><option v-for="s in SPEEDS" :key="s.label" :value="s.hz">{{ s.label }}</option></select>
+    </div>
+    <div class="controls end">
+      <select :value="example" aria-label="Example program" @change="loadExample">
+        <option value="" disabled>Your program</option>
+        <option v-for="e in examples" :key="e.id" :value="e.id">{{ e.title }}</option>
+      </select>
+      <button type="button" @click="share">{{ shareLabel }}</button>
+    </div>
+  </header>
+
+  <p class="status" :class="status.kind" role="status"><span>{{ status.text }}</span><span class="count">{{ executed }} executed</span></p>
+
+  <main v-if="ready">
+    <div class="left">
+      <CodeEditor class="panel" />
+      <section class="panel console" aria-label="Program output">
+        <h2>Output</h2>
+        <pre ref="consoleBox">{{ output }}</pre>
+      </section>
+    </div>
+    <div class="right">
+      <RegisterPanel @inspect="inspect" />
+      <InstructionInspector />
+      <section class="panel tabs">
+        <div role="tablist" class="tablist">
+          <button v-for="t in TABS" :key="t" type="button" role="tab" :aria-selected="tab === t" @click="tab = t">{{ t }}</button>
+        </div>
+        <div role="tabpanel" class="tabpanel">
+          <DisassemblyView v-if="tab === 'Machine code'" />
+          <MemoryView v-else-if="tab === 'Memory'" />
+          <StackView v-else-if="tab === 'Stack'" />
+          <ReferenceView v-else />
+        </div>
+      </section>
+    </div>
+  </main>
+</template>
