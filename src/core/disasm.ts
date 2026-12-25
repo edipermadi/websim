@@ -72,7 +72,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
   }
 
   if (i.neon) return neon()
-  if (i.op[0] === 'v') return vfp()
+  if (i.op[0] === 'v' || /^f(ld|st)m/.test(i.op)) return vfp()
   if (i.coproc) return coprocessor()
   if (i.dsp) return out(name(i.op), ...dspOperands(i, R))
 
@@ -211,6 +211,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
       case 'vmsr': return out(v('vmsr'), 'fpscr', R(i.rn))
       case 'vldr': case 'vstr': return out(v(i.op), f(i.rd), i.rn === 15 ? target(pcRel + (i.add ? i.imm : -i.imm)) : mem())
       case 'vpush': case 'vpop': return out(v(i.op), list())
+      case 'fldmiax': case 'fldmdbx': case 'fstmiax': case 'fstmdbx':
       case 'vldmia': case 'vldmdb': case 'vstmia': case 'vstmdb': return out(v(i.op), R(i.rn) + (i.wback ? '!' : ''), list())
       case 'vcvt': case 'vcvtr': {
         const [to, from] = i.types.slice(1).split('.')

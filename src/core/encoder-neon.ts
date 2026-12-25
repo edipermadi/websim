@@ -43,7 +43,7 @@ const N = (n: number) => ((n & 15) << 16) | ((n >> 4) << 7)
 const M = (n: number) => (n & 15) | ((n >> 4) << 5)
 
 /** Encodes a NEON instruction in the ARM-state layout; `conditional` marks the few in the VFP space. */
-export function encodeNeon(m: Mnemonic, given: string[], env: EncodeEnv): { word: number; conditional: boolean } {
+export function encodeNeon(m: Mnemonic, given: string[], env: EncodeEnv, arm: boolean): { word: number; conditional: boolean } {
   const fail = (msg: string): never => { throw new AsmError(msg) }
   if (env.fpu !== 'neon') fail(env.profile === 'm' ? 'Cortex-M has no NEON; use .cpu cortex-a15 with .fpu neon-vfpv4' : 'This FPU has no NEON; use .fpu neon-vfpv4')
   let base = m.base
@@ -169,7 +169,7 @@ export function encodeNeon(m: Mnemonic, given: string[], env: EncodeEnv): { word
 
   function core(t: string): number {
     const r = regNumber(t)
-    return r < 0 ? fail(`Expected a core register, got "${t}"`) : r === 15 || r === 13 ? fail('sp and pc cannot be used here') : r
+    return r < 0 ? fail(`Expected a core register, got "${t}"`) : r === 15 || (r === 13 && !arm) ? fail(`${arm ? 'pc' : 'sp and pc'} cannot be used here`) : r
   }
 
   function duplicate() {

@@ -1,6 +1,6 @@
 import { SHIFT_NAMES, encodeArmImm, hex } from './bits'
 import { encodeNeon, isNeon } from './encoder-neon'
-import { encodeVfp } from './encoder-vfp'
+import { encodeVfp, isVfp } from './encoder-vfp'
 import { dspByName, encodeDsp } from './dsp'
 import { COPROC_BASES, encodeCoproc } from './coproc'
 import { barrierOption, endianness, exclusivePair, statusMask, type Mnemonic } from './encoder'
@@ -76,10 +76,10 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
   }
 
   if (base[0] === 'v' && isNeon(m, ops, env.profile)) {
-    const { word, conditional } = encodeNeon(m, ops, env)
+    const { word, conditional } = encodeNeon(m, ops, env, true)
     return conditional ? out(word) : uncond(word)
   }
-  if (base[0] === 'v') return out(encodeVfp(m, ops, env, true))
+  if (isVfp(base)) return out(encodeVfp(m, ops, env, true))
   if (COPROC_BASES.includes(base)) { const word = encodeCoproc(base, ops, env, true); return base.includes('2') ? uncond(word) : out(word) }
   const dsp = dspByName.get(base)
   if (dsp) return out(encodeDsp(dsp, ops, env, true))

@@ -229,6 +229,13 @@ describe('byte order, coprocessors and rarer instructions', () => {
   it('describes every instruction', () => { for (const base of [...COPROC_BASES, 'setend', 'dbg', 'pldw', 'bxj']) expect(describeOp(base), base).not.toMatch(/Undefined/) })
 })
 
+describe('fldmx and sp in vmov', () => {
+  it.each([
+    ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nfldmiax r0!, {s0-s3}', /only takes d registers/], ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nfldmdbx r0, {d0}', /needs writeback/], ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nfstmiax pc, {d0}', /pc cannot be used/],
+    ['fldmiax r0!, {d0}', /no floating-point unit/], ['.cpu cortex-a15\n.thumb\nvmov s8, s9, sp, r7', /sp and pc/], ['.cpu cortex-a15\n.thumb\nvdup.32 q0, sp', /sp and pc/], ['.cpu cortex-a15\nvmov s0, pc', /pc cannot be used/], ['.cpu cortex-a15\nvldmia pc!, {d0}', /pc cannot be used/], ['.cpu cortex-a15\n.thumb\nvstr s1, [pc, #8]', /cannot store to a label/],
+  ])('reports %j', (src, message) => { expect(firstError(src).message).toMatch(message) })
+})
+
 describe('NEON', () => {
   const A15 = '.cpu cortex-a15\n'
   it.each([

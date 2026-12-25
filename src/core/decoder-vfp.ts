@@ -103,8 +103,11 @@ export function decodeVfp(w: number, arm: boolean): Instr {
   const imm = (w & 0xff) * 4
   if (p && !wback) return make(load ? 'vldr' : 'vstr', { fp, rd: vd, rn, useImm: true, imm, add: u })
   if (p === u || (p && !wback)) return undef
-  const n = wide ? (w & 0xff) / 2 : w & 0xff
-  if (n === 0 || n % 1 || vd + n > 32 || (wide && n > 16) || (rn === 15 && (wback || arm === false))) return undef
+  // An odd count of words with d registers is FLDMX or FSTMX.
+  const x = wide && (w & 1) === 1
+  const n = wide ? (w & 0xff) >> 1 : w & 0xff
+  if (n === 0 || vd + n > 32 || (wide && n > 16) || (rn === 15 && (wback || arm === false))) return undef
+  if (x) return make((load ? 'fldm' : 'fstm') + (p ? 'dbx' : 'iax'), { fp, rd: vd, rn, width: n, wback, add: u })
   if (rn === 13 && wback && p !== load) return make(load ? 'vpop' : 'vpush', { fp, rd: vd, rn, width: n, wback, add: u })
   return make((load ? 'vldm' : 'vstm') + (p ? 'db' : 'ia'), { fp, rd: vd, rn, width: n, wback, add: u })
 }

@@ -156,6 +156,8 @@ function randomOtherInstruction(next: () => number): string {
   ])
   switch (n(8)) {
     case 0: return `${pick(['ldrht', 'strht', 'ldrsbt', 'ldrsht'])} r${n(5)}, [r6]${pick(['', ', #2', ', #-4', ', r5', ', -r5'])}`
+    case 3: return `${fill}fldmiax r6${pick(['', '!'])}, {d0}${show}\nldr r6, =0x20000060\n${pick(['fstmiax r6, {d2-d3}', 'fstmiax r6!, {d1}', 'fstmdbx r6!, {d1-d2}', 'fldmdbx r6!, {d1}'])}\nldrd r0, r1, [r6]`
+    case 4: return pick(['mov r4, sp\nmov sp, r0\nvmov s0, s1, sp, r1\nvmov r2, r3, d0\nvmov s3, r1\nvmov sp, s3\nmov r0, sp\nmov sp, r4\nmov r4, #0', 'vldmia pc, {s0-s1}\nvmov r0, r1, d0'])
     case 1: return pick(['mcr p15, 0, r0, c13, c0, 2\nmov r0, #0\nmrc p15, 0, r1, c13, c0, 2', 'mrc p15, 0, r3, c13, c0, 2', 'mcr p15, 0, r2, c13, c0, 2\nmrc p15, 0, apsr_nzcv, c13, c0, 2', 'mcr p15, 0, r0, c7, c10, 5', 'mcr p15, 0, r0, c7, c5, 4', 'mcr p15, 0, r0, c7, c10, 4'])
     case 2: return pick(['pldw [r6]', 'dbg #3', 'dmb ish', 'adr r3, 5f + 1\nbxj r3\n.thumb\n5: adds r0, r1, r2\nnop\nbx pc\nnop\n.arm', `adr r3, 5f + 1\nbx r3\n.thumb\n5: setend be\nldr r0, [r6]\nstrh r1, [r6, #2]\nsetend le\nadr r3, 6f\nbxj r3\n.align 2\n.arm\n6:`])
     default: return `setend be\n${access()}\nsetend le`

@@ -213,6 +213,13 @@ const otherThumb = [...cases, 'itt ne; mrcne p15, 0, r0, c13, c0, 3; dbgne #3', 
 const otherArm = [...cases, 'mcrne p15, 0, r0, c7, c10, 5', 'ldclls p5, c3, [r1]', 'ldcls p5, c3, [r1]', 'stclt p5, c3, [r1]', 'dbgeq #3', 'bxjhi r9', 'pldw [r1, #-4095]', 'pldw [r1, -r2, asr #32]']
 for (const m of ['ldrht', 'strht', 'ldrsbt', 'ldrsht']) otherArm.push(`${m} r0, [r1]`, `${m} r8, [r9], #255`, `${m} r0, [r1], #-1`, `${m} r0, [r1], r2`, `${m} r0, [r1], -r12`, `${m}ne r0, [r1], #18`)
 cases = dspCases
+for (const list of [otherThumb, otherArm]) {
+  for (const m of ['fldmiax', 'fldmfdx', 'fstmiax', 'fstmeax']) list.push(`${m} r0, {d1}`, `${m} r8!, {d0-d15}`, `${m} sp!, {d16-d31}`)
+  for (const m of ['fldmdbx', 'fldmeax', 'fstmdbx', 'fstmfdx']) list.push(`${m} r0!, {d1}`, `${m} sp!, {d8-d23}`)
+}
+otherThumb.push('it eq; fldmiaxeq r0!, {d0-d3}')
+otherArm.push('fstmdbxne r0!, {d0-d3}', 'fldmiax pc, {d0}', 'vldmia pc, {s0-s3}', 'vstmia pc, {d0}', 'vstr s1, [pc, #8]', 'vstr d1, [pc, #-1020]', 'vstr s1, x; nop; x: .word 1', 'vmov s8, s9, sp, r7', 'vmov s8, s9, r7, sp', 'vmov sp, r7, s8, s9', 'vmov d0, sp, r1',
+  'vmov r0, sp, d0', 'vmov s0, sp', 'vmov sp, s0', 'vmov.32 d0[1], sp', 'vmov.32 sp, d0[0]', 'vmov.16 d0[1], sp', 'vmov.u8 sp, d17[3]', 'vdup.32 q0, sp', 'vmrs sp, fpscr')
 const dspThumb = [...cases, 'it eq; uadd8eq r0, r1, r2', 'ite ge; smladge r0, r1, r2, r3; smlalttlt r0, r1, r2, r3', 'it ne; pkhbtne r0, r1, r2, lsl #4', 'uadd8 r0, r1, sp']
 const dspArm = [...cases, 'uadd8eq r0, r1, r2', 'smladge r0, r1, r2, r3', 'smlalttlt r0, r1, r2, r3', 'pkhbtne r0, r1, r2, lsl #4', 'seleq r0, r1, r2', 'uxtab16hi r0, r1, r2, ror #8', 'msr apsr_g, #0xf0000', 'msr apsr_nzcvqg, #0xf0000000', 'uadd8 r0, r1, sp',
   'ldrexd r0, r1, [r2]', 'ldrexd r4, r5, [r8]', 'strexd r6, r0, r1, [r2]', 'strexdne r9, r4, r5, [r8]', 'swp r0, r1, [r2]', 'swpb r8, r9, [r10]', 'swpeq r0, r0, [r2]',
@@ -243,8 +250,8 @@ for (const [file, list, header] of [
   ['encodings-fp-arm.json', fpArm, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
   ['encodings-dsp-arm.json', dspArm, '.cpu cortex-a15\n.arm'],
   ['encodings-dsp-thumb.json', dspThumb, '.cpu cortex-m7\n.thumb'],
-  ['encodings-other-arm.json', otherArm, '.cpu cortex-a15\n.arm'],
-  ['encodings-other-thumb.json', otherThumb, '.cpu cortex-a15\n.thumb'],
+  ['encodings-other-arm.json', otherArm, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
+  ['encodings-other-thumb.json', otherThumb, '.cpu cortex-a15\n.fpu neon-vfpv4\n.thumb'],
   ['encodings-neon-arm.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
   ['encodings-neon-thumb.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.thumb'],
 ]) {

@@ -16,8 +16,13 @@ const FPV5: Record<string, number> = {
   vcvta: 0xfebc0040, vcvtn: 0xfebd0040, vcvtp: 0xfebe0040, vcvtm: 0xfebf0040,
 }
 
+/** Deprecated relatives of vldm and vstm. The names ending in fdx and eax are aliases. */
+const FLDMX_BASES = 'fldmiax fldmdbx fldmfdx fldmeax fstmiax fstmdbx fstmeax fstmfdx'.split(' ')
+/** True for the mnemonics that encodeVfp handles, apart from those NEON takes first. */
+export const isVfp = (base: string): boolean => base[0] === 'v' || FLDMX_BASES.includes(base)
+
 export const VFP_BASES = [...Object.keys(ARITH), ...Object.keys(UNARY),
-  ...'vcmp vcmpe vcvt vcvtr vldr vstr vldm vldmia vldmdb vstm vstmia vstmdb vpush vpop vmrs vmsr vcvtb vcvtt'.split(' '), ...Object.keys(FPV5)]
+  ...'vcmp vcmpe vcvt vcvtr vldr vstr vldm vldmia vldmdb vstm vstmia vstmdb vpush vpop vmrs vmsr vcvtb vcvtt'.split(' '), ...Object.keys(FPV5), ...FLDMX_BASES]
 
 type Reg = { n: number; wide: boolean }
 const vreg = (t: string | undefined): Reg | null => {
@@ -131,7 +136,7 @@ export function encodeVfp(m: Mnemonic, ops: string[], env: EncodeEnv, arm: boole
       if (a.rm >= 0) fail(`"${base}" does not take a register offset`)
       if (a.wback) fail(`"${base}" does not support writeback; use vldm, vstm, vpush or vpop`)
       if (a.literal) { a.rn = 15; a.offset = a.target - (pcv & ~3); a.negative = a.offset < 0 }
-      if (store && a.rn === 15) fail(`"${base}" cannot store to a label directly; load the address with ldr rX, =label first`)
+      if (store && a.rn === 15 && !arm) fail(`"${base}" cannot store to a label directly; load the address with ldr rX, =label first`)
       return op | transfer(a.rn, a.offset, a.negative)
     }
 
@@ -140,16 +145,19 @@ export function encodeVfp(m: Mnemonic, ops: string[], env: EncodeEnv, arm: boole
       const { first, words } = list(ops[0])
       return (base === 'vpush' ? 0x0d2d0000 : 0x0cbd0000) | size(first.wide) | D(first) | words
     }
+    case 'fldmiax': case 'fldmdbx': case 'fldmfdx': case 'fldmeax': case 'fstmiax': case 'fstmdbx': case 'fstmeax': case 'fstmfdx':
     case 'vldm': case 'vldmia': case 'vldmdb': case 'vstm': case 'vstmia': case 'vstmdb': {
       count(2)
       const wback = ops[0].endsWith('!')
       const rn = regNumber(ops[0].replace(/!$/, ''))
       if (rn < 0) fail(`Expected a register, got "${ops[0]}"`)
-      if (rn === 15) fail(`pc cannot be used with "${base}"`)
-      const db = base.endsWith('db')
+      if (rn === 15 && (wback || !arm)) fail(`pc cannot be used with "${base}"${arm ? ' and writeback' : ''}`)
+      const x = base[0] === 'f'
+      const db = /db|ldmea|stmfd/.test(base)
       if (db && !wback) fail(`"${base}" needs writeback: ${ops[0]}!`)
       const { first, words } = list(ops[1])
-      return 0x0c000000 | (db ? 0x1000000 : 0x800000) | (wback ? 0x200000 : 0) | (base[1] === 'l' ? 0x100000 : 0) | (rn << 16) | size(first.wide) | D(first) | words
+      if (x && !first.wide) fail(`"${base}" only takes d registers`)
+      return (x ? 1 : 0) | 0x0c000000 | (db ? 0x1000000 : 0x800000) | (wback ? 0x200000 : 0) | (base[1] === 'l' ? 0x100000 : 0) | (rn << 16) | size(first.wide) | D(first) | words
     }
 
     case 'vmrs': {
@@ -201,7 +209,7 @@ export function encodeVfp(m: Mnemonic, ops: string[], env: EncodeEnv, arm: boole
     }
     const core = (k: number) => {
       const r = reg(k)
-      return r === 15 || r === 13 ? fail('sp and pc cannot be used here') : r
+      return r === 15 || (r === 13 && !arm) ? fail(`${arm ? 'pc' : 'sp and pc'} cannot be used here`) : r
     }
     if (ops.length === 2) {
       const l0 = lane(ops[0])

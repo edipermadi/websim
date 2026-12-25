@@ -356,7 +356,7 @@ export class Machine {
   }
 
   private exec(i: Instr, pc: number, inIT: boolean): void {
-    if (i.op[0] === 'v') { this.floatingPoint(i); return }
+    if (i.op[0] === 'v' || /^f(ld|st)m/.test(i.op)) { this.floatingPoint(i); return }
     if (i.dsp) { this.packed(i); return }
     if (i.coproc) { this.coprocessor(i); return }
     const r = this.r
@@ -614,14 +614,17 @@ export class Machine {
         else r[i.rd] = fpu.fpscr
         return
       case 'vmsr': fpu.writeStatus(r[i.rn]); return
+      case 'fldmiax': case 'fldmdbx': case 'fstmiax': case 'fstmdbx':
       case 'vldr': case 'vstr': case 'vldmia': case 'vldmdb': case 'vstmia': case 'vstmdb': case 'vpush': case 'vpop': {
         const single = i.op === 'vldr' || i.op === 'vstr'
         const base = i.rn === 15 ? r[15] & ~3 : r[i.rn]
         const count = single ? words : i.width * words
-        const moved = (i.add ? base + (single ? i.imm : 4 * count) : base - (single ? i.imm : 4 * count)) >>> 0
+        // FLDMX and FSTMX step over one more word than they transfer.
+        const step = single ? i.imm : 4 * count + (i.op[0] === 'f' ? 4 : 0)
+        const moved = (i.add ? base + step : base - step) >>> 0
         const start = single || !i.add ? moved : base >>> 0
         this.aligned(start, 4, i.op)
-        const load = i.op === 'vpop' || i.op.startsWith('vld')
+        const load = i.op === 'vpop' || /^[vf]ld/.test(i.op)
         // A big-endian double has its high word first.
         const flip = this.bigEndian && words === 2 ? 1 : 0
         for (let k = 0; k < count; k++) {

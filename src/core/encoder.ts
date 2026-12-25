@@ -2,7 +2,7 @@ import { COND_NAMES, SHIFT_NAMES, encodeImm, hex } from './bits'
 import { BARRIERS, COPROC_BASES, encodeCoproc } from './coproc'
 import { DSP_BASES, dspByName, encodeDsp } from './dsp'
 import { NEON_BASES, encodeNeon, isNeon } from './encoder-neon'
-import { VFP_BASES, encodeVfp } from './encoder-vfp'
+import { VFP_BASES, encodeVfp, isVfp } from './encoder-vfp'
 import { AsmError, evaluate } from './expr'
 import { popcount } from './machine'
 import { operandReader, regNumber, type EncodeEnv, type Shift } from './operands'
@@ -131,12 +131,12 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
   }
 
   if (base[0] === 'v' && isNeon(m, ops, env.profile)) {
-    const { word, conditional } = encodeNeon(m, ops, env)
+    const { word, conditional } = encodeNeon(m, ops, env, false)
     if (conditional) return wide((word | 0xe0000000) >>> 16, word)
     const top = word >>> 24
     return wide(((top === 0xf4 ? 0xf9 : top === 0xf3 ? 0xff : 0xef) << 8) | ((word >>> 16) & 0xff), word)
   }
-  if (base[0] === 'v') {
+  if (isVfp(base)) {
     const word = encodeVfp(m, ops, env, false) | 0xe0000000
     return wide(word >>> 16, word)
   }

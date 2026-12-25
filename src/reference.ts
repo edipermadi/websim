@@ -71,6 +71,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   { title: 'Floating point', entries: {
     vmov: 'Copy between floating-point and core registers, or load a small constant', vldr: 'Load a floating-point register', vstr: 'Store a floating-point register',
     vldmia: 'Load consecutive floating-point registers', vldmdb: 'Load consecutive floating-point registers from below the base', vstmia: 'Store consecutive floating-point registers', vstmdb: 'Store consecutive floating-point registers below the base',
+    fldmiax: 'Old form of vldmia that steps over one extra word (deprecated)', fldmdbx: 'Old form of vldmdb that steps over one extra word (deprecated)', fstmiax: 'Old form of vstmia that steps over one extra word (deprecated)', fstmdbx: 'Old form of vstmdb that steps over one extra word (deprecated)',
     vpush: 'Store floating-point registers on the stack', vpop: 'Load floating-point registers from the stack',
     vadd: 'Add', vsub: 'Subtract', vmul: 'Multiply', vnmul: 'Multiply and negate', vdiv: 'Divide', vsqrt: 'Square root', vabs: 'Absolute value', vneg: 'Negate',
     vmla: 'Multiply, round, then add to the destination', vmls: 'Multiply, round, then subtract from the destination', vnmla: 'Negated multiply-accumulate', vnmls: 'Multiply, then subtract the destination',
