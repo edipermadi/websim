@@ -2,12 +2,18 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ThemeSelect from '../components/ThemeSelect.vue'
 import LessonBody from './LessonBody.vue'
+import { HANDOFF_KEY } from './handoff'
 import { EXERCISES, LESSONS, UNITS } from './lessons'
 import { progress } from './progress'
+import { receive } from './receive'
 import type { Lesson } from './types'
 
 const current = ref('')
 const heading = ref<HTMLElement>()
+/** On a small screen: whether the list of lessons is shown in place of the lesson. */
+const listing = ref(false)
+const menu = ref<HTMLElement>()
+let place = 0
 const lesson = computed(() => LESSONS.find((l) => l.id === current.value))
 const index = computed(() => (lesson.value ? LESSONS.indexOf(lesson.value) : -1))
 const before = computed(() => LESSONS[index.value - 1])
@@ -18,32 +24,65 @@ const total = computed(() => EXERCISES.filter((x) => progress.done.includes(x.id
 /** The first lesson with something left to do. */
 const next = computed(() => LESSONS.find((l) => !finished(l))!)
 
+/** The address names a lesson, or an exercise in one. */
 function route() {
-  current.value = decodeURIComponent(location.hash.slice(1))
+  const name = decodeURIComponent(location.hash.slice(1))
+  current.value = LESSONS.find((l) => l.id === name || l.exercises.some((x) => x.id === name))?.id ?? name
   document.title = lesson.value ? `${lesson.value.title} | Learn ARM assembly` : 'Learn ARM assembly'
 }
 /** The list of lessons can be taller than the window. */
 const showInList = () => document.querySelector('nav [aria-current]')?.scrollIntoView({ block: 'nearest' })
-function navigate() {
-  route()
-  void nextTick(() => { showInList(); scrollTo(0, 0); heading.value?.focus({ preventScroll: true }) })
+/** Returns whether the address names an exercise. */
+function showExercise(): boolean {
+  const title = document.getElementById(`ex-${decodeURIComponent(location.hash.slice(1))}`)
+  title?.scrollIntoView({ block: 'start' })
+  return !!title
 }
+function openList() {
+  place = scrollY
+  listing.value = true
+  void nextTick(() => document.querySelector('nav [aria-current]')?.scrollIntoView({ block: 'center' }))
+}
+/** Goes back to where the reader was. If a link was followed, navigate() then moves on from there. */
+function closeList() {
+  if (!listing.value) return
+  listing.value = false
+  void nextTick(() => scrollTo(0, place))
+}
+function onKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !listing.value) return
+  closeList()
+  menu.value?.focus({ preventScroll: true })
+}
+function navigate() {
+  listing.value = false
+  route()
+  void nextTick(() => { showInList(); if (showExercise()) return; scrollTo(0, 0); heading.value?.focus({ preventScroll: true }) })
+}
+/** The simulator, in another tab, has left code for an exercise. */
+function onStorage(e: StorageEvent) {
+  if (e.key !== HANDOFF_KEY || !e.newValue) return
+  const id = receive()
+  if (id && !lesson.value?.exercises.some((x) => x.id === id)) location.hash = id
+}
+receive()
 route()
-onMounted(() => { addEventListener('hashchange', navigate); showInList() })
-onBeforeUnmount(() => removeEventListener('hashchange', navigate))
+onMounted(() => { addEventListener('hashchange', navigate); addEventListener('storage', onStorage); addEventListener('keydown', onKey); showInList(); showExercise() })
+onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEventListener('storage', onStorage); removeEventListener('keydown', onKey) })
 </script>
 
 <template>
   <header>
     <a class="home" href="#">Learn ARM assembly</a>
+    <button v-if="lesson" ref="menu" type="button" class="menu" :aria-expanded="listing" aria-controls="lessons" @click="listing ? closeList() : openList()">Lessons</button>
     <a class="sim" href="../">ARM v7 simulator</a>
     <ThemeSelect />
   </header>
-  <div class="layout">
-    <nav aria-label="Lessons">
+  <div class="layout" :class="{ searching: listing }">
+    <nav id="lessons" aria-label="Lessons">
       <section v-for="u in UNITS" :key="u.title">
         <h2>{{ u.title }}</h2>
-        <a v-for="l in u.lessons" :key="l.id" class="chapter" :href="`#${l.id}`" :aria-current="l === lesson ? 'page' : undefined">{{ l.title }}<span v-if="finished(l)" class="tick" role="img" aria-label="solved">✓</span></a>
+        <a v-for="l in u.lessons" :key="l.id" class="chapter" :href="`#${l.id}`" :aria-current="l === lesson ? 'page' : undefined" @click="closeList">{{ l.title }}<span v-if="finished(l)" class="tick" role="img" aria-label="solved">✓</span></a>
       </section>
     </nav>
 
@@ -59,7 +98,7 @@ onBeforeUnmount(() => removeEventListener('hashchange', navigate))
         <h1 ref="heading" tabindex="-1">Learn ARM assembly</h1>
         <p v-if="current" class="none">There is no lesson called “{{ current }}”.</p>
         <p>A course for learning on your own, from the first instruction to interrupts. It teaches Thumb-2, the instruction set of Cortex-M microcontrollers, and then the ARM instruction set of larger processors. Everything runs in this browser. You need no experience with assembly. Having written a few small programs in any language helps.</p>
-        <p>Take the lessons in order. Each one explains an idea, shows a program to run and step through, and ends with exercises. Write your solution in the page and press Check: it runs your code with different inputs and says what went wrong. If a check fails, “Step through this case” opens the simulator with exactly that input.</p>
+        <p>Take the lessons in order. Each one explains an idea, shows a program to run and step through, and ends with exercises. Write your solution in the page and press Check: it runs your code with different inputs and says what went wrong. If a check fails, “Step through this case” opens the simulator with exactly that input. Fix your code there, and “Use in the exercise” brings it back.</p>
         <p>{{ total ? `You have solved ${total} of ${EXERCISES.length} exercises.` : `There are ${LESSONS.length} lessons and ${EXERCISES.length} exercises.` }} Your progress and code are saved in this browser only.</p>
         <p><a class="button" :href="`#${next.id}`">{{ total ? `Continue with “${next.title}”` : 'Start with the first lesson' }}</a></p>
         <template v-for="u in UNITS" :key="u.title">

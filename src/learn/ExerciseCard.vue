@@ -4,10 +4,11 @@ import { lintGutter } from '@codemirror/lint'
 import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { assembly, diagnostics } from '../assembly-language'
-import { programHash } from '../share'
+import { programHash, withExercise } from '../share'
 import { Code, RichText } from '../thumb2/RichText'
 import { check, type Report } from './check'
 import { keepCode, markDone, progress } from './progress'
+import { received } from './receive'
 import type { Exercise } from './types'
 
 const props = defineProps<{ exercise: Exercise; number: number }>()
@@ -37,19 +38,23 @@ onMounted(() => {
 })
 onBeforeUnmount(() => view?.destroy())
 watch(code, (text) => keepCode(x.id, text, x.starter))
-watch(code, async (text) => { const hash = await programHash(text); if (code.value === text) link.value = `../${hash}` }, { immediate: true })
+watch(code, async (text) => { const hash = await programHash(text); if (code.value === text) link.value = `../${withExercise(hash, x.id)}` }, { immediate: true })
+// Code can also come from the simulator. Undo brings the old text back.
+watch(() => progress.code[x.id] ?? x.starter, (text) => { if (text !== code.value) replace(text) })
 
 async function run() {
+  if (received.value === x.id) received.value = ''
   const r = check(x, code.value)
   view?.dispatch(diagnostics(view.state, r.errors))
   report.value = r
   caseLinks.value = []
   if (r.ok) markDone(x.id)
-  const links = await Promise.all(r.results.map(async (c) => (c.program ? `../${await programHash(c.program)}` : '')))
+  const links = await Promise.all(r.results.map(async (c) => (c.program ? `../${withExercise(await programHash(c.program), x.id)}` : '')))
   if (report.value === r) caseLinks.value = links
 }
+function replace(text: string) { view?.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }) }
 /** Undo brings the old text back. */
-function reset() { view?.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: x.starter } }) }
+const reset = () => replace(x.starter)
 </script>
 
 <template>
@@ -63,6 +68,7 @@ function reset() { view?.dispatch({ changes: { from: 0, to: view.state.doc.lengt
       <button v-if="code !== x.starter" type="button" class="plain" @click="reset">Start over</button>
     </p>
     <div role="status">
+      <p v-if="received === x.id">This is your code from the simulator. Press Check to test it.</p>
       <template v-if="report">
         <div v-if="report.errors.length" class="report bad">
           <h4>It does not assemble yet</h4>

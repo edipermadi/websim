@@ -12,6 +12,8 @@ export const stackSpace = (words: number) => (4 * words + 7) & ~7
 /** Only offer a program that the simulator can run. A learner's own `_start`, for example, gets in the way. */
 const usable = (source: string) => (assemble(source).program ? source : undefined)
 
+const MARKER = '@ ---- Added to step through a failed check. It starts at _start. ----'
+
 /** The learner's program, started with the call of one case. Their code comes first, so that it keeps its line numbers. */
 export function reproduceCase(source: string, x: Exercise, c: Case, arm: boolean, failure: string): string | undefined {
   const onStack = c.args.slice(4) as number[]
@@ -28,7 +30,7 @@ export function reproduceCase(source: string, x: Exercise, c: Case, arm: boolean
     return ['.balign 16', '.fill 16, 1, 0xa5', `${place(k)}: ${contents}`, '.fill 16, 1, 0xa5']
   }
   return usable(`${source.trimEnd()}\n\n${layout([
-    '@ ---- Added to step through a failed check. It starts at _start. ----',
+    MARKER,
     `@ ${failure}`,
     '.text',
     '.ltorg',
@@ -53,13 +55,26 @@ export function reproduceCase(source: string, x: Exercise, c: Case, arm: boolean
   ].join('\n'))}\n`)
 }
 
+/** The first word at a label in .data, as written in the source. */
+const wordLine = (label: string) => new RegExp(`^(\\s*${label}:\\s*\\.word\\s+)([^\\s,@]+)`, 'm')
+const wordAt = (source: string, label: string) => wordLine(label).exec(source)?.[2]
+const setWord = (source: string, label: string, value: string) => source.replace(wordLine(label), (_, before) => before + value)
+
 /** The learner's program with the values of one trial in .data. */
 export function reproduceTrial(source: string, t: Trial): string | undefined {
   let text = source
   for (const [label, v] of Object.entries(t.set ?? {})) {
-    const line = new RegExp(`^(\\s*${label}:\\s*\\.word\\s+)[^\\s,@]+`, 'm')
-    if (!line.test(text)) return undefined
-    text = text.replace(line, `$1${v}`)
+    if (wordAt(text, label) === undefined) return undefined
+    text = setWord(text, label, String(v))
   }
   return usable(text)
+}
+
+/** The learner's program again, without what was added or changed to show a failure. */
+export function restore(source: string, x: Exercise): string {
+  const added = source.indexOf(MARKER)
+  let text = added < 0 ? source : `${source.slice(0, added).trimEnd()}\n`
+  const trial = x.trials?.find((t) => t.set && Object.entries(t.set).every(([label, v]) => wordAt(text, label) === String(v)))
+  for (const label of Object.keys(trial?.set ?? {})) text = setWord(text, label, wordAt(x.starter, label)!)
+  return text
 }

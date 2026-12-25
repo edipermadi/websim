@@ -6,7 +6,7 @@ import { CODE_BASE, Machine, RAM_BASE } from '../core/machine'
 import { decode } from '../core/decoder'
 import { decodeArm } from '../core/decoder-arm'
 import { examples } from '../examples'
-import { programFromHash, programHash } from '../share'
+import { exerciseFromHash, programFromHash, programHash } from '../share'
 
 const STORAGE_KEY = 'websim.source'
 const OUTPUT_LIMIT = 200_000
@@ -35,6 +35,8 @@ export interface Row {
 const machine = new Machine()
 const tick = ref(0)
 const source = ref('')
+/** The course exercise that this program came from, or ''. */
+const exercise = ref('')
 const errors = ref<Diagnostic[]>([])
 const program = shallowRef<Program | null>(null)
 const running = ref(false)
@@ -70,7 +72,8 @@ function build(): void {
 function setSource(text: string, immediate = false): void {
   try { localStorage.setItem(STORAGE_KEY, text) } catch { /* storage may be blocked */ }
   // The address may still hold a linked program, which would win over the saved one on reload.
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search)
+  const hash = exercise.value && `#exercise=${exercise.value}`
+  if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash)
   show(text, immediate)
 }
 
@@ -242,6 +245,7 @@ const status = computed<{ kind: string; text: string }>(() => {
 const shareUrl = async (): Promise<string> => `${location.origin}${location.pathname}${await programHash(source.value)}`
 
 async function init(): Promise<void> {
+  exercise.value = exerciseFromHash(location.hash)
   const linked = await programFromHash(location.hash)
   if (linked !== null) {
     // Leave the visitor's own saved program alone until they edit this one.
@@ -254,6 +258,6 @@ async function init(): Promise<void> {
 }
 
 export const useSimulator = () => ({
-  machine, tick, source, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
+  machine, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
   init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

@@ -2,10 +2,14 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { check } from '../src/learn/check'
 import { layout } from '../src/learn/frame'
-import { junk } from '../src/learn/reproduce'
+import { HANDOFF_KEY, sendToExercise } from '../src/learn/handoff'
+import { progress } from '../src/learn/progress'
+import { receive, received } from '../src/learn/receive'
+import { junk, restore } from '../src/learn/reproduce'
+import { exerciseFromHash, programFromHash, programHash, withExercise } from '../src/share'
 import { EXERCISES, LESSONS } from '../src/learn/lessons'
 import { assemble } from '../src/core/assembler'
 import { Machine, RAM_BASE } from '../src/core/machine'
@@ -118,6 +122,46 @@ describe('course', () => {
     expect(total.results[1].program).toMatch(/price: +\.word 250\nquantity: +\.word 4\n/)
     expect(failed(altered('smaller', 'ble', '_start:\n bge')).program).toBeUndefined()
     expect(failed(altered('times-ten', /lsls +r0, r0, #1/, 'movs r1, #2\n mul r0, r0, r1')).program).toBeUndefined()
+  })
+  it('code comes back from the simulator as the learner wrote it', () => {
+    for (const x of EXERCISES) {
+      expect(restore(x.solution, x)).toBe(x.solution)
+      for (const r of check(x, x.starter).results) if (r.program) expect(restore(r.program, x), x.id).toBe(x.starter)
+    }
+    // Changes made in the simulator are kept.
+    const x = exercise('smaller')
+    const failed = check(x, x.solution.replace('ble', 'bge')).results.find((r) => r.program)!.program!
+    expect(restore(failed.replace('bge', 'ble'), x)).toBe(x.solution)
+    const total = exercise('total')
+    const wrong = total.solution.replace(/mul +r0, r0, r2/, 'movs r0, #84')
+    expect(restore(check(total, wrong).results[1].program!, total)).toBe(wrong)
+  })
+  it('the course takes code that the simulator left, once', () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) })
+    try {
+      expect(receive()).toBe('')
+      sendToExercise('smaller', '@ mine\n')
+      expect(receive()).toBe('smaller')
+      expect(progress.code.smaller).toBe('@ mine\n')
+      expect(received.value).toBe('smaller')
+      expect(receive()).toBe('')
+      sendToExercise('no-such-exercise', 'x')
+      expect(receive()).toBe('')
+      store.set(HANDOFF_KEY, '{broken')
+      expect(receive()).toBe('')
+      expect(Object.keys(progress.code)).toEqual(['smaller'])
+    } finally { vi.unstubAllGlobals(); delete progress.code.smaller; received.value = '' }
+  })
+  it('links name the exercise they came from', async () => {
+    const plain = await programHash('nop\n')
+    const link = withExercise(plain, 'sum-to')
+    expect(await programFromHash(link)).toBe('nop\n')
+    expect(await programFromHash(plain)).toBe('nop\n')
+    expect([link, '#exercise=sum-to', plain, '#exercise=a/b', ''].map(exerciseFromHash)).toEqual(['sum-to', 'sum-to', '', '', ''])
+    // An address names a lesson or an exercise, so no name may be both.
+    const lessons = LESSONS.map((l) => l.id)
+    expect(EXERCISES.filter((x) => lessons.includes(x.id)).map((x) => x.id)).toEqual([])
   })
   it('bug hunts fail in a way that can be stepped through', () => {
     const hunts = EXERCISES.filter((x) => x.id.startsWith('hunt-'))

@@ -11,8 +11,13 @@ export async function programHash(source: string): Promise<string> {
   return `#code=${btoa(s).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`
 }
 
+/** Marks a link as coming from an exercise of the course, so that the code can go back there. */
+export const withExercise = (hash: string, id: string) => `${hash}&exercise=${id}`
+/** The exercise that a link came from, or ''. Once the code is edited, only this part of the link remains. */
+export const exerciseFromHash = (hash: string) => /^#(?:code=[\w-]+&)?exercise=([\w-]+)$/.exec(hash)?.[1] ?? ''
+
 export async function programFromHash(hash: string): Promise<string | null> {
-  const m = /^#code=([\w-]+)$/.exec(hash)
+  const m = /^#code=([\w-]+)(?:&exercise=[\w-]+)?$/.exec(hash)
   if (!m) return null
   try {
     const packed = Uint8Array.from(atob(m[1].replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0))

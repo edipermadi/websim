@@ -10,14 +10,16 @@ import StackView from './components/StackView.vue'
 import ThemeSelect from './components/ThemeSelect.vue'
 import { SPEEDS, useSimulator } from './composables/useSimulator'
 import { examples } from './examples'
+import { sendToExercise } from './learn/handoff'
 
 const sim = useSimulator()
-const { machine, tick, running, status, speed, program, source } = sim
+const { machine, tick, running, status, speed, program, source, exercise } = sim
 
 const TABS = ['Machine code', 'Memory', 'Stack', 'Reference'] as const
 const tab = ref<(typeof TABS)[number]>('Machine code')
 const ready = ref(false)
 const shareLabel = ref('Share')
+const exerciseLabel = ref('Use in the exercise')
 const consoleBox = ref<HTMLElement>()
 
 const output = computed(() => { void tick.value; return machine.output.slice(-20000) })
@@ -33,7 +35,10 @@ function loadExample(event: Event) {
   const select = event.target as HTMLSelectElement
   const e = examples.find((x) => x.id === select.value)
   const edited = !examples.some((x) => x.source === source.value) && source.value.trim() !== ''
-  if (e && (!edited || confirm('Replace your program with this example?'))) sim.setSource(e.source, true)
+  if (e && (!edited || confirm('Replace your program with this example?'))) {
+    exercise.value = ''
+    sim.setSource(e.source, true)
+  }
   else select.value = example.value
 }
 
@@ -53,6 +58,16 @@ async function share() {
     shareLabel.value = 'Link is in the address bar'
   }
   setTimeout(() => { shareLabel.value = 'Share' }, 2500)
+}
+
+function useInExercise() {
+  if (!sendToExercise(exercise.value, source.value)) {
+    exerciseLabel.value = 'The browser blocks saving'
+    return
+  }
+  // The exercise is usually still open in the tab that this one came from. If this tab cannot be closed, go there instead.
+  window.close()
+  setTimeout(() => { location.href = `learn/#${exercise.value}` }, 300)
 }
 
 function onKey(e: KeyboardEvent) {
@@ -90,6 +105,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <option value="" disabled>Your program</option>
         <option v-for="e in examples" :key="e.id" :value="e.id">{{ e.title }}</option>
       </select>
+      <button v-if="exercise" type="button" class="primary" title="Puts this code into the exercise and returns there" @click="useInExercise">{{ exerciseLabel }}</button>
       <button type="button" @click="share">{{ shareLabel }}</button>
       <ThemeSelect />
     </div>

@@ -10,7 +10,7 @@ summary { cursor: pointer; width: fit-content; }
 details > p { margin: 4px 0 10px 16px; }
 
 .exercise { padding: 14px 0 18px; border-top: 1px solid var(--line); }
-.exercise h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.exercise h3 { margin: 0; scroll-margin-top: 70px; font-size: 16px; font-weight: 600; }
 .exercise details { max-width: none; }
 .solved { margin-left: 10px; padding: 1px 8px; border-radius: 3px; background: var(--green-bg); color: var(--green); font-size: 14px; }
 .box { margin: 8px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
@@ -31,5 +31,11 @@ button { font: inherit; border: 0; cursor: pointer; }
 .report b { color: var(--green); }
 .report .wrong b { color: var(--red); }
 
-/* There is no search box here, so the list of lessons is only on the first page of a small screen. */
-@media (max-width: 860px) { nav { display: none; } }
+/* On a small screen, a button shows the list of lessons in place of the lesson, as searching does in the references. */
+.menu { display: none; min-height: 34px; padding: 4px 11px; background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 4px; }
+.menu[aria-expanded='true'] { border-color: var(--green); color: var(--green); }
+@media (max-width: 860px) {
+  .menu { display: block; }
+  nav [aria-current] { scroll-margin-top: 110px; }
+  .exercise h3 { scroll-margin-top: 110px; }
+}
