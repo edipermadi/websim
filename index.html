@@ -3,13 +3,28 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Write 32-bit ARM or Thumb-2 assembly, step through it and inspect every register, flag and encoded bit in your browser." />
+    <meta name="description" content="Instruction set simulators that run in your browser. Write assembly, step through it and inspect the machine." />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
-    <title>ARM v7 simulator</title>
+    <title>websim: instruction set simulators</title>
+    <script>
+      // The ARM v7 simulator used to live at this address; keep its shared links working.
+      if (location.hash.startsWith('#code=')) location.replace('./arm-v7/' + location.hash)
+    </script>
+    <link rel="stylesheet" href="/src/home.css" />
   </head>
   <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
+    <main>
+      <h1>websim</h1>
+      <p>Instruction set simulators that run in your browser.</p>
+      <ul>
+        <li>
+          <a href="./arm-v7/">
+            <strong>ARM v7</strong>
+            <p>32-bit ARM and Thumb-2, with floating point, NEON and DSP instructions.</p>
+          </a>
+        </li>
+      </ul>
+    </main>
   </body>
 </html>

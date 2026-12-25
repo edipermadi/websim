@@ -7,6 +7,8 @@ A 32-bit ARM and Thumb-2 instruction set simulator that runs entirely in the bro
 
 Built with TypeScript and Vue 3, and deployed as a static site on GitHub Pages.
 
+This is the first of several planned simulators, one per architecture. `index.html` is the page that lists them, and this one is served from `arm-v7/`.
+
 ## Features
 
 - Two-pass assembler using GNU `as` unified syntax: ARM and Thumb state, literal pools, IT blocks, local labels, expressions and automatic 16/32-bit encoding selection
@@ -78,7 +80,7 @@ Not modelled: exceptions and interrupts, privileged modes, peripherals, the MPU 
 
 ```sh
 npm install
-npm run dev      # local server
+npm run dev      # local server; open /arm-v7/
 npm test
 npm run build    # type-check and build to dist/
 ```

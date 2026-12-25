@@ -1,0 +1,26 @@
+@import '@fontsource/ibm-plex-sans-condensed/latin-400.css';
+@import '@fontsource/ibm-plex-sans-condensed/latin-600.css';
+
+/* Palette taken from a circuit board: solder-mask green, copper for whatever is live. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#e6ebe8, #0c1411);
+  --panel: light-dark(#fafcfa, #131e1a);
+  --ink: light-dark(#17211d, #dbe6e0);
+  --muted: light-dark(#5a6861, #8b9c94);
+  --line: light-dark(#cad4ce, #26352f);
+  --green: light-dark(#0f6b4a, #5cc79b);
+  --on-green: light-dark(#ffffff, #08130e);
+  --copper: light-dark(#97500f, #e6a266);
+  --copper-bg: light-dark(#fbe6d2, #3d2816);
+  --green-bg: light-dark(#d9efe4, #17392c);
+  --blue: light-dark(#2b5797, #8db6ee);
+  --blue-bg: light-dark(#dde8f7, #1c2f49);
+  --red: light-dark(#b02a2a, #f28b82);
+  --mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --sans: 'IBM Plex Sans Condensed', system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.4 var(--sans); }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
