@@ -18,7 +18,9 @@ export type Profile = 'm' | 'a'
 export type FpuKind = 'none' | 'sp' | 'dp' | 'neon'
 
 const HISTORY = 20000
-/** r0-r15, packed flags + T + ITSTATE, exclusive monitor address. */
+/** Slot of `special` that holds the A-profile thread ID register, TPIDRURW. */
+const THREAD_ID = 31
+/** r0-r15, packed flags + E + T + ITSTATE, exclusive monitor address. */
 const SNAP = 18
 
 export class SimFault extends Error {}
@@ -50,6 +52,8 @@ export class Machine {
   n = 0; z = 0; c = 0; v = 0; q = 0
   /** GE flags, one per byte lane, set by the packed instructions and read by SEL. */
   ge = 0
+  /** Data accesses are big-endian (CPSR.E), as set by SETEND. */
+  bigEndian = false
   dsp = false
   fpv5 = false
   /** ITSTATE: condition in bits 7:4, remaining mask in bits 3:0. */
@@ -100,6 +104,7 @@ export class Machine {
     this.r[15] = image.entry & ~1
     this.special.fill(0)
     this.n = this.z = this.c = this.v = this.q = this.ge = this.it = 0
+    this.bigEndian = false
     this.exclusive = 0
     this.output = ''
     this.executed = 0
@@ -175,7 +180,7 @@ export class Machine {
   private save(): void {
     const o = (this.executed % HISTORY) * SNAP
     this.snaps.set(this.r, o)
-    this.snaps[o + 16] = this.apsr | (this.thumb << 8) | this.it
+    this.snaps[o + 16] = this.apsr | (this.bigEndian ? 0x200 : 0) | (this.thumb << 8) | this.it
     this.snaps[o + 17] = this.exclusive
   }
 
@@ -185,6 +190,7 @@ export class Machine {
     this.apsr = this.snaps[o + 16]
     this.it = this.snaps[o + 16] & 0xff
     this.thumb = ((this.snaps[o + 16] >>> 8) & 1) as 0 | 1
+    this.bigEndian = (this.snaps[o + 16] & 0x200) !== 0
     this.exclusive = this.snaps[o + 17]
     for (let k = info.writes.length - 1; k >= 0; k--) this.ram.set(info.writes[k].old, info.writes[k].address - RAM_BASE)
     if (info.special) this.special.set(info.special)
@@ -202,7 +208,13 @@ export class Machine {
     return null
   }
 
+  /** A data read, in the current byte order. */
   private read(address: number, size: number): number {
+    const v = this.readLittle(address, size)
+    return this.bigEndian ? swapBytes(v, size) : v
+  }
+
+  private readLittle(address: number, size: number): number {
     const a = address >>> 0
     let mem = this.ram
     let o = a - RAM_BASE
@@ -224,6 +236,7 @@ export class Machine {
       if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) throw new SimFault(`Bus fault: write to read-only code memory at 0x${hex(a)}`)
       throw new SimFault(`Bus fault: write to unmapped address 0x${hex(a)}`)
     }
+    if (this.bigEndian) value = swapBytes(value, size)
     this.writes.push({ address: a, old: this.ram.slice(o, o + size) })
     for (let k = 0; k < size; k++) this.ram[o + k] = value >>> (8 * k)
   }
@@ -243,9 +256,9 @@ export class Machine {
     }
     let i: Instr
     if (this.thumb) {
-      const h1 = this.read(pc, 2)
-      i = decode(h1, isWide(h1) ? this.read(pc + 2, 2) : 0)
-    } else i = decodeArm(this.read(pc, 4))
+      const h1 = this.readLittle(pc, 2)
+      i = decode(h1, isWide(h1) ? this.readLittle(pc + 2, 2) : 0)
+    } else i = decodeArm(this.readLittle(pc, 4))
     if (o >= 0 && o < CODE_SIZE) this.cache[this.thumb][o >>> 1] = i
     return i
   }
@@ -345,6 +358,7 @@ export class Machine {
   private exec(i: Instr, pc: number, inIT: boolean): void {
     if (i.op[0] === 'v') { this.floatingPoint(i); return }
     if (i.dsp) { this.packed(i); return }
+    if (i.coproc) { this.coprocessor(i); return }
     const r = this.r
     /** The value instructions see in pc: two instructions ahead. */
     const pcv = r[15]
@@ -455,6 +469,14 @@ export class Machine {
 
       case 'b': this.next = (pcv + i.imm) >>> 0; return
       case 'bl': r[14] = (pc + 4) | this.thumb; this.next = (pcv + i.imm) >>> 0; return
+      case 'bxj': // without Jazelle hardware this is a plain bx
+        if (this.profile === 'm') throw new SimFault('Usage fault: Cortex-M has no bxj')
+        this.branchExchange(r[i.rm])
+        return
+      case 'setend':
+        if (this.profile === 'm') throw new SimFault('Usage fault: Cortex-M has no setend')
+        this.bigEndian = i.imm === 1
+        return
       case 'bx': this.branchExchange(r[i.rm]); return
       case 'blx': {
         if (i.useImm) {
@@ -494,7 +516,7 @@ export class Machine {
         if (i.imm & 1) this.writeSpecial(19, v)
         return
       }
-      case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pli': return
+      case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pldw': case 'pli': case 'dbg': return
 
       case 'svc':
         if (this.profile === 'a' && i.imm === (i.arm ? 0x123456 : 0xab)) this.semihost()
@@ -600,9 +622,12 @@ export class Machine {
         const start = single || !i.add ? moved : base >>> 0
         this.aligned(start, 4, i.op)
         const load = i.op === 'vpop' || i.op.startsWith('vld')
+        // A big-endian double has its high word first.
+        const flip = this.bigEndian && words === 2 ? 1 : 0
         for (let k = 0; k < count; k++) {
-          if (load) fpu.words[i.rd * words + k] = this.read(start + 4 * k, 4)
-          else this.write(start + 4 * k, 4, fpu.words[i.rd * words + k])
+          const n = i.rd * words + (k ^ flip)
+          if (load) fpu.words[n] = this.read(start + 4 * k, 4)
+          else this.write(start + 4 * k, 4, fpu.words[n])
         }
         if (i.wback) this.setReg(i.rn, moved)
         return
@@ -623,9 +648,10 @@ export class Machine {
     const size = s.bits / 8
     let a = base
     const move = (d: number, lane: number) => {
-      // Doublewords go as two words, low word first.
+      // Doublewords go as two words, low word first unless big-endian.
       const words = size === 8 ? 2 : 1
-      for (let k = 0; k < words; k++) {
+      for (let j = 0; j < words; j++) {
+        const k = this.bigEndian ? words - 1 - j : j
         const bits = size === 8 ? 32 : s.bits
         if (s.load) neon.set(d, lane * words + k, bits, BigInt(this.read(a, bits / 8)))
         else this.write(a, bits / 8, Number(neon.get(d, lane * words + k, bits)))
@@ -688,7 +714,7 @@ export class Machine {
   }
 
   private readSpecial(n: number): number {
-    if (this.profile === 'a') return (this.apsr | (this.thumb << 5) | 0x10) >>> 0
+    if (this.profile === 'a') return (this.apsr | (this.bigEndian ? 0x200 : 0) | 0x10) >>> 0
     if (n < 4) return this.apsr
     if (n < 8) return 0
     if (n === 8) return this.r[13]
@@ -715,6 +741,26 @@ export class Machine {
       return
     }
     this.setReg(i.rd, e.run!(x, y, i.ra >= 0 ? r[i.ra] : i.width, this) >>> 0)
+  }
+
+  /** CP15 registers that user-mode code may use on ARMv7-A. Everything else faults, as on hardware. */
+  private coprocessor(i: Instr): void {
+    const o = i.coproc!
+    if (this.profile === 'm') throw new SimFault(`Usage fault: this CPU has no coprocessor p${o.cp}`)
+    if (o.kind === 'register' && o.cp === 15 && o.opc1 === 0 && !i.op.includes('2')) {
+      const load = i.op === 'mrc'
+      const at = `${o.crn} ${o.crm} ${o.opc2}`
+      // The ARMv6 barriers ISB, DSB and DMB.
+      if (!load && ['7 5 4', '7 10 4', '7 10 5'].includes(at)) return
+      if (at === '13 0 2' || (load && at === '13 0 3')) {
+        if (!load) { this.savedSpecial = this.special.slice(); this.special[THREAD_ID] = this.r[i.rd]; return }
+        const v = o.opc2 === 2 ? this.special[THREAD_ID] : 0
+        if (i.rd === 15) this.apsr = (v & 0xf0000000) | (this.apsr & 0x0fffffff)
+        else this.r[i.rd] = v
+        return
+      }
+    }
+    throw new SimFault(`Undefined instruction: user code cannot access this register or operation of coprocessor p${o.cp}`)
   }
 
   private writeSpecial(n: number, value: number): void {
@@ -766,6 +812,9 @@ export class Machine {
     }
   }
 }
+
+const swapBytes = (v: number, size: number): number =>
+  size === 4 ? ((v << 24) | ((v & 0xff00) << 8) | ((v >>> 8) & 0xff00) | (v >>> 24)) >>> 0 : size === 2 ? ((v & 0xff) << 8) | ((v >>> 8) & 0xff) : v
 
 export const popcount = (v: number): number => {
   let n = 0

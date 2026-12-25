@@ -2,7 +2,8 @@ import { SHIFT_NAMES, encodeArmImm, hex } from './bits'
 import { encodeNeon, isNeon } from './encoder-neon'
 import { encodeVfp } from './encoder-vfp'
 import { dspByName, encodeDsp } from './dsp'
-import { exclusivePair, statusMask, type Mnemonic } from './encoder'
+import { COPROC_BASES, encodeCoproc } from './coproc'
+import { barrierOption, endianness, exclusivePair, statusMask, type Mnemonic } from './encoder'
 import { AsmError, evaluate } from './expr'
 import { popcount } from './machine'
 import { operandReader, regNumber, type EncodeEnv, type Shift } from './operands'
@@ -79,6 +80,7 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     return conditional ? out(word) : uncond(word)
   }
   if (base[0] === 'v') return out(encodeVfp(m, ops, env, true))
+  if (COPROC_BASES.includes(base)) { const word = encodeCoproc(base, ops, env, true); return base.includes('2') ? uncond(word) : out(word) }
   const dsp = dspByName.get(base)
   if (dsp) return out(encodeDsp(dsp, ops, env, true))
 
@@ -180,13 +182,14 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     case 'ldr': case 'str': case 'ldrb': case 'strb': case 'ldrt': case 'strt': case 'ldrbt': case 'strbt':
       return wordOrByte()
     case 'ldrh': case 'strh': case 'ldrsb': case 'ldrsh': case 'ldrd': case 'strd': return halfOrDouble()
-    case 'ldrht': case 'ldrsbt': case 'ldrsht': case 'strht': return fail(`"${base}" is only supported in Thumb state`)
-    case 'pld': case 'pli': {
+    case 'ldrht': case 'ldrsbt': case 'ldrsht': case 'strht': return halfUser()
+    case 'pld': case 'pldw': case 'pli': {
       const a = address(0)
       if (a.wback) fail(`"${base}" does not support writeback`)
       if (a.literal) { a.rn = 15; a.offset = a.target - pc; a.negative = a.offset < 0 }
       const up = a.negative ? 0 : 1 << 23
-      const op = base === 'pld' ? 0xf550f000 : 0xf450f000
+      if (base === 'pldw' && a.rn === 15) fail('pc cannot be used with "pldw"')
+      const op = { pld: 0xf550f000, pldw: 0xf510f000, pli: 0xf450f000 }[base]
       if (a.rm >= 0) return uncond(op | 0x02000000 | up | (a.rn << 16) | shiftBits(a.shift) | a.rm)
       return uncond(op | up | (a.rn << 16) | offset12(a.offset))
     }
@@ -240,6 +243,9 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     case 'b': return wordBranch(0x0a000000)
     case 'bl': return wordBranch(0x0b000000)
     case 'bx': count(1); return out(0x012fff10 | reg(0))
+    case 'bxj': count(1); noPC(reg(0)); return out(0x012fff20 | reg(0))
+    case 'setend': return uncond(0xf1010000 | (endianness(ops) << 9))
+    case 'dbg': count(1); return out(0x0320f0f0 | imm(0, 0, 15))
     case 'blx': {
       count(1)
       if (isReg(0)) { noPC(reg(0)); return out(0x012fff30 | reg(0)) }
@@ -253,7 +259,7 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     case 'udf': { const v = ops.length ? imm(0, 0, 0xffff) : 0; return uncond(0xe7f000f0 | ((v >>> 4) << 8) | (v & 15)) }
     case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': count(0); return out(0x0320f000 | ['nop', 'yield', 'wfe', 'wfi', 'sev'].indexOf(base))
     case 'dmb': case 'dsb': case 'isb':
-      return uncond(0xf57ff000 | ({ dsb: 4, dmb: 5, isb: 6 }[base] << 4) | (!ops.length || /^sy$/i.test(ops[0]) ? 15 : imm(0, 0, 15)))
+      return uncond(0xf57ff000 | ({ dsb: 4, dmb: 5, isb: 6 }[base] << 4) | barrierOption(base, ops, env))
     case 'mrs':
       count(2)
       noPC(reg(0))
@@ -347,6 +353,21 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
       if (a.shift.type || a.shift.amount) fail(`"${base}" cannot shift its index register`)
       return out(op | a.rm)
     }
+    const n = Math.abs(a.offset)
+    if (n > 255) fail(`Offset ${a.offset} is out of range (-255 to 255) for "${base}" in ARM state`)
+    return out(op | 0x400000 | ((n & 0xf0) << 4) | (n & 15))
+  }
+
+  /** LDRHT and friends: like a post-indexed access, with W set. */
+  function halfUser(): number[] {
+    const rt = reg(0)
+    noPC(rt)
+    const a = address(1)
+    if (a.literal || (a.index && (a.offset || a.rm >= 0 || a.wback))) fail(`"${base}" only takes [Rn] or a post-index`)
+    if (a.rn === 15 || a.rm === 15) fail('pc cannot be used here')
+    if (a.rn === rt) fail('The base and data registers must differ when the base is written back')
+    const op = { strht: 0x2000b0, ldrht: 0x3000b0, ldrsbt: 0x3000d0, ldrsht: 0x3000f0 }[base]! | (a.negative ? 0 : 1 << 23) | (a.rn << 16) | (rt << 12)
+    if (a.rm >= 0) return a.shift.type || a.shift.amount ? fail(`"${base}" cannot shift its index register`) : out(op | a.rm)
     const n = Math.abs(a.offset)
     if (n > 255) fail(`Offset ${a.offset} is out of range (-255 to 255) for "${base}" in ARM state`)
     return out(op | 0x400000 | ((n & 0xf0) << 4) | (n & 15))

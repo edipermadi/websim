@@ -1,4 +1,5 @@
 import { COND_NAMES, SHIFT_NAMES, encodeImm, hex } from './bits'
+import { BARRIERS, COPROC_BASES, encodeCoproc } from './coproc'
 import { DSP_BASES, dspByName, encodeDsp } from './dsp'
 import { NEON_BASES, encodeNeon, isNeon } from './encoder-neon'
 import { VFP_BASES, encodeVfp } from './encoder-vfp'
@@ -20,10 +21,10 @@ const S_BASES = 'and eor lsl lsr asr ror rrx adc sbc rsb rsc neg orr orn bic mvn
 const PLAIN_BASES = ('tst teq cmp cmn addw subw movw movt adr mls udiv sdiv ' +
   'sbfx ubfx bfi bfc ssat usat sxtb sxth uxtb uxth clz rbit rev rev16 revsh ' +
   'ldr ldrb ldrh ldrsb ldrsh str strb strh ldrt ldrbt ldrht ldrsbt ldrsht strt strbt strht ldrd strd ' +
-  'ldrex ldrexb ldrexh ldrexd strex strexb strexh strexd clrex swp swpb pld pli ' +
+  'ldrex ldrexb ldrexh ldrexd strex strexb strexh strexd clrex swp swpb pld pldw pli ' +
   'ldm ldmia ldmfd ldmdb ldmea ldmib ldmed ldmda ldmfa stm stmia stmea stmdb stmfd stmib stmfa stmda stmed push pop ' +
-  'b bl bx blx cbz cbnz tbb tbh svc bkpt udf nop yield wfe wfi sev dmb dsb isb mrs msr cpsid cpsie').split(' ')
-export const ALL_BASES = [...S_BASES, ...PLAIN_BASES, ...DSP_BASES, ...new Set([...VFP_BASES, ...NEON_BASES])]
+  'b bl bx bxj blx cbz cbnz tbb tbh svc bkpt udf setend dbg nop yield wfe wfi sev dmb dsb isb mrs msr cpsid cpsie').split(' ')
+export const ALL_BASES = [...S_BASES, ...PLAIN_BASES, ...COPROC_BASES, ...DSP_BASES, ...new Set([...VFP_BASES, ...NEON_BASES])]
 const S_SET = new Set(S_BASES)
 const BY_LENGTH = [...ALL_BASES].sort((a, b) => b.length - a.length)
 
@@ -139,6 +140,7 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     const word = encodeVfp(m, ops, env, false) | 0xe0000000
     return wide(word >>> 16, word)
   }
+  if (COPROC_BASES.includes(base)) { const word = encodeCoproc(base, ops, env, false) | 0xe0000000; return wide(word >>> 16, word) }
   const dsp = dspByName.get(base)
   if (dsp) { const word = encodeDsp(dsp, ops, env, false); return wide(word >>> 16, word) }
 
@@ -387,7 +389,8 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
       return wide(0xfa90 | rm, 0xf080 | (rd << 8) | (idx << 4) | rm)
     }
 
-    case 'ldr': case 'ldrb': case 'ldrh': case 'ldrsb': case 'ldrsh': case 'str': case 'strb': case 'strh': case 'pld': case 'pli':
+    case 'ldr': case 'ldrb': case 'ldrh': case 'ldrsb': case 'ldrsh': case 'str': case 'strb': case 'strh': case 'pld': case 'pldw': case 'pli':
+      if (base === 'pldw' && env.profile === 'm') fail('Cortex-M has no "pldw"; use pld')
       return loadStore()
     case 'ldrt': case 'ldrbt': case 'ldrht': case 'ldrsbt': case 'ldrsht': case 'strt': case 'strbt': case 'strht': {
       count(2)
@@ -475,6 +478,16 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     }
     case 'bl': count(1); return longBranch(displacement(0), 0xd000)
     case 'bx': count(1); return narrow(0x4700 | (reg(0) << 3))
+    case 'bxj':
+      count(1)
+      if (env.profile === 'm') fail('Cortex-M has no "bxj"; use bx')
+      noSPPC(reg(0))
+      return wide(0xf3c0 | reg(0), 0x8f00)
+    case 'setend':
+      if (env.profile === 'm') fail('Cortex-M cannot change the byte order; "setend" needs a Cortex-A')
+      if (inIT) fail('"setend" is not allowed in an IT block')
+      return narrow(0xb650 | (endianness(ops) << 3))
+    case 'dbg': count(1); return wide(0xf3af, 0x80f0 | imm(0, 0, 15))
     case 'blx':
       count(1)
       if (!isReg(0)) {
@@ -513,8 +526,7 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
       return canNarrow ? narrow(0xbf00 | (n << 4)) : wide(0xf3af, 0x8000 | n)
     }
     case 'dmb': case 'dsb': case 'isb': {
-      const opt = !ops.length || /^sy$/i.test(ops[0]) ? 15 : imm(0, 0, 15)
-      return wide(0xf3bf, 0x8f00 | ({ dsb: 4, dmb: 5, isb: 6 }[base] << 4) | opt)
+      return wide(0xf3bf, 0x8f00 | ({ dsb: 4, dmb: 5, isb: 6 }[base] << 4) | barrierOption(base, ops, env))
     }
     case 'mrs': count(2); return wide(0xf3ef, 0x8000 | (reg(0) << 8) | sysreg(ops[1]))
     case 'msr': count(2); return wide(0xf380 | reg(1), 0x8000 | (statusMask(ops[0], env) << 10) | sysreg(ops[0]))
@@ -570,11 +582,11 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
   }
 
   function lsOpcode(name: string): number {
-    return ({ strb: 0xf800, ldrb: 0xf810, strh: 0xf820, ldrh: 0xf830, str: 0xf840, ldr: 0xf850, ldrsb: 0xf910, ldrsh: 0xf930, pld: 0xf810, pli: 0xf910 } as Record<string, number>)[name]
+    return ({ strb: 0xf800, ldrb: 0xf810, strh: 0xf820, ldrh: 0xf830, str: 0xf840, ldr: 0xf850, ldrsb: 0xf910, ldrsh: 0xf930, pld: 0xf810, pldw: 0xf830, pli: 0xf910 } as Record<string, number>)[name]
   }
 
   function loadStore(): number[] {
-    const hint = base === 'pld' || base === 'pli'
+    const hint = base === 'pld' || base === 'pldw' || base === 'pli'
     const k = hint ? 0 : 1
     const rt = hint ? 15 : reg(0)
     const load = base[0] === 'l' || hint
@@ -601,6 +613,7 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     }
 
     const a = address(k)
+    if (base === 'pldw' && (a.literal || a.rn === 15)) fail('pc cannot be used with "pldw"')
     if (a.literal) {
       if (!load) fail(`"${base}" cannot store to a label directly; load the address with ldr rX, =label first`)
       return literalLoad(op, rt, a.target - pcAligned)
@@ -668,4 +681,18 @@ export function exclusivePair(base: string, ops: string[], env: EncodeEnv): { rt
   const status = k ? reg(0) : -1
   if (k && [rt, rt2, a.rn].includes(status)) fail('The status register must differ from the other registers')
   return { rt, rt2, rn: a.rn, status }
+}
+
+/** The operand of SETEND: 1 for big-endian. */
+export function endianness(ops: string[]): number {
+  if (ops.length !== 1 || !/^[bl]e$/i.test(ops[0])) throw new AsmError('Expected setend be or setend le')
+  return /^be$/i.test(ops[0]) ? 1 : 0
+}
+
+export function barrierOption(base: string, ops: string[], env: EncodeEnv): number {
+  if (!ops.length) return 15
+  const named = BARRIERS[ops[0].toLowerCase()]
+  if (named === undefined && ops[0][0] !== '#') throw new AsmError(`Unknown barrier option "${ops[0]}" (use ${base === 'isb' ? 'sy' : Object.keys(BARRIERS).join(', ')})`)
+  if (base === 'isb' && named !== undefined && named !== 15) throw new AsmError('isb only takes the option sy')
+  return named ?? operandReader(base, ops, env).imm(0, 0, 15)
 }

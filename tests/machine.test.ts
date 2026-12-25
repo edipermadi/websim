@@ -1,3 +1,4 @@
+import { COPROC_BASES } from '../src/core/coproc'
 import { DSP_BASES } from '../src/core/dsp'
 import { ALL_BASES } from '../src/core/encoder'
 import { NEON_BASES } from '../src/core/encoder-neon'
@@ -198,6 +199,34 @@ describe('DSP and packed instructions', () => {
     expect([m.r[5], m.r[6], m.r[8], m.r[9]]).toEqual([1, 0, 5, 6])
   })
   it('describes every instruction', () => { for (const base of ALL_BASES.filter((b) => DSP_BASES.includes(b) || /^(swp|ldrexd|strexd|vsel|vrint|vcvt|vmaxnm|vminnm)/.test(b))) expect(describeOp(base), base).not.toMatch(/Undefined/) })
+})
+
+describe('byte order, coprocessors and rarer instructions', () => {
+  it.each([
+    ['setend be', 1, /Cortex-M cannot change/], ['pldw [r0]', 1, /Cortex-M has no "pldw"/], ['bxj r0', 1, /Cortex-M has no "bxj"/],
+    ['.arm\nsetend big', 2, /setend be or setend le/], ['.arm\nsetendeq be', 2, /cannot be conditional/], ['.arm\ndmb foo', 2, /Unknown barrier option/], ['.arm\nisb ish', 2, /only takes the option sy/],
+    ['.arm\nmcr p10, 0, r0, c0, c0', 2, /floating-point unit/], ['.arm\nmcr p16, 0, r0, c0, c0', 2, /Expected a coprocessor/], ['.arm\nmcr p15, 8, r0, c0, c0', 2, /0 to 7/], ['.arm\nmcr p15, 0, r0, r1, c0', 2, /such as c7/],
+    ['.arm\nmrrc p15, 0, r0, r0, c0', 2, /must be different/], ['.arm\nldc p5, c1, [r0, #2]', 2, /multiple of 4/], ['.arm\nmcr2eq p5, 0, r0, c0, c0', 2, /cannot be conditional/],
+    ['.arm\nldrht r0, [r1, #4]', 2, /post-index/], ['.arm\nldrht r0, [r0], #4', 2, /must differ/], ['.arm\nldrht r0, [r1], #256', 2, /-255 to 255/], ['.arm\nmcr', 2, /./], ['.arm\nldc p5', 2, /./],
+  ])('reports %j', (src, line, message) => {
+    const e = firstError(src)
+    expect(e.message).toMatch(message)
+    expect(e.line).toBe(line)
+  })
+  it('faults on coprocessor access that user code does not have', () => {
+    expect(run('.arm\nmrc p15, 0, r0, c0, c0, 0').stopped?.message).toMatch(/user code cannot access/)
+    expect(run('.arm\ncdp p1, 0, c0, c0, c0').stopped?.message).toMatch(/coprocessor p1/)
+    expect(run('mcr p7, 0, r0, c0, c0').stopped?.message).toMatch(/no coprocessor p7/)
+  })
+  it('undoes setend and coprocessor writes', () => {
+    const m = new Machine()
+    m.load(assemble('.arm\nmov r0, #7\nsetend be\nmcr p15, 0, r0, c13, c0, 2\nnop').program!)
+    m.step(); m.step(); m.step()
+    expect([m.bigEndian, m.special[31]]).toEqual([true, 7])
+    m.undo(); expect(m.special[31]).toBe(0)
+    m.undo(); expect(m.bigEndian).toBe(false)
+  })
+  it('describes every instruction', () => { for (const base of [...COPROC_BASES, 'setend', 'dbg', 'pldw', 'bxj']) expect(describeOp(base), base).not.toMatch(/Undefined/) })
 })
 
 describe('NEON', () => {

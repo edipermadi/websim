@@ -134,6 +134,34 @@ function randomDspInstruction(next: () => number, index: number, arm: boolean): 
   }
 }
 
+/** Big-endian data accesses of every kind, the unprivileged halfword loads, and the CP15 registers open to user code. */
+function randomOtherInstruction(next: () => number): string {
+  const n = (k: number) => next() % k
+  const pick = <T>(xs: T[]) => xs[n(xs.length)]
+  const bits = pick([8, 16, 32])
+  const count = 1 + n(4)
+  const lane = n(64 / bits)
+  const regs = (suffix: string) => Array.from({ length: count }, (_, k) => `d${k}${suffix}`).join(', ')
+  /** Fills d0-d3 from core registers, or moves two of them back. */
+  const fill = 'vmov d0, r0, r1\nvmov d1, r2, r3\nvmov d2, r1, r4\nvmov d3, r3, r0\n'
+  const show = '\nveor d0, d0, d2\nveor d1, d1, d3\nvmov r0, r1, d0\nvmov r2, r3, d1'
+  const access = () => pick([
+    // Aligned, because QEMU runs without an MMU, where unaligned accesses fault.
+    `${pick(['ldr', 'str'])} r${n(5)}, [r6, #${4 * n(2)}]`, `${pick(['ldrh', 'ldrsh', 'strh'])} r${n(5)}, [r6, #${2 * n(4)}]`, `${pick(['ldrb', 'strb'])} r${n(5)}, [r6, #${n(8)}]`,
+    `${pick(['ldrd', 'strd'])} r${pick([0, 2])}, [r6]`, 'ldmia r6!, {r0, r3}', 'stmdb r6, {r1, r2, r4}', 'ldr r0, =0x12345678', 'mrs r0, apsr\nand r0, r0, #0x220',
+    'ldrex r0, [r6]\nstrex r1, r2, [r6]', 'ldrexh r0, [r6]\nstrexh r1, r2, [r6]', 'ldrexd r0, r1, [r6]\nstrexd r4, r2, r3, [r6]', `${pick(['swp', 'swpb'])} r0, r1, [r6]`,
+    `${fill}vldr ${pick(['s1', 'd0', 'd1'])}, [r6]${show}`, `${fill}${pick(['vstr d1, [r6]', 'vstr s3, [r6, #4]', 'vstmia r6, {d2}', 'vstmia r6, {s2-s3}'])}`, `${fill}vldmia r6!, ${pick(['{d0}', '{s0-s1}'])}${show}`,
+    `${fill}vld${count}.${bits} {${regs(pick(['', '[]', `[${lane}]`]))}}, [r6]${pick(['', '!'])}${show}`, `${fill}vst1.${pick([8, 16, 32, 64])} {d1}, [r6]`, `${fill}vld1.64 {d0-d1}, [r6]${show}`,
+    `${fill}vst${count}.${bits} {${regs(`[${lane}]`)}}, [r6]`,
+  ])
+  switch (n(8)) {
+    case 0: return `${pick(['ldrht', 'strht', 'ldrsbt', 'ldrsht'])} r${n(5)}, [r6]${pick(['', ', #2', ', #-4', ', r5', ', -r5'])}`
+    case 1: return pick(['mcr p15, 0, r0, c13, c0, 2\nmov r0, #0\nmrc p15, 0, r1, c13, c0, 2', 'mrc p15, 0, r3, c13, c0, 2', 'mcr p15, 0, r2, c13, c0, 2\nmrc p15, 0, apsr_nzcv, c13, c0, 2', 'mcr p15, 0, r0, c7, c10, 5', 'mcr p15, 0, r0, c7, c5, 4', 'mcr p15, 0, r0, c7, c10, 4'])
+    case 2: return pick(['pldw [r6]', 'dbg #3', 'dmb ish', 'adr r3, 5f + 1\nbxj r3\n.thumb\n5: adds r0, r1, r2\nnop\nbx pc\nnop\n.arm', `adr r3, 5f + 1\nbx r3\n.thumb\n5: setend be\nldr r0, [r6]\nstrh r1, [r6, #2]\nsetend le\nadr r3, 6f\nbxj r3\n.align 2\n.arm\n6:`])
+    default: return `setend be\n${access()}\nsetend le`
+  }
+}
+
 /** Code that switches the FPU on under QEMU, which the simulator does at reset, then jumps to 0x8000. */
 const ENABLE_FPU = {
   // CPACR |= 0xf00000 through the System Control Space
@@ -221,7 +249,7 @@ function randomFloat(next: () => number): number {
   }
 }
 
-function buildSource(seed: number, arm: boolean, fp: '' | 'sp' | 'dp' | 'neon', dsp: boolean): { source: string; blocks: string[] } {
+function buildSource(seed: number, arm: boolean, fp: '' | 'sp' | 'dp' | 'neon', dsp: boolean, other: boolean): { source: string; blocks: string[] } {
   const next = rng(seed)
   const special = [0, 1, 2, 31, 32, 33, 0x7fffffff, 0x80000000, 0xffffffff, 0xfffffffe, 0xff, 0x8000]
   const value = () => (next() % 3 === 0 ? special[next() % special.length] : next() >>> next() % 28)
@@ -252,7 +280,7 @@ function buildSource(seed: number, arm: boolean, fp: '' | 'sp' | 'dp' | 'neon', 
         'vmrs r12, fpscr', 'vstmia r8!, {s0-s5}', 'stmia r8!, {r0-r3, r6, r12}', 'mov r12, #0', 'str r12, [r8], #4', 'b 9f', '.ltorg', '9:')
       continue
     }
-    const ins = dsp ? randomDspInstruction(next, seed * blocksFor(fp) + b, arm) : arm ? randomArmInstruction(next) : randomInstruction(next)
+    const ins = other ? randomOtherInstruction(next) : dsp ? randomDspInstruction(next, seed * blocksFor(fp) + b, arm) : arm ? randomArmInstruction(next) : randomInstruction(next)
     blocks.push(ins)
     for (let k = 0; k < 5; k++) lines.push(`ldr r${k}, =${value()}`)
     lines.push(`movs r5, #${next() % 5}`, 'ldr r6, =0x20000040', 'ldr r12, =0x89abcdef', 'str r12, [r6]', 'ldr r12, =0x71625344', 'str r12, [r6, #4]',
@@ -274,17 +302,18 @@ export const compareWithQemu = (...cores: string[]) => describe.skipIf(!hasQemu)
     const arm = core.startsWith('Cortex-A15')
     const fp = core.endsWith('NEON') ? 'neon' : !core.endsWith('FPU') ? '' : core.startsWith('Cortex-M4') ? 'sp' : 'dp'
     const dsp = core.endsWith('DSP')
-    const { source, blocks } = buildSource(seed, arm, fp, dsp)
+    const other = core.endsWith('other')
+    const { source, blocks } = buildSource(seed, arm, fp, dsp, other)
     const BLOCKS = blocksFor(fp)
     const WORDS = wordsFor(fp)
-    const start = fp ? 0x400 : CODE_BASE
+    const start = fp || other ? 0x400 : CODE_BASE
     const { program, errors } = assemble(source)
     expect(errors).toEqual([])
     const dir = mkdtempSync(join(tmpdir(), 'websim-'))
     const image = Buffer.alloc(CODE_BASE + program!.code.length)
     image.writeUInt32LE(STACK_TOP, 0)
     image.writeUInt32LE(start | 1, 4)
-    if (fp) image.write(ENABLE_FPU[arm ? 'a' : 'm'], start, 'hex')
+    if (fp || other) image.write(ENABLE_FPU[arm ? 'a' : 'm'], start, 'hex')
     image.set(program!.code, CODE_BASE)
     writeFileSync(join(dir, 'image.bin'), image)
     const file = join(dir, 'image.bin')

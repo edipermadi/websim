@@ -1,4 +1,5 @@
 import { expandImm, signExtend } from './bits'
+import { decodeCoproc, type CoprocOp } from './coproc'
 import { decodeNeon, type NeonOp } from './decoder-neon'
 import { decodeFpv5, decodeVfp } from './decoder-vfp'
 import { decodeDsp, type DspEntry } from './dsp'
@@ -49,12 +50,14 @@ export interface Instr {
   neon: NeonOp | null
   /** Set for the DSP and packed instructions on core registers. */
   dsp: DspEntry | null
+  /** Set for the generic coprocessor instructions. */
+  coproc: CoprocOp | null
 }
 
 export const make = (op: string, size: 2 | 4, f: Partial<Instr> = {}): Instr => ({
   op, size, arm: false, s: false, sOutsideIT: false, cond: 14, rd: -1, rn: -1, rm: -1, ra: -1, rs: -1,
   useImm: false, imm: 0, immCarry: -1, shift: 0, shiftAmount: 0, lsb: 0, width: 0,
-  add: true, index: true, wback: false, list: 0, fp: 0, types: '', fixed: false, neon: null, dsp: null, ...f,
+  add: true, index: true, wback: false, list: 0, fp: 0, types: '', fixed: false, neon: null, dsp: null, coproc: null, ...f,
 })
 
 const undef = (size: 2 | 4): Instr => make('undefined', size)
@@ -180,6 +183,7 @@ function decodeMisc16(h: number): Instr {
       return list ? make('push', 2, { rn: 13, list, wback: true }) : undef(2)
     }
     case 0x6:
+      if ((h & 0xfff7) === 0xb650) return make('setend', 2, { imm: (h >>> 3) & 1 })
       if ((h & 0xffec) === 0xb660 && h & 3) return make(h & 0x10 ? 'cpsid' : 'cpsie', 2, { imm: h & 3 })
       return undef(2)
     case 0xa: {
@@ -315,7 +319,7 @@ function decode32(h1: number, h2: number): Instr {
         if ((h1 & 0xf0) === 0xb0 && kind === 8) return make('clz', 4, { rd: rd8, rm })
         return undef(4)
       }
-      if ((h1 & 0xff00) === 0xfe00) return decodeFpv5(h1 * 65536 + h2)
+      if (h1 >= 0xfc00) return decodeCoproc(h1 * 65536 + h2, false, (op, f) => make(op, 4, f)) ?? (h1 >= 0xfe00 ? decodeFpv5(h1 * 65536 + h2) : undef(4))
       const kind = (h2 >>> 4) & 15
       if ((h1 & 0xfff0) === 0xfb00) {
         if (kind === 0) return rt === 15 ? make('mul', 4, { rd: rd8, rn, rm }) : make('mla', 4, { rd: rd8, rn, rm, ra: rt })
@@ -345,8 +349,8 @@ function decodeLoadStore(h1: number, h2: number): Instr {
   if (size === 3 || (signed && (!load || size === 2)) || (!load && rn === 15)) return undef(4)
   let op = (load ? 'ldr' : 'str') + (signed ? 's' : '') + SIZE_SUFFIX[size]
   if (rt === 15 && size !== 2) {
-    if (!load || size !== 0) return undef(4)
-    op = signed ? 'pli' : 'pld'
+    if (!load || (size !== 0 && (signed || rn === 15))) return undef(4)
+    op = size ? 'pldw' : signed ? 'pli' : 'pld'
   }
   if (rn === 15) return make(op, 4, { rd: rt, rn, useImm: true, imm: h2 & 0xfff, add: (h1 & 0x80) !== 0 })
   if (h1 & 0x80) return make(op, 4, { rd: rt, rn, useImm: true, imm: h2 & 0xfff })
@@ -386,6 +390,8 @@ function decodeBranchMisc(h1: number, h2: number): Instr {
   }
   if ((h1 & 0xfff0) === 0xf380 && (h2 & 0xf300) === 0x8000) return make('msr', 4, { rn: h1 & 15, imm: h2 & 0xff, list: (h2 >>> 10) & 3 })
   if (h1 === 0xf3ef && (h2 & 0xf000) === 0x8000) return make('mrs', 4, { rd: (h2 >>> 8) & 15, imm: h2 & 0xff })
+  if (h1 === 0xf3af && (h2 & 0xfff0) === 0x80f0) return make('dbg', 4, { imm: h2 & 15 })
+  if ((h1 & 0xfff0) === 0xf3c0 && h2 === 0x8f00) return make('bxj', 4, { rm: h1 & 15 })
   if (h1 === 0xf3af && (h2 & 0xff00) === 0x8000) return make(HINTS[h2 & 0xff] ?? 'nop', 4)
   if (h1 === 0xf3bf && (h2 & 0xff00) === 0x8f00) {
     const op = ({ 2: 'clrex', 4: 'dsb', 5: 'dmb', 6: 'isb' } as Record<number, string>)[(h2 >>> 4) & 15]

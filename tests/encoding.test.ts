@@ -12,6 +12,8 @@ import fpArmFixtures from './fixtures/encodings-fp-arm.json'
 import fpThumbFixtures from './fixtures/encodings-fp-thumb.json'
 import neonArmFixtures from './fixtures/encodings-neon-arm.json'
 import neonThumbFixtures from './fixtures/encodings-neon-thumb.json'
+import otherArmFixtures from './fixtures/encodings-other-arm.json'
+import otherThumbFixtures from './fixtures/encodings-other-thumb.json'
 import thumbFixtures from './fixtures/encodings.json'
 
 const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('').replace(/(00){64,}/g, (z) => `<${z.length / 2}>`)
@@ -24,6 +26,8 @@ const half = (bytes: string, k: number) => parseInt(bytes.slice(k + 2, k + 4) + 
 describe.each([
   ['Thumb', '', thumbFixtures],
   ['ARM', '.cpu cortex-a15\n', armFixtures],
+  ['ARM other', '.cpu cortex-a15\n', otherArmFixtures],
+  ['Thumb other', '.cpu cortex-a15\n.thumb\n', otherThumbFixtures],
   ['ARM DSP', '.cpu cortex-a15\n', dspArmFixtures],
   ['Thumb DSP', '.cpu cortex-m7\n', dspThumbFixtures],
   ['Thumb floating point', '.cpu cortex-m7\n', fpThumbFixtures],

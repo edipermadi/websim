@@ -1,4 +1,5 @@
 import { ror32, signExtend } from './bits'
+import { decodeCoproc } from './coproc'
 import { decodeNeon } from './decoder-neon'
 import { decodeVfp } from './decoder-vfp'
 import { decodeDsp } from './dsp'
@@ -21,13 +22,15 @@ export function decodeArm(w: number): Instr {
 
 function unconditional(w: number): Instr {
   if ((w & 0x0e000000) === 0x02000000 || (w & 0x0f100000) === 0x04000000) return decodeNeon(w >>> 0, make)
+  if ((w & 0x0ffffdff) === 0x01010000) return make('setend', { imm: (w >>> 9) & 1 })
+  if ((w & 0x0c000000) === 0x0c000000) return decodeCoproc(w >>> 0, true, make) ?? undef()
   const rn = (w >>> 16) & 15
   if ((w & 0x0e000000) === 0x0a000000) return make('blx', { useImm: true, imm: signExtend(w & 0xffffff, 24) * 4 + ((w >>> 23) & 2) })
   const barrier = ({ 1: 'clrex', 4: 'dsb', 5: 'dmb', 6: 'isb' } as Record<number, string>)[(w >>> 4) & 15]
   if ((w & 0x0fffff00) === 0x057ff000 && barrier) return make(barrier, { imm: w & 15 })
   const add = (w & 0x800000) !== 0
-  const hint = ({ 0x0550f000: 'pld', 0x0450f000: 'pli' } as Record<number, string>)[w & 0x0d70f000]
-  if (!hint) return undef()
+  const hint = ({ 0x0550f000: 'pld', 0x0510f000: 'pldw', 0x0450f000: 'pli' } as Record<number, string>)[w & 0x0d70f000]
+  if (!hint || (hint === 'pldw' && rn === 15)) return undef()
   if (!(w & 0x02000000)) return make(hint, { rn, useImm: true, imm: w & 0xfff, add })
   return w & 0x10 ? undef() : make(hint, { rn, rm: w & 15, add, ...immShift((w >>> 5) & 3, (w >>> 7) & 31) })
 }
@@ -46,6 +49,7 @@ function conditional(w: number): Instr {
       if ((w & 0x90) === 0x90) return multiplyOrExtraLoad(w)
       if ((w & 0x01900000) === 0x01000000) {
         if ((w & 0x0fffffd0) === 0x012fff10) return make(w & 0x20 ? 'blx' : 'bx', { rm })
+        if ((w & 0x0ffffff0) === 0x012fff20) return rm === 15 ? undef() : make('bxj', { rm })
         if ((w & 0x0fff0ff0) === 0x016f0f10) return make('clz', { rd, rm })
         if ((w & 0x0fff0fff) === 0x010f0000) return make('mrs', { rd })
         if ((w & 0x0ff3fff0) === 0x0120f000 && w & 0xc0000) return make('msr', { rn: rm, list: (w >>> 18) & 3 })
@@ -58,6 +62,7 @@ function conditional(w: number): Instr {
         const imm16 = (rn << 12) | (w & 0xfff)
         if ((w & 0x0ff00000) === 0x03000000) return make('movw', { rd, useImm: true, imm: imm16 })
         if ((w & 0x0ff00000) === 0x03400000) return make('movt', { rd, useImm: true, imm: imm16 })
+        if ((w & 0x0ffffff0) === 0x0320f0f0) return make('dbg', { imm: rm })
         if ((w & 0x0fffff00) === 0x0320f000) return make(HINTS[w & 0xff] ?? 'nop')
         if ((w & 0x0ff3f000) === 0x0320f000 && w & 0xc0000) return make('msr', { useImm: true, list: (w >>> 18) & 3, imm: ror32(w & 0xff, 2 * rs) })
         return undef()
@@ -136,12 +141,13 @@ function multiplyOrExtraLoad(w: number): Instr {
   }
   const index = (w & 0x01000000) !== 0
   const wbit = (w & 0x200000) !== 0
-  if (!index && wbit) return undef()
+  /** Post-indexed with the W bit set: the unprivileged forms. */
+  const user = !index && wbit
   const op = s ? ['', 'ldrh', 'ldrsb', 'ldrsh'][kind] : ['', 'strh', 'ldrd', 'strd'][kind]
   const double = op.endsWith('d')
-  if (double && b & 1) return undef()
+  if ((double && (b & 1 || user)) || (user && (b === 15 || a === 15 || a === b))) return undef()
   const offset = w & 0x400000 ? { useImm: true, imm: (c << 4) | d } : { rm: d }
-  return make(op, { rd: b, ra: double ? b + 1 : -1, rn: a, index, add: (w & 0x800000) !== 0, wback: !index || wbit, ...offset })
+  return make(user ? `${op}t` : op, { rd: b, ra: double ? b + 1 : -1, rn: a, index, add: (w & 0x800000) !== 0, wback: !index || wbit, ...offset })
 }
 
 function media(w: number): Instr {

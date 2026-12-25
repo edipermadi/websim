@@ -1,4 +1,7 @@
-# websim
+# ARM v7 simulator
+
+> [!NOTE]
+> This project is 100% vibe coded using [Claude Code](https://claude.com/claude-code).
 
 A 32-bit ARM and Thumb-2 instruction set simulator that runs entirely in the browser. Write assembly, step through it, and inspect every register, flag, memory byte and encoded bit.
 
@@ -46,6 +49,10 @@ ARMv7-A programs can use NEON (Advanced SIMD) in both ARM and Thumb state: the i
 
 An address with an alignment, such as `[r0:128]`, faults when it is not aligned. NEON instructions cannot be conditional in ARM state.
 
+### Big-endian data
+
+`setend be` makes data accesses big-endian on ARMv7-A until `setend le`, including floating-point and NEON loads and stores. Instructions and `.word` data stay little-endian, so literals loaded with `ldr r0, =value` arrive byte-swapped in that mode, as on hardware.
+
 | Address | Contents |
 | --- | --- |
 | `0x00008000` | `.text` and `.rodata`, 128 KB, read-only |
@@ -65,7 +72,7 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 | `svc #6` | Print `d0` as a decimal number |
 | `bkpt #0xAB` (ARMv7-M), `svc #0x123456` (ARM), `svc #0xAB` (Thumb on ARMv7-A) | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT` |
 
-Not modelled: exceptions and interrupts, privileged modes, peripherals, the MPU and MMU, and cycle timing. A few rare instructions are missing: `setend`, `pldw`, `dbg`, the generic coprocessor instructions (`mcr`, `mrc` and so on), and `ldrht`, `ldrsbt`, `ldrsht` and `strht` in ARM state. `PSP`, `CONTROL` and the interrupt mask registers can be read and written but have no effect.
+Not modelled: exceptions and interrupts, privileged modes, peripherals, the MPU and MMU, and cycle timing. Coprocessor instructions assemble and decode, but only the CP15 registers open to user code work on ARMv7-A (the thread ID registers and the ARMv6 barriers); the rest fault, as they do on hardware. `PSP`, `CONTROL` and the interrupt mask registers can be read and written but have no effect.
 
 ## Development
 

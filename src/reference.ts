@@ -47,7 +47,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     ldrexd: 'Load two words and start exclusive access (ARMv7-A only)', strexd: 'Exclusive store of two words (ARMv7-A only)',
     swp: 'Swap a register with memory (ARM state only; replaced by ldrex and strex)', swpb: 'Swap a byte with memory (ARM state only)' } },
   { title: 'Branch and control', entries: {
-    b: 'Branch, optionally on a condition', bl: 'Call: save the return address in lr, then branch', bx: 'Branch to the address in a register', blx: 'Call the address in a register, or a label in the other instruction set',
+    b: 'Branch, optionally on a condition', bl: 'Call: save the return address in lr, then branch', bx: 'Branch to the address in a register', bxj: 'Same as bx, since there is no Jazelle hardware (ARMv7-A only)', blx: 'Call the address in a register, or a label in the other instruction set',
     cbz: 'Branch forward if the register is zero', cbnz: 'Branch forward if the register is not zero', tbb: 'Branch through a table of byte offsets', tbh: 'Branch through a table of halfword offsets',
     it: 'Make the next one to four instructions conditional', svc: 'Call a simulator service', bkpt: 'Pause; on ARMv7-M, #0xAB makes a semihosting call', udf: 'Permanently undefined; always faults' } },
   { title: 'Packed arithmetic (Cortex-M4 and up, ARMv7-A)', entries: {
@@ -107,11 +107,18 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     vdup: 'Copy one value to every lane', vext: 'Extract a register from the middle of a pair', vswp: 'Swap two registers', vtrn: 'Transpose pairs of lanes', vzip: 'Interleave two registers', vuzp: 'Separate interleaved lanes',
     vrev16: 'Reverse lanes within halfwords', vrev32: 'Reverse lanes within words', vrev64: 'Reverse lanes within doublewords', vtbl: 'Look up bytes in a table; out of range gives 0', vtbx: 'Look up bytes in a table; out of range keeps the old byte',
     vmovl: 'Widen each lane', vmovn: 'Narrow each lane, dropping the top half', vqmovn: 'Narrow each lane, saturating', vqmovun: 'Narrow signed lanes to unsigned, saturating' } },
+  { title: 'Coprocessor', entries: {
+    mrc: 'Read a coprocessor register. User code can read the thread ID (p15, c13)', mcr: 'Write a coprocessor register. User code can write the thread ID and the old barriers (p15)',
+    mrrc: 'Read a 64-bit coprocessor register (always faults here)', mcrr: 'Write a 64-bit coprocessor register (always faults here)', cdp: 'Start a coprocessor operation (always faults here)',
+    ldc: 'Load coprocessor registers from memory (always faults here)', stc: 'Store coprocessor registers to memory (always faults here)', ldcl: 'Long form of ldc (always faults here)', stcl: 'Long form of stc (always faults here)',
+    mrc2: 'Second encoding of mrc (always faults here)', mcr2: 'Second encoding of mcr (always faults here)', mrrc2: 'Second encoding of mrrc (always faults here)', mcrr2: 'Second encoding of mcrr (always faults here)', cdp2: 'Second encoding of cdp (always faults here)',
+    ldc2: 'Second encoding of ldc (always faults here)', stc2: 'Second encoding of stc (always faults here)', ldc2l: 'Second encoding of ldcl (always faults here)', stc2l: 'Second encoding of stcl (always faults here)' } },
   { title: 'System', entries: {
     mrs: 'Read a special register', msr: 'Write a special register', cpsid: 'Set PRIMASK or FAULTMASK', cpsie: 'Clear PRIMASK or FAULTMASK',
     dmb: 'Data memory barrier (no effect here)', dsb: 'Data synchronisation barrier (no effect here)', isb: 'Instruction synchronisation barrier (no effect here)',
     nop: 'Do nothing', wfi: 'Wait for interrupt (no effect here)', wfe: 'Wait for event (no effect here)', sev: 'Send event (no effect here)', yield: 'Yield hint (no effect here)',
-    pld: 'Preload data hint (no effect here)', pli: 'Preload instruction hint (no effect here)' } },
+    setend: 'Set the byte order of data accesses: be or le (ARMv7-A only)', dbg: 'Debug hint (no effect here)',
+    pldw: 'Preload data for writing hint (no effect here, ARMv7-A only)', pld: 'Preload data hint (no effect here)', pli: 'Preload instruction hint (no effect here)' } },
 ]
 
 const ALL: Record<string, string> = Object.assign({}, ...GROUPS.map((g) => g.entries))

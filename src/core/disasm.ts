@@ -1,5 +1,6 @@
 import { COND_NAMES, REG_NAMES, SHIFT_NAMES, hex } from './bits'
 import type { Instr } from './decoder'
+import { BARRIER_NAMES } from './coproc'
 import { dspOperands } from './dsp'
 import { SYSREG_NAMES } from './sysregs'
 import { expandFpImm, formatFloat } from './vfp'
@@ -72,6 +73,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
 
   if (i.neon) return neon()
   if (i.op[0] === 'v') return vfp()
+  if (i.coproc) return coprocessor()
   if (i.dsp) return out(name(i.op), ...dspOperands(i, R))
 
   switch (i.op) {
@@ -106,11 +108,14 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
     case 'strexd': return out(name(i.op), R(i.ra), R(i.rd), R(i.rm), `[${R(i.rn)}]`)
     case 'swp': case 'swpb': return out(name(i.op), R(i.rd), R(i.rm), `[${R(i.rn)}]`)
     case 'strex': case 'strexb': case 'strexh': return out(name(i.op), R(i.ra), R(i.rd), mem())
-    case 'pld': case 'pli': return out(name(i.op), i.rn === 15 ? target(pcRel + (i.add ? i.imm : -i.imm)) : mem())
+    case 'pld': case 'pldw': case 'pli': return out(name(i.op), i.rn === 15 ? target(pcRel + (i.add ? i.imm : -i.imm)) : mem())
     case 'ldm': case 'stm': case 'ldmdb': case 'stmdb': case 'ldmib': case 'stmib': case 'ldmda': case 'stmda': return out(name(i.op), R(i.rn) + (i.wback ? '!' : ''), regList(i.list))
     case 'push': case 'pop': return out(name(i.op), regList(i.list))
     case 'b': case 'bl': return out(name(i.op), target(ahead + i.imm))
     case 'cbz': case 'cbnz': return out(i.op, R(i.rn), target(ctx.address + 4 + i.imm))
+    case 'bxj': return out(name('bxj'), R(i.rm))
+    case 'setend': return out('setend', i.imm ? 'be' : 'le')
+    case 'dbg': return out(name('dbg'), `#${i.imm}`)
     case 'bx': case 'blx': if (i.useImm) return out('blx', target(pcRel + i.imm)); return out(name(i.op), R(i.rm))
     case 'tbb': return out(name('tbb'), `[${R(i.rn)}, ${R(i.rm)}]`)
     case 'tbh': return out(name('tbh'), `[${R(i.rn)}, ${R(i.rm)}, lsl #1]`)
@@ -121,11 +126,23 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
     case 'cpsid': case 'cpsie': return out(i.op, (i.imm & 2 ? 'i' : '') + (i.imm & 1 ? 'f' : ''))
     case 'mrs': return out(name('mrs'), R(i.rd), SYSREG_NAMES[i.imm] ?? `#${i.imm}`)
     case 'msr': { const n = i.arm ? 'apsr' : SYSREG_NAMES[i.imm] ?? `#${i.imm}`; return out(name('msr'), i.arm || i.imm < 4 ? `${n}_${['', 'g', 'nzcvq', 'nzcvqg'][i.list]}` : n, i.useImm ? num(i.imm) : R(i.rn)) }
-    case 'dmb': case 'dsb': case 'isb': return out(name(i.op), i.imm === 15 ? 'sy' : `#${i.imm}`)
+    case 'dmb': case 'dsb': case 'isb': return out(name(i.op), (i.op === 'isb' && i.imm !== 15 ? undefined : BARRIER_NAMES[i.imm]) ?? `#${i.imm}`)
     case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'clrex': return out(name(i.op))
     default:
       if (i.rn === 15) return out(name(i.op), R(i.rd), target(pcRel + (i.add ? i.imm : -i.imm)))
       return out(name(i.op), R(i.rd), mem())
+  }
+
+  function coprocessor(): { mnemonic: string; operands: string } {
+    const o = i.coproc!
+    const p = `p${o.cp}`
+    const c = (n: number) => `c${n}`
+    switch (o.kind) {
+      case 'register': return out(name(i.op), p, `#${o.opc1}`, i.rd === 15 ? 'apsr_nzcv' : R(i.rd), c(o.crn), c(o.crm), `#${o.opc2}`)
+      case 'operation': return out(name(i.op), p, `#${o.opc1}`, c(o.crd), c(o.crn), c(o.crm), `#${o.opc2}`)
+      case 'pair': return out(name(i.op), p, `#${o.opc1}`, R(i.rd), R(i.ra), c(o.crm))
+      case 'memory': return out(name(i.op), p, c(o.crd), o.option >= 0 ? `[${R(i.rn)}], {${o.option}}` : i.rn === 15 && i.index ? target(pcRel + (i.add ? i.imm : -i.imm)) : mem())
+    }
   }
 
   function neon(): { mnemonic: string; operands: string } {

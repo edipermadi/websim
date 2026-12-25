@@ -1,7 +1,8 @@
 // Regenerates fixtures/encodings.json (Thumb, Cortex-M3) and encodings-arm.json (ARM, Cortex-A15),
 // and the floating-point sets encodings-fp-thumb.json (Cortex-M7) and encodings-fp-arm.json (Cortex-A15),
 // and encodings-neon-arm.json and encodings-neon-thumb.json (Cortex-A15),
-// and encodings-dsp-arm.json (Cortex-A15) and encodings-dsp-thumb.json (Cortex-M7): [source, hex bytes from GNU as + ld].
+// and encodings-dsp-arm.json (Cortex-A15) and encodings-dsp-thumb.json (Cortex-M7),
+// and the coprocessor and rarer instructions in encodings-other-arm.json and encodings-other-thumb.json (Cortex-A15): [source, hex bytes from GNU as + ld].
 // Needs arm-none-eabi binutils. Usage: node tests/generate-encodings.mjs
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -200,6 +201,18 @@ for (const m of ['sxtb16', 'uxtb16']) add(`${m} r1, r10`, `${m} r9, r2, ror #8`,
 for (const m of ['sxtab', 'sxtah', 'sxtab16', 'uxtab', 'uxtah', 'uxtab16']) add(`${m} r1, r10, r3`, `${m} r9, r2, r12, ror #16`, `${m} r1, r2, r3, ror #24`)
 add('pkhbt r1, r10, r3', 'pkhbt r1, r2, r3, lsl #1', 'pkhbt r9, r2, r12, lsl #31', 'pkhtb r1, r2, r3', 'pkhtb r1, r2, r3, asr #1', 'pkhtb r9, r2, r12, asr #32', 'pkhtb r1, r2, r3, asr #19')
 add('ssat16 r1, #1, r2', 'ssat16 r9, #16, r12', 'usat16 r1, #0, r2', 'usat16 r9, #15, r12', 'msr apsr_g, r1', 'msr apsr_nzcvqg, r2', 'msr apsr_nzcvq, r3')
+const dspCases = cases
+cases = []
+for (const m of ['mcr', 'mrc', 'mcr2', 'mrc2']) add(`${m} p15, 0, r1, c13, c0, 2`, `${m} p7, #5, r8, c1, c15, #7`, `${m} p14, 0, r0, c1, c2`)
+for (const m of ['mcrr', 'mrrc', 'mcrr2', 'mrrc2']) add(`${m} p15, 1, r1, r8, c14`, `${m} p4, #15, r3, r2, c0`)
+for (const m of ['cdp', 'cdp2']) add(`${m} p1, 15, c2, c3, c4, 7`, `${m} p7, 0, c0, c1, c2`)
+for (const m of ['ldc', 'stc', 'ldcl', 'stcl', 'ldc2', 'stc2', 'ldc2l', 'stc2l']) add(`${m} p5, c3, [r1]`, `${m} p5, c3, [r8, #1020]`, `${m} p5, c3, [r1, #-4]`, `${m} p5, c3, [r1, #8]!`, `${m} p5, c3, [r1], #-1020`, `${m} p5, c3, [r1], {255}`)
+add('ldc p5, c3, x; nop; x: .word 1', 'mrc p14, 0, apsr_nzcv, c0, c1, 0', 'setend be', 'setend le', 'dbg #0', 'dbg #15', 'bxj r3', 'pldw [r1]', 'pldw [r8, #4095]', 'pldw [r1, #-255]', 'pldw [r1, r2]', 'pldw [r1, r9, lsl #3]')
+for (const m of ['dmb', 'dsb']) for (const o of ['sy', 'st', 'ish', 'ishst', 'nsh', 'nshst', 'osh', 'oshst']) add(`${m} ${o}`)
+const otherThumb = [...cases, 'itt ne; mrcne p15, 0, r0, c13, c0, 3; dbgne #3', 'ldrht r0, [r1]', 'ldrsht r8, [r9, #255]']
+const otherArm = [...cases, 'mcrne p15, 0, r0, c7, c10, 5', 'ldclls p5, c3, [r1]', 'ldcls p5, c3, [r1]', 'stclt p5, c3, [r1]', 'dbgeq #3', 'bxjhi r9', 'pldw [r1, #-4095]', 'pldw [r1, -r2, asr #32]']
+for (const m of ['ldrht', 'strht', 'ldrsbt', 'ldrsht']) otherArm.push(`${m} r0, [r1]`, `${m} r8, [r9], #255`, `${m} r0, [r1], #-1`, `${m} r0, [r1], r2`, `${m} r0, [r1], -r12`, `${m}ne r0, [r1], #18`)
+cases = dspCases
 const dspThumb = [...cases, 'it eq; uadd8eq r0, r1, r2', 'ite ge; smladge r0, r1, r2, r3; smlalttlt r0, r1, r2, r3', 'it ne; pkhbtne r0, r1, r2, lsl #4', 'uadd8 r0, r1, sp']
 const dspArm = [...cases, 'uadd8eq r0, r1, r2', 'smladge r0, r1, r2, r3', 'smlalttlt r0, r1, r2, r3', 'pkhbtne r0, r1, r2, lsl #4', 'seleq r0, r1, r2', 'uxtab16hi r0, r1, r2, ror #8', 'msr apsr_g, #0xf0000', 'msr apsr_nzcvqg, #0xf0000000', 'uadd8 r0, r1, sp',
   'ldrexd r0, r1, [r2]', 'ldrexd r4, r5, [r8]', 'strexd r6, r0, r1, [r2]', 'strexdne r9, r4, r5, [r8]', 'swp r0, r1, [r2]', 'swpb r8, r9, [r10]', 'swpeq r0, r0, [r2]',
@@ -230,6 +243,8 @@ for (const [file, list, header] of [
   ['encodings-fp-arm.json', fpArm, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
   ['encodings-dsp-arm.json', dspArm, '.cpu cortex-a15\n.arm'],
   ['encodings-dsp-thumb.json', dspThumb, '.cpu cortex-m7\n.thumb'],
+  ['encodings-other-arm.json', otherArm, '.cpu cortex-a15\n.arm'],
+  ['encodings-other-thumb.json', otherThumb, '.cpu cortex-a15\n.thumb'],
   ['encodings-neon-arm.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
   ['encodings-neon-thumb.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.thumb'],
 ]) {

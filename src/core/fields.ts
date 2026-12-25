@@ -13,6 +13,7 @@ export interface Field {
 const NAMES: Record<string, string> = {
   d: 'Rd', D: 'Rd', n: 'Rn', m: 'Rm', t: 'Rt', u: 'Rt2', a: 'Ra', l: 'RdLo', h: 'RdHi', i: 'imm', o: 'op', c: 'cond', S: 'S',
   y: 'shift', r: 'list', k: 'mask', P: 'P', U: 'U', W: 'W', L: 'L', j: 'J', s: 'sign', w: 'width-1', e: 'msb', f: 'sat', b: 'lsb', A: 'Vd', N: 'Vn', M: 'Vm', E: 'D', F: 'N', G: 'M', Z: 'sz', v: 'rot', g: 'Rs', B: 'B', Q: 'Q', z: 'H', x: 'SYSm', q: 'mask',
+  p: 'coproc', O: 'opc1', T: 'opc2', H: 'CRn', J: 'CRd', K: 'CRm', I: 'N',
 }
 
 /** First match wins, so special cases come before general ones. */
@@ -38,6 +39,7 @@ const LAYOUTS = `
 1011o0i1iiiiinnn
 10110010oommmddd
 1011L10rrrrrrrrr
+101101100101o000
 10110110011o00ii
 10111010oommmddd
 10111110iiiiiiii
@@ -68,6 +70,8 @@ const LAYOUTS = `
 111100111o00nnnn0bbbddddbb0wwwww
 111100110100nnnn0bbbddddbb0wwwww
 11110011o0y0nnnn0iiiddddii0fffff
+1111001110101111100000001111iiii
+111100111100mmmm1000111100000000
 1111001110101111100000000000oooo
 1111001110111111100011110oooiiii
 111100111000nnnn1000qq00xxxxxxxx
@@ -92,9 +96,11 @@ const LAYOUTS = `
 const ARM_LAYOUTS = `
 1111101ziiiiiiiiiiiiiiiiiiiiiiii
 111101010111111111110000ooooiiii
-1111010oU101nnnn1111iiiiiiiiiiii
-1111011oU101nnnn1111iiiiiyy0mmmm
+1111000100000001000000o000000000
+1111010oUo01nnnn1111iiiiiiiiiiii
+1111011oUo01nnnn1111iiiiiyy0mmmm
 cccc000100101111111111110oo1mmmm
+cccc000100101111111111110010mmmm
 cccc000101101111dddd11110001mmmm
 cccc000100001111dddd000000000000
 cccc00010010qq0011110000 0000mmmm
@@ -107,6 +113,7 @@ cccc00011oo1nnnntttt111110011111
 cccc00011oo0nnnndddd11111001tttt
 cccc000PU1WLnnnnttttiiii1oo1iiii
 cccc000PU0WLnnnntttt00001oo1mmmm
+cccc001100100000111100001111iiii
 cccc00110010000011110000oooooooo
 cccc00110o00iiiiddddiiiiiiiiiiii
 cccc00110010qq001111vvvviiiiiiii
@@ -162,6 +169,11 @@ cccc1110oEooNNNNAAAA101ZFoG0MMMM
 cccc1100010Luuuutttt101Z00G1MMMM
 cccc110PUEWLnnnnAAAA101Ziiiiiiii
 `
+const COPROC_LAYOUTS = `
+cccc1110OOOLHHHHttttppppTTT1KKKK
+cccc1110OOOOHHHHJJJJppppTTT0KKKK
+cccc1100010LuuuuttttppppOOOOKKKK
+cccc110PUIWLnnnnJJJJppppiiiiiiii`
 /** Cortex-M7 additions, which only exist in Thumb state. */
 const FPV5_LAYOUTS = `111111100EooNNNNAAAA101ZF0G0MMMM
 111111101E00NNNNAAAA101ZFoG0MMMM
@@ -182,8 +194,8 @@ zzzzzzzU0EZZNNNNAAAAooooFQGBMMMM
 const STRUCTURE = 'zzzzzzzzPEL0nnnnAAAAooooZZiimmmm'
 const neon = (top: string, structure: string) => [...NEON_LAYOUTS.trim().split('\n').map((l) => (top === 'arm' ? `1111001${l.slice(7)}` : `111U1111${l.slice(8)}`)), structure + STRUCTURE.slice(8)].join('\n') + '\n'
 
-const THUMB = compile(neon('thumb', '11111001') + dspLayouts(false) + LAYOUTS.trim() + '\n' + FPV5_LAYOUTS + VFP_LAYOUTS.trim().replaceAll('cccc', '1110'))
-const ARM = compile(neon('arm', '11110100') + dspLayouts(true) + ARM_LAYOUTS.trim() + '\n' + VFP_LAYOUTS.trim())
+const THUMB = compile(neon('thumb', '11111001') + dspLayouts(false) + LAYOUTS.trim() + '\n' + FPV5_LAYOUTS + (VFP_LAYOUTS.trim() + COPROC_LAYOUTS).replaceAll('cccc', '1110') + COPROC_LAYOUTS.replaceAll('cccc', '1111'))
+const ARM = compile(neon('arm', '11110100') + dspLayouts(true) + ARM_LAYOUTS.trim() + '\n' + VFP_LAYOUTS.trim() + COPROC_LAYOUTS)
 
 export function fieldsOf(raw: number, size: 2 | 4, arm = false): Field[] | null {
   const width = size * 8

@@ -1,3 +1,4 @@
+import { decodeCoproc } from './coproc'
 import { make as makeInstr, type Instr } from './decoder'
 
 const ARITH: Record<number, [string, string]> = {
@@ -29,7 +30,7 @@ const SELECT = ['eq', 'vs', 'ge', 'gt']
 export function decodeVfp(w: number, arm: boolean): Instr {
   const make = (op: string, f: Partial<Instr>) => makeInstr(op, 4, { arm, ...f })
   const undef = make('undefined', {})
-  if ((w & 0xe00) !== 0xa00) return undef
+  if ((w & 0xe00) !== 0xa00) return decodeCoproc(arm ? w : (w | 0xe0000000) >>> 0, arm, make) ?? undef
   const wide = (w & 0x100) !== 0
   const fp = wide ? 64 : 32
   const reg = (field: number, extra: number, dbl: boolean) => (dbl ? (((w >>> extra) & 1) << 4) | ((w >>> field) & 15) : (((w >>> field) & 15) << 1) | ((w >>> extra) & 1))
