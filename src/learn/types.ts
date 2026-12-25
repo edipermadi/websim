@@ -1,7 +1,9 @@
 import type { Block } from '../thumb2/types'
 
 /** An argument for the learner's function. Text and arrays are put in memory and passed as an address. */
-export type Arg = number | string | Word[] | { bytes: number[] } | { label: string }
+export type Arg = number | string | Word[] | Elements | { label: string }
+/** An array of smaller or floating-point elements. */
+export type Elements = { bytes: number[] } | { halves: number[] } | { floats: number[] }
 /** A word in memory. `to` is the address of another word of the same array, by index. */
 export type Word = number | { to: number }
 
@@ -9,12 +11,16 @@ export type Word = number | { to: number }
 export interface Case {
   /** The first four go in r0-r3, and numbers after that on the stack. */
   args: Arg[]
+  /** Single-precision numbers for s0, s1 and so on. */
+  floats?: number[]
+  /** The result in s0, which may differ by a rounding error. */
+  float?: number
   /** The result in r0. */
   result?: number
   /** The result in r1, for 64-bit values. */
   high?: number
   /** What an argument in memory must hold afterwards, by argument number. */
-  after?: Record<number, string | number[]>
+  after?: Record<number, string | number[] | Elements>
   output?: string
 }
 /** What a whole program must do, optionally after changing the words at some labels. */

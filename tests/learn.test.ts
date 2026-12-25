@@ -45,6 +45,30 @@ describe('course', () => {
       }
     }
   })
+  it('teaches every instruction of both references', () => {
+    // These cannot do anything here: they stop the program, or need a coprocessor that user code cannot reach.
+    const onlyExplained = ['bkpt', 'udf', 'cdp', 'ldc', 'mrrc', 'ldrt', 'pld', 'fldmiax']
+    const lessons = LESSONS.filter((l) => l.id !== 'instruction-map')
+    const run = new Set<string>()
+    const named = new Set<string>()
+    for (const l of lessons) {
+      const neon = l.id.startsWith('neon-')
+      const programs = [...l.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : [])), ...l.exercises.map((x) => x.solution)]
+      for (const line of programs.join('\n').split('\n')) {
+        const word = /^\s+([a-z][\w.]*)/.exec(line)
+        if (!word) continue
+        named.add(word[1].split('.')[0])
+        for (const book of [l.arm ? ARM : THUMB]) {
+          const found = book.lookup(book.articleFor(word[1], neon) ?? '')
+          if (found) run.add(found.id)
+        }
+      }
+      for (const t of l.blocks.flatMap(strings)) for (const m of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (m[1] ?? m[2]).match(/[a-z][a-z0-9]*/g) ?? []) named.add(w)
+    }
+    const articles = [...THUMB.articles, ...ARM.articles]
+    expect([...new Set(articles.map((x) => x.id))].filter((id) => !run.has(id) && !onlyExplained.includes(id))).toEqual([])
+    expect([...new Set(articles.flatMap((x) => x.names))].filter((n) => !named.has(n) && !named.has(`${n}s`))).toEqual([])
+  })
   it.each(LESSONS.map((l) => [l.id, l] as const))('programs in %s print what they say', (_id, l) => {
     for (const b of l.blocks) {
       if (typeof b !== 'object' || !('code' in b)) continue
@@ -52,6 +76,40 @@ describe('course', () => {
       const r = runExample(`${b.code}\n`)
       expect(r.ok, r.message).toBe(true)
       expect(r.output.replaceAll(' ', '')).toBe([...b.code.matchAll(/@ print (\S+)/g)].map((m) => m[1]).join(''))
+    }
+  })
+  it.each(LESSONS.map((l) => [l.id, l] as const))('comments in %s give the right values', (_id, l) => {
+    for (const source of [...l.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : [])), ...l.exercises.map((x) => x.solution)]) {
+      if (!/@ [rsdq]\d+ = [-\d]/.test(source)) continue
+      const { program } = assemble(source)
+      const m = new Machine()
+      m.load(program!)
+      const lines = source.split('\n')
+      const seen = new Set<number>()
+      for (let n = 0; n < 10000 && !m.stopped; n++) {
+        const line = program!.lineOf.get(m.r[15])!
+        m.step()
+        // Such as "@ r0 = 5", or the lanes of a vector: "@ d0 = 1 2 3 4".
+        const claim = /@ ([rsdq])(\d+) = (-?[\d.][\da-fx.]*(?: -?[\d.][\da-fx.]*)*)$/.exec(lines[line - 1] ?? '')
+        if (!claim || seen.has(line)) continue
+        seen.add(line)
+        const values = claim[3].split(' ')
+        const at = +claim[2]
+        const words = claim[1] === 'r' ? m.r.slice(at, at + 1) : claim[1] === 's' ? m.fpu.words.slice(at, at + 1) : claim[1] === 'd' ? m.fpu.words.slice(2 * at, 2 * at + 2) : m.fpu.words.slice(4 * at, 4 * at + 4)
+        const size = words.byteLength / values.length
+        const view = new DataView(words.buffer)
+        values.forEach((v, k) => {
+          const where = `${lines[line - 1].trim()} (value ${k})`
+          if (v.includes('.')) expect(size === 8 ? view.getFloat64(0, true) : view.getFloat32(4 * k, true), where).toBeCloseTo(+v, 5)
+          else {
+            const bits = size === 8 ? view.getBigUint64(8 * k, true) : BigInt(size === 4 ? view.getUint32(4 * k, true) : size === 2 ? view.getUint16(2 * k, true) : view.getUint8(k))
+            const negative = v.startsWith('-')
+            const want = BigInt(negative ? v.slice(1) : v)
+            expect(bits, where).toBe(BigInt.asUintN(8 * size, negative ? -want : want))
+          }
+        })
+      }
+      lines.forEach((t, k) => { if (/^[^@]*\S *@ [rsdq]\d+ = -?\d[\da-fx.]*( -?\d[\da-fx.]*)*$/.test(t)) expect(seen.has(k + 1), `never checked: ${t.trim()}`).toBe(true) })
     }
   })
   it.each(EXERCISES.map((x) => [x.id, x] as const))('%s: the solution passes and the starter does not', (_id, x) => {
@@ -88,6 +146,7 @@ describe('course', () => {
   it.each(EXERCISES.filter((x) => x.call).map((x) => [x.id, x] as const))('%s: a failed case can be repeated in the simulator', (_id, x) => {
     // Expecting something else makes every case fail with correct code, so the outcome is known.
     const cases = x.cases!.map((c) => ({ ...c, result: (c.result ?? 0) ^ 0x5a5a5a5a }))
+    const close = (got: number, want: number) => expect(Math.abs(got - want)).toBeLessThanOrEqual(Math.abs(want) * 1e-6)
     const r = check({ ...x, cases }, x.solution)
     for (const [k, c] of x.cases!.entries()) {
       const source = r.results[k].program!
@@ -99,11 +158,12 @@ describe('course', () => {
       for (let n = 0; n < 200_000 && m.step(); n++);
       expect(m.stopped?.kind, m.stopped?.message).toBe('exit')
       if (c.result !== undefined) expect(m.r[0]).toBe(c.result >>> 0)
+      if (c.float !== undefined) close(m.fpu.single(0), c.float)
       if (c.high !== undefined) expect(m.r[1]).toBe(c.high >>> 0)
       if (c.output !== undefined) expect(m.output).toBe(c.output)
       for (const [arg, v] of Object.entries(c.after ?? {})) {
         const at = program!.symbols.get(`check_r${arg}`)! - RAM_BASE
-        const want = typeof v === 'string' ? [...new TextEncoder().encode(v), 0] : [...new Uint8Array(Int32Array.from(v).buffer)]
+        const want = typeof v === 'string' ? [...new TextEncoder().encode(v), 0] : [...new Uint8Array((Array.isArray(v) ? Int32Array.from(v) : 'bytes' in v ? Int8Array.from(v.bytes) : 'halves' in v ? Int16Array.from(v.halves) : Float32Array.from(v.floats)).buffer)]
         expect([...m.ram.slice(at, at + want.length)]).toEqual(want)
       }
       for (let n = 4; n < 12; n++) expect(m.r[n]).toBe(junk(n))

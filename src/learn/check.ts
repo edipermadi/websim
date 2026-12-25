@@ -4,8 +4,9 @@ import { Machine, RAM_BASE } from '../core/machine'
 import { ARM } from '../arm/book'
 import type { Book } from '../thumb2/book'
 import { THUMB } from '../thumb2/names'
-import { junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
-import type { Arg, Case, Exercise, Trial } from './types'
+import { JUNK_FLOAT, junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
+import { formatFloat } from '../core/vfp'
+import type { Arg, Case, Elements, Exercise, Trial } from './types'
 
 export interface Result { ok: boolean; text: string; /** For a failure: a program that shows it in the simulator. */ program?: string }
 export interface Report { ok: boolean; errors: Diagnostic[]; results: Result[] }
@@ -21,16 +22,21 @@ const addressOf = (p: Program, label: string) => (p.symbols.get(label) ?? 0) & ~
 const isArm = (p: Program, label: string) => { const at = addressOf(p, label); return !!p.listing.find((e) => e.address === at && e.kind === 'code')?.arm }
 
 const quote = (s: string) => JSON.stringify(s)
+/** An array of elements as it lies in memory. */
+const packed = (a: Elements) => ('bytes' in a ? Int8Array.from(a.bytes) : 'halves' in a ? Int16Array.from(a.halves) : Float32Array.from(a.floats))
+const list = (a: Elements): string => ('bytes' in a ? `bytes [${a.bytes.join(', ')}]` : 'halves' in a ? `halfwords [${a.halves.join(', ')}]` : `floats [${a.floats.map((v) => formatFloat(Math.fround(v), true)).join(', ')}]`)
+/** Bytes read back as elements of the same kind. */
+const unpack = (a: Elements, b: Uint8Array): Elements => ('bytes' in a ? { bytes: [...(a.bytes.some((v) => v < 0) ? new Int8Array(b.buffer) : b)] } : 'halves' in a ? { halves: [...(a.halves.some((v) => v > 32767) ? new Uint16Array(b.buffer) : new Int16Array(b.buffer))] } : { floats: [...new Float32Array(b.buffer)] })
 const bytesOf = (a: Arg, at: number): number[] => {
   if (typeof a === 'string') return [...new TextEncoder().encode(a), 0]
   if (Array.isArray(a)) return a.flatMap((w) => { const v = typeof w === 'number' ? w : at + 4 * w.to; return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24] })
-  return typeof a === 'object' && 'bytes' in a ? a.bytes : []
+  return typeof a === 'object' && !('label' in a) ? [...new Uint8Array(packed(a).buffer)] : []
 }
 function describe(a: Arg, asHex: boolean): string {
   if (typeof a === 'number') return asHex ? `0x${(a >>> 0).toString(16)}` : String(a)
   if (typeof a === 'string') return quote(a)
   if (Array.isArray(a)) return `[${a.map((w) => (typeof w === 'number' ? w : `address of word ${w.to}`)).join(', ')}]`
-  return 'bytes' in a ? `bytes [${a.bytes.join(', ')}]` : a.label
+  return 'label' in a ? a.label : list(a)
 }
 
 /** Runs until the machine stops. Returns what went wrong, or '' if it ended normally. */
@@ -65,8 +71,12 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   })
   m.r[15] = addressOf(program, name)
   m.thumb = isArm(program, name) ? 0 : 1
+  const real = (v: number) => formatFloat(Math.fround(v), true)
+  for (let k = 0; k < 32; k++) m.fpu.words[k] = JUNK_FLOAT
+  const floats = Float32Array.from(c.floats ?? [])
+  m.fpu.words.set(new Uint32Array(floats.buffer))
   const kept = m.r.slice(4, 14)
-  const call = `${name}(${c.args.map((a) => describe(a, !!x.hex)).join(', ')})`
+  const call = `${name}(${[...c.args.map((a) => describe(a, !!x.hex)), ...[...floats].map((v, k) => `s${k} = ${real(v)}`)].join(', ')})`
   const fail = (text: string): Result => ({ ok: false, text: `${call}: ${text}` })
   const show = (v: number) => (x.hex ? `0x${hex(v)}` : String(v | 0))
 
@@ -80,10 +90,16 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
     if (m.r[0] !== c.result >>> 0 || (long && m.r[1] !== c.high! >>> 0)) return fail(`should return ${text(c.result, c.high ?? 0)}, but returned ${text(m.r[0], m.r[1])}.`)
     want.push(`returns ${text(c.result, c.high ?? 0)}`)
   }
+  if (c.float !== undefined) {
+    const got = m.fpu.single(0)
+    const close = Object.is(got, Math.fround(c.float)) || Math.abs(got - c.float) <= Math.abs(c.float) * 1e-6
+    if (!close) return fail(`should return s0 = ${real(c.float)}, but returned ${real(got)}.`)
+    want.push(`returns s0 = ${real(c.float)}`)
+  }
   for (const [k, v] of Object.entries(c.after ?? {})) {
     const expected = bytesOf(v, 0)
     const got = m.ram.slice(places[+k] - RAM_BASE, places[+k] - RAM_BASE + expected.length)
-    const shown = typeof v === 'string' ? quote(new TextDecoder().decode(got).split('\0')[0]) : `[${[...new Int32Array(got.buffer)].join(', ')}]`
+    const shown = typeof v === 'string' ? quote(new TextDecoder().decode(got).split('\0')[0]) : !Array.isArray(v) ? list(unpack(v, got)) : `[${[...new Int32Array(got.buffer)].join(', ')}]`
     if (expected.some((b, n) => b !== got[n])) return fail(`the memory should hold ${describe(v, false)} afterwards, but holds ${shown}.`)
     want.push(`leaves ${describe(v, false)}`)
   }
@@ -94,6 +110,8 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   if (m.r[13] !== kept[9]) return fail(`sp moved by ${(m.r[13] - kept[9]) | 0} bytes. Every push needs a matching pop.`)
   const lost = [...kept.slice(0, 8)].findIndex((v, k) => v !== m.r[4 + k])
   if (lost >= 0) return fail(`the result is right, but r${4 + lost} was changed. A function must leave r4-r11 as it found them; r0-r3 and r12 are free to use.`)
+  const single = m.fpu.words.subarray(16, 32).findIndex((v) => v !== JUNK_FLOAT)
+  if (single >= 0) return fail(`the result is right, but s${16 + single} was changed. A function must leave s16-s31 (d8-d15, q4-q7) as it found them; s0-s15 are free to use.`)
   return { ok: true, text: `${call} ${want.join(' and ')}` }
 }
 

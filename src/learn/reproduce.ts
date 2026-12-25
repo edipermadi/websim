@@ -6,6 +6,9 @@ import type { Arg, Case, Exercise, Trial } from './types'
 /** What a register holds in a check unless it is an argument, as it would in a real program. */
 export const junk = (register: number) => 0xbad00000 + register * 0x1111
 
+/** The same for s0 to s31: about -0.0032, which shows up in any result. */
+export const JUNK_FLOAT = 0xbb51eb85
+
 /** The bytes for a number of words on the stack, which stays aligned to 8. */
 export const stackSpace = (words: number) => (4 * words + 7) & ~7
 
@@ -25,7 +28,7 @@ export function reproduceCase(source: string, x: Exercise, c: Case, arm: boolean
     if (typeof a === 'number' || (typeof a === 'object' && 'label' in a)) return []
     const contents = typeof a === 'string' ? `.asciz ${JSON.stringify(a)}`
       : Array.isArray(a) ? `.word ${a.map((w) => (typeof w === 'number' ? number(w) : `${place(k)} + ${4 * w.to}`)).join(', ')}`
-      : `.byte ${a.bytes.join(', ')}`
+      : 'bytes' in a ? `.byte ${a.bytes.join(', ')}` : 'halves' in a ? `.hword ${a.halves.join(', ')}` : `.float ${a.floats.join(', ')}`
     // The same filler as in the check, so that reading too far finds the same bytes.
     return ['.balign 16', '.fill 16, 1, 0xa5', `${place(k)}: ${contents}`, '.fill 16, 1, 0xa5']
   }
@@ -40,6 +43,7 @@ export function reproduceCase(source: string, x: Exercise, c: Case, arm: boolean
     '_start:',
     ...(space ? [`sub sp, sp, #${space}`] : []),
     ...onStack.flatMap((v, k) => [`ldr r0, =${number(v)}`, `str r0, [sp, #${4 * k}]         @ argument ${k + 5}`]),
+    ...(c.floats ?? []).flatMap((v, k) => [`ldr r0, =0x${hex(new Uint32Array(Float32Array.of(v).buffer)[0])}`, `vmov s${k}, r0              @ ${v}`]),
     'ldr r12, =check_junk',
     'ldm r12, {r0-r12}       @ junk in all registers',
     ...c.args.slice(0, 4).map((a, k) => `ldr r${k}, =${value(a, k)}`),

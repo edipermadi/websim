@@ -1,9 +1,13 @@
 import { demo, layout, lesson, task } from './frame'
 import { ARM_UNIT } from './arm-lessons'
+import { DSP_UNIT } from './dsp-lessons'
+import { FLOAT_UNIT } from './float-lessons'
+import { INTEGER_UNIT, SYSTEM_LESSONS } from './integer-lessons'
 import MAKEFILE from './qemu/Makefile?raw'
 import LINK from './qemu/link.ld?raw'
 import MAIN from './qemu/main.s?raw'
 import STARTUP from './qemu/startup.s?raw'
+import { NEON_UNIT } from './neon-lessons'
 import type { Unit } from './types'
 
 /** The course. Links lead to the Thumb-2 reference, and in the ARM unit to the ARM one. Every program, exercise and solution here is run by the tests. */
@@ -427,8 +431,10 @@ export const UNITS: Unit[] = [
     lesson('wide-numbers', '64-bit numbers', 'Calculate with numbers that need two registers.', [
       'A 64-bit number takes two registers, one for each half. To add two of them, add the low halves first. If that carries out, the high halves need one more. The C flag remembers the carry, and [[adc]] adds it in:',
       demo('mvn r0, #0              @ low half: 0xffffffff\nmovs r1, #2             @ high half\nadds r0, r0, #1         @ low: wraps to 0, carry set\nadc r1, r1, #0          @ high: 2 + 0 + carry\nmov r0, r1\nsvc #2                  @ print 3\nsvc #0'),
-      'The `s` on the first addition matters: without it there is no carry to add. Nothing between the two may change the flags. Subtraction works the same way with `subs` and [[sbc]].',
-      'Multiplying two words gives up to 64 bits. [[umull]] returns both halves: `umull r0, r1, r2, r3` puts the low half in `r0` and the high half in `r1`. [[smull]] is the signed version, and [[umlal]] adds the product to a 64-bit sum.',
+      'The `s` on the first addition matters: without it there is no carry to add. Nothing between the two may change the flags. Subtraction works the same way with `subs` and [[sbc]], which takes away one more if the low half had to borrow:',
+      demo('movs r0, #0             @ low half\nmovs r1, #5             @ high half\nsubs r0, r0, #1         @ r0 = -1\nsbc r1, r1, #0          @ r1 = 4\nsvc #0'),
+      'Multiplying two words gives up to 64 bits. [[umull]] returns both halves: `umull r0, r1, r2, r3` puts the low half in `r0` and the high half in `r1`. [[smull]] is the signed version, and [[umlal]] adds the product to a 64-bit sum:',
+      demo('ldr r2, =0x10000\numull r0, r1, r2, r2    @ r1 = 1\numlal r0, r1, r2, r2    @ r1 = 2\nsvc #0'),
       'By convention, a 64-bit argument or result has its low half in the lower register, such as `r0` with the high half in `r1`.',
     ], [
       ['How would you add 96-bit numbers?', '`adds` for the lowest words, `adcs` for the middle ones and `adc` for the highest. The middle one needs its `s` to pass on the carry.'],
@@ -480,6 +486,7 @@ export const UNITS: Unit[] = [
       task({ id: 'sort', title: 'Sort an array', task: 'Sort the `r1` signed words at `r0` in ascending order, in place. Use any method. The number of words may be 0.', hint: 'Insertion sort: for i from 1 to n - 1, load element i. While the element before the gap is larger, move it up. Then store the loaded one in the gap.', call: 'sort', doc: 'sort the r1 signed words at r0', sample: 'ldr r0, =values\nmovs r1, #5', then: 'ldr r1, =values\nldr r0, [r1]\nsvc #2                  @ should print -8', body: 'push {r4, r5, r6, lr}\nmovs r2, #1             @ i\n1:\ncmp r2, r1\nbge 4f\nldr r3, [r0, r2, lsl #2]        @ the one to insert\nmov r4, r2              @ the gap\n2:\ncbz r4, 3f\nsubs r5, r4, #1\nldr r6, [r0, r5, lsl #2]        @ the one before it\ncmp r6, r3\nble 3f\nstr r6, [r0, r4, lsl #2]        @ move it up\nmov r4, r5\nb 2b\n3:\nstr r3, [r0, r4, lsl #2]\nadds r2, r2, #1\nb 1b\n4:\npop {r4, r5, r6, pc}', extra: '.data\nvalues: .word 5, -8, 40, 0, 3', cases: [{ args: [[5, -8, 40, 0, 3], 5], after: { 0: [-8, 0, 3, 5, 40] } }, { args: [[2, 1], 2], after: { 0: [1, 2] } }, { args: [[1, 2, 3], 3], after: { 0: [1, 2, 3] } }, { args: [[7, 7, -7, 7], 4], after: { 0: [-7, 7, 7, 7] } }, { args: [[4], 0], after: { 0: [4] } }] }),
     ]),
   ] },
+  INTEGER_UNIT,
   { title: 'Closer to the hardware', lessons: [
     lesson('interrupts', 'Interrupts', 'Let the hardware call your code.', [
       'So far, your code ran only when something called it. On a microcontroller, events such as a timer, a button or arriving data can **interrupt** the program at any moment. The CPU saves some registers, runs a function called a **handler**, and continues as if nothing had happened.',
@@ -496,8 +503,12 @@ export const UNITS: Unit[] = [
       { id: 'tick-count', title: 'Count the ticks', task: 'The main program sleeps until `ticks` reaches 5, then prints it. The handler does nothing yet, so the program never ends. Make the handler add 1 to `ticks`.', hint: 'Load the address, load the word, add 1 and store it, in `r0` to `r3`.', trials: [{ output: '5', words: { ticks: 5 } }],
         ...(() => { const program = (handler: string) => layout(`ldr r0, =0xe000ed08     @ VTOR\nldr r1, =vectors\nstr r1, [r0]\nldr r0, =0xe000e010     @ SysTick\nmovs r1, #99\nstr r1, [r0, #4]\nmovs r1, #7\nstr r1, [r0]\nldr r4, =ticks\nwait:\nwfi\nldr r0, [r4]\ncmp r0, #5\nblo wait\nsvc #2                  @ print r0\nsvc #0\n\n.thumb_func\non_tick:\n${handler}\nbx lr\n\n.align 8\nvectors:\n.word 0x20010000\n.fill 14, 4, 0\n.word on_tick\n\n.data\nticks: .word 0`) + '\n'; return { starter: program('@ your code here'), solution: program('ldr r1, =ticks\nldr r0, [r1]\nadds r0, r0, #1\nstr r0, [r1]') } })() },
     ]),
+    ...SYSTEM_LESSONS,
   ] },
+  DSP_UNIT,
+  FLOAT_UNIT,
   ARM_UNIT,
+  NEON_UNIT,
   { title: 'After the course', lessons: [
     lesson('qemu', 'On your own computer', 'Build a program with GNU tools, print with printf, run it in QEMU and debug it with GDB.', [
       'So far, everything ran in this page. Real projects use separate tools: an **assembler** makes object files, a **linker** joins them and places them in memory, and the result runs on a board or in an emulator. QEMU can emulate a whole Cortex-M3 board, so you need no hardware.',
@@ -543,13 +554,57 @@ export const UNITS: Unit[] = [
       ['Why does the `Makefile` use the option `-g`?', 'It records which source line each instruction came from. Without it, GDB could show only addresses and machine code, not your lines and comments.'],
       ['Why does `main` push `r4` and `lr`?', '`bl` overwrites `lr`, which `main` needs to return, and `r4` belongs to the caller. Together they also keep `sp` a multiple of 8, as `printf` expects.'],
     ], []),
+    lesson('instruction-map', 'A map of all instructions', 'See the whole instruction set on one page, and find the lesson for each part.', [
+      'You have now met every instruction in the two references. This page brings them together. Use it to look back: pick a line, and see whether you can say what each instruction does. If not, the lesson is named beside it.',
+      '**The integer set**, on every Cortex-M3 and later:',
+      { table: [['Task', 'Instructions', 'Lesson'],
+        ['Make a value', '`mov` `mvn` `movw` `movt` `adr`', 'Making values and addresses'],
+        ['Add and subtract', '`add` `adc` `sub` `sbc` `rsb`', 'Registers and arithmetic; 64-bit numbers'],
+        ['Logic', '`and` `orr` `eor` `bic` `orn`', 'Working on single bits'],
+        ['Shift', '`lsl` `lsr` `asr` `ror` `rrx`', 'Rotations and the bit that falls out'],
+        ['Compare', '`cmp` `cmn` `tst` `teq`', 'Every comparison and condition'],
+        ['Multiply and divide', '`mul` `mla` `mls` `umull` `smull` `umlal` `smlal` `udiv` `sdiv`', 'Division and remainders; Long products and fractions'],
+        ['Bit fields and widths', '`ubfx` `sbfx` `bfi` `bfc` `uxtb` `sxtb` `uxth` `sxth`', 'Widening values and bit fields'],
+        ['Reverse and count', '`rev` `rev16` `revsh` `rbit` `clz`', 'Byte order; Bit tricks'],
+        ['Saturate', '`ssat` `usat`', 'Saturation'],
+        ['Load and store', '`ldr` `str` and the byte, halfword and double forms; `ldm` `stm` `push` `pop`', 'Every load and store'],
+        ['Branch', '`b` `bl` `bx` `blx` `cbz` `cbnz` `tbb` `tbh` `it`', 'Comparing and branching; Every comparison and condition'],
+        ['Share data', '`ldrex` `strex` `clrex` `dmb` `dsb` `isb`', 'Sharing data safely'],
+        ['System', '`svc` `mrs` `msr` `cpsid` `cpsie` `wfi` `wfe` `sev` `nop` `bkpt` `udf`', 'Special registers and system instructions']] },
+      '**The extensions**, on larger processors:',
+      { table: [['Task', 'Instructions', 'Lesson'],
+        ['Four bytes or two halfwords', '`uadd8`, `sadd16` and 34 more, `sel` `usad8`', 'Four bytes in one register; Pairs of halfwords'],
+        ['Pack and extend', '`pkhbt` `pkhtb` `sxtb16` `uxtab` and relatives', 'Pairs of halfwords'],
+        ['Multiply halfwords', '`smulbb` `smlabb` `smulwb` `smuad` `smlad` `smmul` `umaal`', 'Multiplying halfwords; Two products at once'],
+        ['Floating point', '`vadd` `vmul` `vdiv` `vsqrt` `vfma` `vcmp` `vcvt` `vldr` `vldm`', 'The unit on floating point'],
+        ['Cortex-M7', '`vseleq` `vmaxnm` `vrinta` `vcvta`', 'Double precision and the Cortex-M7'],
+        ['ARM state only', '`rsc` `ldmib` `stmda` `swp`', 'Only in ARM state'],
+        ['Coprocessors', '`mrc` `mcr` `mrrc` `cdp` `ldc`', 'Coprocessors'],
+        ['Vectors', '`vld1` `vaddl` `vqadd` `vmull` `vceq` `vbsl` `vshrn` `vtbl` and more', 'The unit on NEON']] },
+      '**How to read a name you do not know.** Most long names are put together from parts:',
+      { table: [['Part', 'Meaning', 'Example'],
+        ['`s…`, `u…`', 'signed, unsigned', '`smull`, `umull`'],
+        ['`q…`', 'saturating', '`qadd`, `vqadd`'],
+        ['`h`', 'halving', '`uhadd8`, `vhadd`'],
+        ['`v…`', 'floating point or NEON', '`vadd`'],
+        ['`p` after `v`', 'pairs of neighbours', '`vpadd`'],
+        ['`r` in the middle, or at the end', 'rounding, or reversed', '`vrshr`, `smmulr`; `rsb`'],
+        ['`l`, `w`, `n` at the end', 'long, wide, narrow', '`vaddl`, `vaddw`, `vmovn`'],
+        ['`s` at the end', 'sets the flags', '`adds`'],
+        ['two letters at the end', 'a condition', '`addeq`']] },
+      'Take `vqrdmulh`: vector, saturating, rounding, doubling multiply, high half. It says exactly what it does.',
+      'In everyday code, some 30 instructions do nearly all the work. The others are there for the day when one of them saves you ten.',
+    ], [
+      ['What does `vqrshrun` do, by its name?', 'Vector shift right and narrow, saturating and rounding, from signed to unsigned.'],
+      ['Which three kinds of processor do these instructions need: `ssat`, `smlad`, `vtbl`?', 'Any Cortex-M3 or later; one with the DSP extension, such as the Cortex-M4; one with NEON, such as the Cortex-A15.'],
+    ], []),
     lesson('next', 'Where to go next', 'Choose what to learn after this course.', [
-      'You can now read and write Thumb-2 and ARM code, follow the calling rules and handle an interrupt. That is the core of assembly programming. What comes next depends on your interest.',
+      'You have met the whole instruction set: Thumb-2 and ARM, DSP, floating point and NEON. You can follow the calling rules, handle an interrupt and share data safely. What comes next depends on your interest.',
       '**Read compiler output.** This is the best practice there is. Compile a small C function with `arm-none-eabi-gcc -mcpu=cortex-m4 -O2 -S` and explain every line. Look up what you do not know in the reference.',
       '**Go deeper into Cortex-M.** Read [[exceptions|exceptions]] and [[interrupts|interrupts and faults]], then the simulator\'s example "Interrupts: two tasks with PendSV". It switches between two tasks, the heart of an operating system. Then get a cheap development board and blink an LED without a library.',
       '**Write programs for Linux.** On a Raspberry Pi with a 32-bit system, `as` and `ld` turn your code into a real program. The instructions are the same, but the services differ: the number of the service goes in `r7`, and `svc #0` calls it.',
-      '**Calculate with fractions.** The [[fp-registers|floating-point registers]] and instructions such as [[vadd]] and [[vmul]] follow the patterns you know. The example "Floating point: quadratic roots" is a good start.',
-      '**Process many values at once.** The DSP instructions, such as [[uadd8]], work on four bytes in one register. [[neon|NEON]] does the same on 16 bytes at a time, on larger CPUs. Take the array sum from this course and see how much faster you can make it.',
+      '**Practise with larger programs.** Open the examples in the simulator, such as "Floating point: quadratic roots". Step through one, then change it.',
+      '**Make something faster.** Take an exercise you solved with a loop, and write it again with DSP or [[neon|NEON]] instructions. Compare the number of executed instructions, which the simulator shows.',
       '**Ideas for small projects**',
       { list: ['Copy a block of memory as fast as possible, using [[ldm]] and [[stm]].', 'Draw a triangle of stars, with the size as an argument.', 'Search a sorted array by halving it, and compare the number of steps with a plain search.', 'Encode a string so that each letter moves by 13 places. Applying it twice gives the original.', 'Compute the CRC-32 of a string, then compare with the simulator\'s example.'] },
       'The reference in this site covers every instruction the simulator knows. You do not need to memorise it. Knowing what exists, and where to look it up, is enough.',
