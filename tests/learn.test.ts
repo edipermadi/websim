@@ -10,7 +10,7 @@ import { progress } from '../src/learn/progress'
 import { receive, received } from '../src/learn/receive'
 import { junk, restore } from '../src/learn/reproduce'
 import { exerciseFromHash, programFromHash, programHash, withExercise } from '../src/share'
-import { EXERCISES, LESSONS } from '../src/learn/lessons'
+import { EXERCISES, LESSONS, UNITS } from '../src/learn/lessons'
 import { assemble } from '../src/core/assembler'
 import { Machine, RAM_BASE } from '../src/core/machine'
 import { examples } from '../src/examples'
@@ -133,6 +133,19 @@ describe('course', () => {
     expect(sample.ok, sample.message).toBe(true)
     const should = /@ should print (\S+)/.exec(x.solution)
     if (should) expect(sample.output).toBe(should[1])
+  })
+  it('keeps the levels in order, so that beginners can skip the rest', () => {
+    const order = ['Beginner', 'Intermediate', 'Advanced', undefined]
+    const levels = UNITS.map((u) => order.indexOf(u.level))
+    expect(levels).toEqual([...levels].sort((a, b) => a - b))
+    expect(new Set(levels).size).toBe(4)
+  })
+  it('limits instructions, and notices time that depends on the data', () => {
+    expect(failure(altered('sum-fast', 'ldmia   r0!, {r2, r3, r4, r12}', 'ldmia r0!, {r2, r3}\n ldmia r0!, {r4, r12}\n nop\n nop\n nop'))).toMatch(/it took \d+ instructions; the goal is 75 or fewer/)
+    expect(altered('same-secret', /subs +r2, r2, #1/, 'nop\n subs r2, r2, #1').ok).toBe(true)
+    expect(failure(altered('same-secret', /subs +r2, r2, #1/, 'cbz r3, 2f\n nop\n2:\n subs r2, r2, #1'))).toMatch(/time depends on the data/)
+    expect(altered('choose', /cmp +r2, #1/, 'cbz r2, 2f\n nop\n2:\n cmp r2, #1').results.map((r) => r.text).join()).toMatch(/without cbz/)
+    for (const x of EXERCISES) for (const n of x.avoid ?? []) expect(THUMB.lookup(n) ?? ARM.lookup(n), `${x.id} avoids ${n}`).toBeDefined()
   })
   it('explains what is wrong', () => {
     expect(failure(altered('smaller', 'ble', 'bge'))).toBe('smaller(20, 8): should return 8, but returned 20.')

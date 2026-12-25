@@ -2,7 +2,7 @@ import { demo, lesson, task } from './frame'
 import type { Unit } from './types'
 
 /** The DSP extension of the Cortex-M4, M7 and ARMv7-A. */
-export const DSP_UNIT: Unit = { title: 'Several values at once (DSP)', lessons: [
+export const DSP_UNIT: Unit = { title: 'Several values at once (DSP)', level: 'Intermediate', lessons: [
   lesson('saturation', 'Saturation', 'Stop at the limit instead of wrapping around.', [
     'Normal arithmetic wraps: one more than the largest number is the smallest. In sound that is a loud crack, and in a picture a black dot in the brightest spot. **Saturating** arithmetic stops at the limit instead.',
     '[[ssat]] limits a signed number to a range given in bits. [[usat]] does it for an unsigned range, so negative numbers become 0. Both are on the Cortex-M3 too.',

@@ -45,6 +45,12 @@ export interface Exercise {
   avoid?: string[]
   /** The most bytes the function may take. */
   bytes?: number
+  /** The most instructions it may execute in any case. */
+  steps?: number
+  /** It must execute the same number of instructions in every case, as code that handles secrets does. */
+  steady?: boolean
 }
 export interface Lesson { id: string; title: string; goal: string; blocks: Block[]; /** Where real programs need this. */ uses?: Block[]; quiz: [question: string, answer: string][]; exercises: Exercise[]; /** About ARM state: links lead to the ARM reference. */ arm?: boolean }
-export interface Unit { title: string; lessons: Lesson[] }
+/** Beginners can leave out everything above their level. A unit without a level is for everyone. */
+export type Level = 'Beginner' | 'Intermediate' | 'Advanced'
+export interface Unit { title: string; level?: Level; lessons: Lesson[] }

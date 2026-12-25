@@ -30,7 +30,7 @@ interface Parts {
 }
 const ARM_HEADER = '.cpu cortex-a15\n.arm\n'
 /** An exercise to write one function, with a small program that calls it. */
-export function task(p: Parts & Pick<Exercise, 'hex' | 'avoid' | 'bytes' | 'arm'>): Exercise {
+export function task(p: Parts & Pick<Exercise, 'hex' | 'avoid' | 'bytes' | 'steps' | 'steady' | 'arm'>): Exercise {
   const { doc, sample, then = 'svc #2                  @ print r0', begin = '@ your code here\nbx lr', body, extra, ...rest } = p
   const program = (code: string) => `${p.arm ? ARM_HEADER : ''}${layout(`${sample ? `${sample}\n` : ''}bl ${p.call}\n${then}\nsvc #0\n\n@ ${doc}\n${p.call}:\n${code}${extra ? `\n\n${extra}` : ''}`)}\n`
   return { ...rest, starter: program(begin), solution: program(body) }
@@ -38,6 +38,8 @@ export function task(p: Parts & Pick<Exercise, 'hex' | 'avoid' | 'bytes' | 'arm'
 /** A program shown in a lesson. */
 export const demo = (code: string): Block => ({ code: layout(code), run: true })
 export const lesson = (id: string, title: string, goal: string, blocks: Block[], quiz: Lesson['quiz'], exercises: Exercise[]): Lesson => ({ id, title, goal, blocks, quiz, exercises })
+/** Adds a use case, which is shown before the exercises. */
+export const withUse = (l: Lesson, uses: Block[]): Lesson => ({ ...l, uses })
 
 /** The same for ARM state. */
 export const armTask = (p: Parameters<typeof task>[0]): Exercise => task({ ...p, arm: true })

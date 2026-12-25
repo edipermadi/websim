@@ -2,7 +2,7 @@ import { demo, layout, lesson, task } from './frame'
 import type { Lesson, Unit } from './types'
 
 /** What the first units leave out of the integer instruction set. */
-export const INTEGER_UNIT: Unit = { title: 'The rest of the integer set', lessons: [
+export const INTEGER_UNIT: Unit = { title: 'The rest of the integer set', level: 'Intermediate', lessons: [
   lesson('making-values', 'Making values and addresses', 'Build any constant or address, and know what each way costs.', [
     'The lesson "Loading constants" showed how to choose between an immediate, two halves and the literal pool. This one takes a closer look at the instructions, and adds some relatives.',
     '**Two halves.** [[movw]] writes the low 16 bits of a register and clears the rest. [[movt]], "move top", writes the high 16 bits and keeps the low ones. Together they make any 32-bit value:',

@@ -2,7 +2,7 @@ import { armDemo, armLesson, armTask, layout } from './frame'
 import type { Unit } from './types'
 
 /** The part of the course on ARM state. Links lead to the ARM reference. */
-export const ARM_UNIT: Unit = { title: 'The ARM instruction set', lessons: [
+export const ARM_UNIT: Unit = { title: 'The ARM instruction set', level: 'Intermediate', lessons: [
   armLesson('arm-state', 'From Thumb-2 to ARM', 'Write your first ARM code, and see what carries over.', [
     'Larger ARMv7 processors, such as the Cortex-A series in older phones and the Raspberry Pi 2, understand two instruction sets. One is Thumb-2, which you know. The other is the original **ARM** instruction set, also called ARM32 or A32. Cortex-M microcontrollers do not have it.',
     'You already know most of it. The registers, the flags, the calling rules and nearly all instruction names are the same:',

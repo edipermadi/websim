@@ -2,7 +2,7 @@ import { armDemo, armLesson, armTask } from './frame'
 import type { Unit } from './types'
 
 /** NEON, in ARM state. */
-export const NEON_UNIT: Unit = { title: 'Vectors with NEON', lessons: [
+export const NEON_UNIT: Unit = { title: 'Vectors with NEON', level: 'Advanced', lessons: [
   armLesson('neon-start', 'Your first vectors', 'Load, add and store many numbers at once.', [
     'The packed DSP instructions work on 4 bytes at a time. **NEON** works on 16. It is the vector unit of the larger ARMv7-A processors, used for pictures, sound, video and neural networks. Cortex-M does not have it. As in the last unit, the programs are in ARM state on a Cortex-A15.',
     '**Registers.** NEON has 32 registers of 64 bits, `d0` to `d31`. Two neighbours together form a 128-bit register: `q0` is `d0` and `d1`, `q1` is `d2` and `d3`, up to `q15`. They are the same registers that hold floats.',

@@ -4,7 +4,7 @@ import type { Unit } from './types'
 const PRINT = 'svc #5                  @ print s0'
 
 /** The floating-point extension. */
-export const FLOAT_UNIT: Unit = { title: 'Floating point', lessons: [
+export const FLOAT_UNIT: Unit = { title: 'Floating point', level: 'Intermediate', lessons: [
   lesson('floats', 'Numbers with a fraction', 'Calculate with floating-point registers.', [
     'Many processors have a **floating-point unit**, or FPU, with registers and instructions of its own. The 32 registers `s0` to `s31` each hold one number such as 3.75 or -0.001, in 32 bits. This is called single precision, and is a `float` in C.',
     'The instructions start with `v`. A suffix names the type of the numbers, `.f32` for single precision. `svc #5` prints `s0`.',

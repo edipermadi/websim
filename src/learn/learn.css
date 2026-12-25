@@ -39,3 +39,5 @@ button { font: inherit; border: 0; cursor: pointer; }
   nav [aria-current] { scroll-margin-top: 110px; }
   .exercise h3 { scroll-margin-top: 110px; }
 }
+.level { margin-left: 8px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+.optional { color: var(--muted); }

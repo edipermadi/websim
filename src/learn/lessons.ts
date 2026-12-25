@@ -1,4 +1,5 @@
 import { demo, layout, lesson, task } from './frame'
+import { ALGORITHM_UNIT } from './algorithm-lessons'
 import { ARM_UNIT } from './arm-lessons'
 import { DSP_UNIT } from './dsp-lessons'
 import { FLOAT_UNIT } from './float-lessons'
@@ -8,12 +9,13 @@ import LINK from './qemu/link.ld?raw'
 import MAIN from './qemu/main.s?raw'
 import STARTUP from './qemu/startup.s?raw'
 import { NEON_UNIT } from './neon-lessons'
+import { SYSTEM_UNIT } from './system-lessons'
 import type { Unit } from './types'
 import { USES } from './uses'
 
 /** The course. Links lead to the Thumb-2 reference, and in the ARM unit to the ARM one. Every program, exercise and solution here is run by the tests. */
 export const UNITS: Unit[] = [
-  { title: 'First steps', lessons: [
+  { title: 'First steps', level: 'Beginner', lessons: [
     lesson('first-program', 'Your first program', 'Write, run and step through a program of a few instructions.', [
       'A CPU does one small thing at a time: add two numbers, copy a value, jump to another place. Each of these steps is an **instruction**. Assembly language is a way to write them down, one per line.',
       'The CPU works on **registers**: a handful of places inside it that each hold one 32-bit number. You will mostly use `r0` to `r12`.',
@@ -100,7 +102,7 @@ export const UNITS: Unit[] = [
       task({ id: 'clear-bit', title: 'Clear any bit', task: 'Clear the bit of `r0` whose number, 0 to 31, is in `r1`. Leave all other bits alone.', hint: 'The mask is the same as for setting. Only the last instruction differs.', call: 'clear_bit', doc: 'clear bit number r1 of r0', sample: 'movs r0, #0x61\nmovs r1, #5', then: 'svc #4                  @ print r0 in hexadecimal', body: 'movs r2, #1\nlsls r2, r2, r1         @ mask\nbic r0, r0, r2\nbx lr', hex: true, cases: [{ args: [0x61, 5], result: 0x41 }, { args: [0x41, 5], result: 0x41 }, { args: [0xffffffff, 0], result: 0xfffffffe }, { args: [0x80000001, 31], result: 1 }] }),
     ]),
   ] },
-  { title: 'Decisions and loops', lessons: [
+  { title: 'Decisions and loops', level: 'Beginner', lessons: [
     lesson('branches', 'Comparing and branching', 'Choose between two paths.', [
       'Normally the CPU runs one instruction after the other. A **branch** makes it continue somewhere else: `b done` jumps to the label `done`.',
       'A conditional branch jumps only if a condition holds. You compare first, then branch on the result:',
@@ -202,7 +204,7 @@ export const UNITS: Unit[] = [
       task({ id: 'hunt-digits', title: 'Bug hunt: how many digits?', task: 'This function should return how many decimal digits the unsigned number `r0` has. 472 has 3, and 0 has 1. It is right for most numbers. Find the bug and fix it.', hint: 'Step through the case 10. What should the comparison decide there?', call: 'digits', doc: 'r0 = number of decimal digits of r0', sample: 'mov r0, #472', begin: 'movs r1, #1             @ digits so far\nmovs r2, #10\n1:\ncmp r0, #10\nbls 2f                  @ one digit left\nudiv r0, r0, r2\nadds r1, r1, #1\nb 1b\n2:\nmov r0, r1\nbx lr', body: 'movs r1, #1             @ digits so far\nmovs r2, #10\n1:\ncmp r0, #10\nblo 2f                  @ one digit left: 0 to 9\nudiv r0, r0, r2\nadds r1, r1, #1\nb 1b\n2:\nmov r0, r1\nbx lr', cases: [{ args: [472], result: 3 }, { args: [7], result: 1 }, { args: [0], result: 1 }, { args: [10], result: 2 }, { args: [1000], result: 4 }, { args: [4294967295], result: 10 }] }),
     ]),
   ] },
-  { title: 'Memory', lessons: [
+  { title: 'Memory', level: 'Beginner', lessons: [
     lesson('memory', 'Loading and storing', 'Keep values in memory and change them there.', [
       'Thirteen registers are soon full. Everything else lives in **memory**, a long row of bytes, each with a number: its **address**. A 32-bit value, called a **word**, takes four bytes.',
       'ARM can only calculate in registers. To change something in memory, you load it, change it and store it back:',
@@ -378,7 +380,7 @@ export const UNITS: Unit[] = [
       task({ id: 'hunt-stride', title: 'Bug hunt: the wrong player', task: 'The players are the same as in the first exercise: number, points, level. This function should return the sum of the points of `r1` players, at least one. It works for one player. Find the bug and fix it.', hint: 'Write down `r0` at the start of each round. Where does the second player start?', call: 'total_points', doc: 'r0 = sum of the points of the r1 players at r0', sample: 'ldr r0, =players\nmovs r1, #2', begin: 'movs r2, #0             @ sum\n1:\nldr r3, [r0, #4]        @ points\nadds r2, r2, r3\nadds r0, r0, #8         @ next player\nsubs r1, r1, #1\nbne 1b\nmov r0, r2\nbx lr', body: 'movs r2, #0             @ sum\n1:\nldr r3, [r0, #4]        @ points\nadds r2, r2, r3\nadds r0, r0, #12        @ next player: three words\nsubs r1, r1, #1\nbne 1b\nmov r0, r2\nbx lr', extra: '.data\nplayers: .word 7, 300, 2        @ number, points, level\n         .word 9, 450, 3', cases: [{ args: [[7, 300, 2, 9, 450, 3], 2], result: 750 }, { args: [[1, 5, 9], 1], result: 5 }, { args: [[1, 1, 1, 2, 2, 2, 3, 3, 3], 3], result: 6 }] }),
     ]),
   ] },
-  { title: 'Functions', lessons: [
+  { title: 'Functions', level: 'Beginner', lessons: [
     lesson('functions', 'Calling functions', 'Split a program into functions that follow the common rules.', [
       'You have been writing functions since the second lesson. Now to what makes them work. [[bl]] jumps to a label, but first it puts the address of the next instruction in `lr`, the **link register**. `bx lr` jumps to that address, back to the caller.',
       demo("movs r0, #7\nbl double\nsvc #2                  @ print 14\nmovs r0, #' '\nsvc #1\nmovs r0, #50\nbl double\nsvc #2                  @ print 100\nsvc #0\n\ndouble:\nadds r0, r0, r0\nbx lr"),
@@ -476,7 +478,7 @@ export const UNITS: Unit[] = [
       task({ id: 'hunt-return', title: 'Bug hunt: no way back', task: 'This function should return 4 × `r0` by calling `double` twice. It never returns. Find the bug and fix it, without changing `double`.', hint: 'Write down `lr` when the function starts, and look at it again at the `bx lr`. The lesson on the stack shows the repair.', call: 'quadruple', doc: 'r0 = 4 * r0', sample: 'movs r0, #5', begin: 'bl double\nbl double\nbx lr', body: 'push {r4, lr}           @ bl overwrites lr\nbl double\nbl double\npop {r4, pc}', extra: '@ r0 = 2 * r0\ndouble:\nadds r0, r0, r0\nbx lr', cases: [{ args: [5], result: 20 }, { args: [0], result: 0 }, { args: [-3], result: -12 }] }),
     ]),
   ] },
-  { title: 'Technique', lessons: [
+  { title: 'Technique', level: 'Beginner', lessons: [
     lesson('wide-numbers', '64-bit numbers', 'Calculate with numbers that need two registers.', [
       'A 64-bit number takes two registers, one for each half. To add two of them, add the low halves first. If that carries out, the high halves need one more. The C flag remembers the carry, and [[adc]] adds it in:',
       demo('mvn r0, #0              @ low half: 0xffffffff\nmovs r1, #2             @ high half\nadds r0, r0, #1         @ low: wraps to 0, carry set\nadc r1, r1, #0          @ high: 2 + 0 + carry\nmov r0, r1\nsvc #2                  @ print 3\nsvc #0'),
@@ -535,8 +537,9 @@ export const UNITS: Unit[] = [
       task({ id: 'sort', title: 'Sort an array', task: 'Sort the `r1` signed words at `r0` in ascending order, in place. Use any method. The number of words may be 0.', hint: 'Insertion sort: for i from 1 to n - 1, load element i. While the element before the gap is larger, move it up. Then store the loaded one in the gap.', call: 'sort', doc: 'sort the r1 signed words at r0', sample: 'ldr r0, =values\nmovs r1, #5', then: 'ldr r1, =values\nldr r0, [r1]\nsvc #2                  @ should print -8', body: 'push {r4, r5, r6, lr}\nmovs r2, #1             @ i\n1:\ncmp r2, r1\nbge 4f\nldr r3, [r0, r2, lsl #2]        @ the one to insert\nmov r4, r2              @ the gap\n2:\ncbz r4, 3f\nsubs r5, r4, #1\nldr r6, [r0, r5, lsl #2]        @ the one before it\ncmp r6, r3\nble 3f\nstr r6, [r0, r4, lsl #2]        @ move it up\nmov r4, r5\nb 2b\n3:\nstr r3, [r0, r4, lsl #2]\nadds r2, r2, #1\nb 1b\n4:\npop {r4, r5, r6, pc}', extra: '.data\nvalues: .word 5, -8, 40, 0, 3', cases: [{ args: [[5, -8, 40, 0, 3], 5], after: { 0: [-8, 0, 3, 5, 40] } }, { args: [[2, 1], 2], after: { 0: [1, 2] } }, { args: [[1, 2, 3], 3], after: { 0: [1, 2, 3] } }, { args: [[7, 7, -7, 7], 4], after: { 0: [-7, 7, 7, 7] } }, { args: [[4], 0], after: { 0: [4] } }] }),
     ]),
   ] },
+  ALGORITHM_UNIT,
   INTEGER_UNIT,
-  { title: 'Closer to the hardware', lessons: [
+  { title: 'Closer to the hardware', level: 'Intermediate', lessons: [
     lesson('interrupts', 'Interrupts', 'Let the hardware call your code.', [
       'So far, your code ran only when something called it. On a microcontroller, events such as a timer, a button or arriving data can **interrupt** the program at any moment. The CPU saves some registers, runs a function called a **handler**, and continues as if nothing had happened.',
       'The CPU finds the handlers through a **vector table**, a list of function addresses with a fixed order. Entry 15 belongs to SysTick, a timer in every Cortex-M. [[exceptions|The reference]] has the full list.',
@@ -558,6 +561,7 @@ export const UNITS: Unit[] = [
   FLOAT_UNIT,
   ARM_UNIT,
   NEON_UNIT,
+  SYSTEM_UNIT,
   { title: 'After the course', lessons: [
     lesson('qemu', 'On your own computer', 'Build a program with GNU tools, print with printf, run it in QEMU and debug it with GDB.', [
       'So far, everything ran in this page. Real projects use separate tools: an **assembler** makes object files, a **linker** joins them and places them in memory, and the result runs on a board or in an emulator. QEMU can emulate a whole Cortex-M3 board, so you need no hardware.',
@@ -604,7 +608,7 @@ export const UNITS: Unit[] = [
       ['Why does `main` push `r4` and `lr`?', '`bl` overwrites `lr`, which `main` needs to return, and `r4` belongs to the caller. Together they also keep `sp` a multiple of 8, as `printf` expects.'],
     ], []),
     lesson('instruction-map', 'A map of all instructions', 'See the application instructions of ARMv7 on one page, and find the lesson for each part.', [
-      'You have now met every ARMv7 instruction that an application can use, and the system instructions of Cortex-M. Left out are those that only an operating system on ARMv7-A needs, such as `smc` and `rfe`, and what ARMv8 added later, such as `crc32b`. This page brings them together. Use it to look back: pick a line, and see whether you can say what each instruction does. If not, the lesson is named beside it.',
+      'The course teaches every ARMv7 instruction that an application can use, and the system instructions of Cortex-M. Left out are those that only an operating system on ARMv7-A needs, such as `smc` and `rfe`, and what ARMv8 added later, such as `crc32b`. This page brings them together. Use it to look back: pick a line, and see whether you can say what each instruction does. If not, the lesson is named beside it.',
       '**The integer set**, on every Cortex-M3 and later:',
       { table: [['Task', 'Instructions', 'Lesson'],
         ['Make a value', '`mov` `mvn` `movw` `movt` `adr`', 'Loading constants; Making values and addresses'],
@@ -658,19 +662,19 @@ export const UNITS: Unit[] = [
       ['Which three kinds of processor do these instructions need: `ssat`, `smlad`, `vtbl`?', 'Any Cortex-M3 or later; one with the DSP extension, such as the Cortex-M4; one with NEON, such as the Cortex-A15.'],
     ], []),
     lesson('next', 'Where to go next', 'Choose what to learn after this course.', [
-      'You have met all of ARMv7 that applications use: Thumb-2 and ARM, DSP, floating point and NEON. You can follow the calling rules, handle an interrupt and share data safely. What comes next depends on your interest.',
+      'If you came here from the beginner units, you can write, read and debug programs of your own. That is a good moment to practise, before you go on with the intermediate units.', 'If you have taken all units, you have met all of ARMv7 that applications use, and built the main parts of a small operating system. What comes next depends on your interest.',
       '**Read compiler output.** This is the best practice there is. Compile a small C function with `arm-none-eabi-gcc -mcpu=cortex-m4 -O2 -S` and explain every line. Look up what you do not know in the reference.',
-      '**Go deeper into Cortex-M.** Read [[exceptions|exceptions]] and [[interrupts|interrupts and faults]], then the simulator\'s example "Interrupts: two tasks with PendSV". It switches between two tasks, the heart of an operating system. Then get a cheap development board and blink an LED without a library.',
+      '**Go deeper into Cortex-M.** Read [[exceptions|exceptions]] and [[interrupts|interrupts and faults]], then the simulator\'s example "Interrupts: two tasks with PendSV". It switches between two tasks, as in "A small operating system" but with other details. Then get a cheap development board and blink an LED without a library.',
       '**Write programs for Linux.** On a Raspberry Pi with a 32-bit system, `as` and `ld` turn your code into a real program. The instructions are the same, but the services differ: the number of the service goes in `r7`, and `svc #0` calls it.',
       '**Practise with larger programs.** Open the examples in the simulator, such as "Floating point: quadratic roots". Step through one, then change it.',
       '**Make something faster.** Take an exercise you solved with a loop, and write it again with DSP or [[neon|NEON]] instructions. Compare the number of executed instructions, which the simulator shows.',
       '**Ideas for small projects**',
-      { list: ['Copy a block of memory as fast as possible, using [[ldm]] and [[stm]].', 'Draw a triangle of stars, with the size as an argument.', 'Search a sorted array by halving it, and compare the number of steps with a plain search.', 'Encode a string so that each letter moves by 13 places. Applying it twice gives the original.', 'Compute the CRC-32 of a string, then compare with the simulator\'s example.'] },
+      { list: ['Add a square root and a minus sign to the calculator in "A tiny interpreter".', 'Draw a triangle of stars, with the size as an argument.', 'Compute 50! with the functions from "Numbers of any size", and print all 65 digits.', 'Encode a string so that each letter moves by 13 places. Applying it twice gives the original.', 'Give the small operating system a third task, and a service that lets a task sleep for some ticks.'] },
       'The reference in this site covers every instruction the simulator knows. You do not need to memorise it. Knowing what exists, and where to look it up, is enough.',
     ], [], []),
   ] },
 ]
 
 export const LESSONS = UNITS.flatMap((u) => u.lessons)
-for (const l of LESSONS) l.uses = USES[l.id]
+for (const l of LESSONS) l.uses ??= USES[l.id]
 export const EXERCISES = LESSONS.flatMap((l) => l.exercises)

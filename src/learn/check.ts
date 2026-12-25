@@ -40,9 +40,10 @@ function describe(a: Arg, asHex: boolean): string {
 }
 
 /** Runs until the machine stops. Returns what went wrong, or '' if it ended normally. */
+let executed = 0
 function run(m: Machine): string {
-  let n = 0
-  while (n < MAX_STEPS && m.step()) n++
+  executed = 0
+  while (executed < MAX_STEPS && m.step()) executed++
   if (!m.stopped) return `it was still running after ${MAX_STEPS.toLocaleString('en')} instructions. Is there a loop that never ends?`
   return m.stopped.kind === 'exit' ? '' : `it stopped: ${m.stopped.message}`
 }
@@ -112,7 +113,8 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   if (lost >= 0) return fail(`the result is right, but r${4 + lost} was changed. A function must leave r4-r11 as it found them; r0-r3 and r12 are free to use.`)
   const single = m.fpu.words.subarray(16, 32).findIndex((v) => v !== JUNK_FLOAT)
   if (single >= 0) return fail(`the result is right, but s${16 + single} was changed. A function must leave s16-s31 (d8-d15, q4-q7) as it found them; s0-s15 are free to use.`)
-  return { ok: true, text: `${call} ${want.join(' and ')}` }
+  if (x.steps && executed > x.steps) return fail(`the result is right, but it took ${executed} instructions; the goal is ${x.steps} or fewer.`)
+  return { ok: true, text: `${call} ${want.join(' and ')}${x.steps || x.steady ? `, in ${executed} instructions` : ''}` }
 }
 
 function checkTrial(program: Program, t: Trial): Result {
@@ -155,10 +157,13 @@ export function check(x: Exercise, source: string): Report {
   if (x.call && !program.symbols.has(x.call)) results.push({ ok: false, text: `The label ${x.call} is missing.` })
   else if (x.arm && x.call && !isArm(program, x.call)) results.push({ ok: false, text: `${x.call} is not ARM code. Keep the lines .cpu cortex-a15 and .arm at the top.` })
   else {
+    const counts = new Set<number>()
     for (const c of x.cases ?? []) {
       const r = checkCase(program, x, c)
+      counts.add(executed)
       results.push(r.ok ? r : { ...r, program: reproduceCase(source, x, c, isArm(program, x.call!), r.text) })
     }
+    if (x.steady && counts.size > 1 && results.every((r) => r.ok)) results.push({ ok: false, text: `The results are right, but the time depends on the data: from ${Math.min(...counts)} to ${Math.max(...counts)} instructions. It must be the same for all inputs.` })
     for (const t of x.trials ?? []) {
       const r = checkTrial(program, t)
       results.push(r.ok ? r : { ...r, program: reproduceTrial(source, t) })
