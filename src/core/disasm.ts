@@ -1,5 +1,6 @@
 import { COND_NAMES, REG_NAMES, SHIFT_NAMES, hex } from './bits'
 import type { Instr } from './decoder'
+import { dspOperands } from './dsp'
 import { SYSREG_NAMES } from './sysregs'
 import { expandFpImm, formatFloat } from './vfp'
 import { structureRegs } from './decoder-neon'
@@ -71,6 +72,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
 
   if (i.neon) return neon()
   if (i.op[0] === 'v') return vfp()
+  if (i.dsp) return out(name(i.op), ...dspOperands(i, R))
 
   switch (i.op) {
     case 'undefined': return out('<undefined>')
@@ -100,6 +102,9 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
     case 'sxtb': case 'sxth': case 'uxtb': case 'uxth': return out(name(i.op), R(i.rd), R(i.rm), ...(i.shiftAmount ? [`ror #${i.shiftAmount}`] : []))
     case 'clz': case 'rbit': case 'rev': case 'rev16': case 'revsh': return out(name(i.op), R(i.rd), R(i.rm))
     case 'ldrd': case 'strd': return out(name(i.op), R(i.rd), R(i.ra), mem())
+    case 'ldrexd': return out(name(i.op), R(i.rd), R(i.rm), `[${R(i.rn)}]`)
+    case 'strexd': return out(name(i.op), R(i.ra), R(i.rd), R(i.rm), `[${R(i.rn)}]`)
+    case 'swp': case 'swpb': return out(name(i.op), R(i.rd), R(i.rm), `[${R(i.rn)}]`)
     case 'strex': case 'strexb': case 'strexh': return out(name(i.op), R(i.ra), R(i.rd), mem())
     case 'pld': case 'pli': return out(name(i.op), i.rn === 15 ? target(pcRel + (i.add ? i.imm : -i.imm)) : mem())
     case 'ldm': case 'stm': case 'ldmdb': case 'stmdb': case 'ldmib': case 'stmib': case 'ldmda': case 'stmda': return out(name(i.op), R(i.rn) + (i.wback ? '!' : ''), regList(i.list))
@@ -115,7 +120,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
     case 'bkpt': return out('bkpt', `#0x${hex(i.imm, 2)}`)
     case 'cpsid': case 'cpsie': return out(i.op, (i.imm & 2 ? 'i' : '') + (i.imm & 1 ? 'f' : ''))
     case 'mrs': return out(name('mrs'), R(i.rd), SYSREG_NAMES[i.imm] ?? `#${i.imm}`)
-    case 'msr': { const n = i.arm ? 'apsr' : SYSREG_NAMES[i.imm] ?? `#${i.imm}`; return out(name('msr'), i.arm || i.imm < 4 ? `${n}_nzcvq` : n, i.useImm ? num(i.imm) : R(i.rn)) }
+    case 'msr': { const n = i.arm ? 'apsr' : SYSREG_NAMES[i.imm] ?? `#${i.imm}`; return out(name('msr'), i.arm || i.imm < 4 ? `${n}_${['', 'g', 'nzcvq', 'nzcvqg'][i.list]}` : n, i.useImm ? num(i.imm) : R(i.rn)) }
     case 'dmb': case 'dsb': case 'isb': return out(name(i.op), i.imm === 15 ? 'sy' : `#${i.imm}`)
     case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'clrex': return out(name(i.op))
     default:
@@ -199,6 +204,11 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
         if (i.useImm) { const x = expandFpImm(i.imm); return out(v('vmov', type), f(i.rd), `#${x}${Number.isInteger(x) ? '.0' : ''}`) }
         return out(v('vmov', type), f(i.rd), f(i.rm))
       case 'vabs': case 'vneg': case 'vsqrt': return out(v(i.op, type), f(i.rd), f(i.rm))
+      case 'vcvtb': case 'vcvtt': case 'vcvta': case 'vcvtn': case 'vcvtp': case 'vcvtm': {
+        const [to, from] = i.types.slice(1).split('.')
+        return out(v(i.op, i.types), FP(i.rd, to === 'f64'), FP(i.rm, from === 'f64'))
+      }
+      case 'vrinta': case 'vrintn': case 'vrintp': case 'vrintm': case 'vrintr': case 'vrintx': case 'vrintz': return out(v(i.op, type), f(i.rd), f(i.rm))
       default: return out(v(i.op, type), f(i.rd), f(i.rn), f(i.rm))
     }
   }

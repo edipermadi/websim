@@ -20,6 +20,11 @@ const flags = computed(() => {
   const apsr = machine.apsr
   return FLAGS.map(([name, bit, title]) => ({ name, title, on: (apsr >>> bit) & 1, changed: ((apsr ^ previous.value[16]) >>> bit) & 1 }))
 })
+const ge = computed(() => {
+  void tick.value
+  if (!machine.dsp) return null
+  return { text: machine.ge.toString(2).padStart(4, '0'), on: machine.ge !== 0, changed: ((machine.apsr ^ previous.value[16]) & 0xf0000) !== 0 }
+})
 const state = computed(() => {
   void tick.value
   return `${machine.profile === 'a' ? 'ARMv7-A' : 'ARMv7-M'}, ${machine.thumb ? 'Thumb' : 'ARM'} state`
@@ -48,6 +53,7 @@ const it = computed(() => {
     </div>
     <div class="flags">
       <span v-for="f in flags" :key="f.name" class="flag" :class="{ on: f.on, changed: f.changed }" :title="f.title">{{ f.name }}<b>{{ f.on }}</b></span>
+      <span v-if="ge" class="flag" :class="{ on: ge.on, changed: ge.changed }" title="One flag per byte, highest first. Set by packed instructions such as uadd8, read by sel">GE<b>{{ ge.text }}</b></span>
       <span class="it">{{ it }}</span>
       <span v-if="!hasFpu" class="state">{{ state }}</span>
     </div>

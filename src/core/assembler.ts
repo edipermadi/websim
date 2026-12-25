@@ -1,5 +1,6 @@
 import { COND_NAMES } from './bits'
 import { doubleBits, singleBits } from './vfp'
+import { dspByName } from './dsp'
 import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './encoder'
 import { regNumber, type EncodeEnv } from './operands'
 import { encodeArm } from './encoder-arm'
@@ -138,6 +139,16 @@ function chooseFpu(statements: Statement[], profile: Profile, errors: Diagnostic
   return statements.some((st) => /^v[a-z]/.test(st.op)) ? 'sp' : 'none'
 }
 
+/** Without a named CPU, the DSP instructions are available if the program uses them. */
+function chooseExtensions(statements: Statement[], profile: Profile, fpu: FpuKind): { dsp: boolean; fpv5: boolean } {
+  if (profile === 'a') return { dsp: true, fpv5: false }
+  const last = (op: RegExp) => statements.findLast((st) => op.test(st.op))?.args.toLowerCase()
+  const cpu = last(/^\.(cpu|arch)$/)
+  const unit = last(/^\.fpu$/)
+  const dsp = cpu ? /m4|m7|m33|m35|m55|m85|armv7e-m|armv8/.test(cpu) : fpu !== 'none' || statements.some((st) => dspByName.has(parseMnemonic(st.op)?.base ?? '') || /apsr_(nzcvq)?g\b/i.test(st.args))
+  return { dsp, fpv5: fpu !== 'none' && (unit ? /^fpv5/.test(unit) : fpu === 'dp') }
+}
+
 function stateAfter(st: Statement, arm: boolean): boolean {
   if (st.op === '.arm') return true
   if (st.op === '.thumb' || st.op === '.thumb_func') return false
@@ -168,6 +179,7 @@ export function assemble(source: string): AssembleResult {
 
   const profile = chooseProfile(statements, errors)
   const fpu = chooseFpu(statements, profile, errors)
+  const { dsp, fpv5 } = chooseExtensions(statements, profile, fpu)
   /** Which labels name ARM code, to catch calls that would need a state change. */
   const armLabels = new Map<string, boolean>()
   // Like GNU as, an ARMv7-A target starts in ARM state when the source names its CPU.
@@ -395,6 +407,8 @@ export function assemble(source: string): AssembleResult {
           inIT,
           profile,
           fpu,
+          dsp,
+          fpv5,
           literal: (expr) => {
             evaluate(expr, env(true))
             if (!pool.includes(expr)) pool.push(expr)
@@ -465,7 +479,7 @@ export function assemble(source: string): AssembleResult {
   const entry = entryName ? symbols.get(entryName)! : CODE_BASE
   const entryThumb = !(entryName ? armLabels.get(entryName) : statements.find((st) => st.mnemonic)?.arm)
   return {
-    program: { code: Uint8Array.from(text), data: Uint8Array.from([...data]), entry, profile, fpu, entryThumb, symbols, listing: result.listing, lineOf: result.lineOf },
+    program: { code: Uint8Array.from(text), data: Uint8Array.from([...data]), entry, profile, fpu, dsp, fpv5, entryThumb, symbols, listing: result.listing, lineOf: result.lineOf },
     errors: [],
   }
 }

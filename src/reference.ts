@@ -1,3 +1,19 @@
+/** The packed additions and subtractions: a prefix for the kind of arithmetic, then the operation. */
+function parallel(): Record<string, string> {
+  const kinds: [string, string, string][] = [
+    ['s', 'signed', ', setting GE'], ['q', 'signed', ', saturating'], ['sh', 'signed', ', halving the results'],
+    ['u', 'unsigned', ', setting GE'], ['uq', 'unsigned', ', saturating'], ['uh', 'unsigned', ', halving the results'],
+  ]
+  const operations: [string, (kind: string) => string][] = [
+    ['add8', (k) => `Add four ${k} bytes`], ['sub8', (k) => `Subtract four ${k} bytes`], ['add16', (k) => `Add two ${k} halfwords`], ['sub16', (k) => `Subtract two ${k} halfwords`],
+    ['asx', (k) => `Swap Rm's ${k} halfwords, then add the top and subtract the bottom`], ['sax', (k) => `Swap Rm's ${k} halfwords, then subtract the top and add the bottom`],
+  ]
+  return Object.fromEntries(kinds.flatMap(([prefix, kind, note]) => operations.map(([o, text]) => [prefix + o, text(kind) + note])))
+}
+
+const halves = (name: string, text: (a: string, b: string) => string): Record<string, string> =>
+  Object.fromEntries(['b', 't'].flatMap((a) => ['b', 't'].map((b) => [name + a + b, text(a === 'b' ? 'bottom' : 'top', b === 'b' ? 'bottom' : 'top')])))
+
 /** One-line descriptions, shown in the inspector and the reference tab. */
 export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   { title: 'Move and arithmetic', entries: {
@@ -27,11 +43,31 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     ldmda: 'Load several registers ending at the base (ARM state only)', stmda: 'Store several registers ending at the base (ARM state only)',
     push: 'Store registers on the stack', pop: 'Load registers from the stack',
     ldrex: 'Load a word and start exclusive access', ldrexb: 'Load a byte and start exclusive access', ldrexh: 'Load a halfword and start exclusive access',
-    strex: 'Store if access is still exclusive; status 0 means success', strexb: 'Exclusive byte store', strexh: 'Exclusive halfword store', clrex: 'Drop exclusive access' } },
+    strex: 'Store if access is still exclusive; status 0 means success', strexb: 'Exclusive byte store', strexh: 'Exclusive halfword store', clrex: 'Drop exclusive access',
+    ldrexd: 'Load two words and start exclusive access (ARMv7-A only)', strexd: 'Exclusive store of two words (ARMv7-A only)',
+    swp: 'Swap a register with memory (ARM state only; replaced by ldrex and strex)', swpb: 'Swap a byte with memory (ARM state only)' } },
   { title: 'Branch and control', entries: {
     b: 'Branch, optionally on a condition', bl: 'Call: save the return address in lr, then branch', bx: 'Branch to the address in a register', blx: 'Call the address in a register, or a label in the other instruction set',
     cbz: 'Branch forward if the register is zero', cbnz: 'Branch forward if the register is not zero', tbb: 'Branch through a table of byte offsets', tbh: 'Branch through a table of halfword offsets',
     it: 'Make the next one to four instructions conditional', svc: 'Call a simulator service', bkpt: 'Pause; on ARMv7-M, #0xAB makes a semihosting call', udf: 'Permanently undefined; always faults' } },
+  { title: 'Packed arithmetic (Cortex-M4 and up, ARMv7-A)', entries: {
+    ...parallel(), sel: 'Take each byte from Rn or Rm, depending on its GE flag',
+    usad8: 'Sum the absolute differences of four bytes', usada8: 'Sum the absolute differences of four bytes, then add Ra',
+    ssat16: 'Saturate both halfwords to a signed width; sets Q if either clips', usat16: 'Saturate both halfwords to an unsigned width; sets Q if either clips',
+    pkhbt: 'Combine the bottom half of Rn with the top half of the shifted Rm', pkhtb: 'Combine the top half of Rn with the bottom half of the shifted Rm',
+    sxtb16: 'Sign-extend bytes 0 and 2 to halfwords', uxtb16: 'Zero-extend bytes 0 and 2 to halfwords',
+    sxtab: 'Sign-extend a byte, then add Rn', sxtah: 'Sign-extend a halfword, then add Rn', sxtab16: 'Sign-extend bytes 0 and 2, then add the halfwords of Rn',
+    uxtab: 'Zero-extend a byte, then add Rn', uxtah: 'Zero-extend a halfword, then add Rn', uxtab16: 'Zero-extend bytes 0 and 2, then add the halfwords of Rn' } },
+  { title: 'DSP multiply and saturate (Cortex-M4 and up, ARMv7-A)', entries: {
+    qadd: 'Add, saturating; sets Q if it clips', qsub: 'Subtract, saturating; sets Q if it clips', qdadd: 'Double Rn, then add it to Rm, saturating both times', qdsub: 'Double Rn, then subtract it from Rm, saturating both times',
+    ...halves('smul', (a, b) => `Multiply the ${a} half of Rn by the ${b} half of Rm`), ...halves('smla', (a, b) => `Multiply the ${a} half of Rn by the ${b} half of Rm, then add Ra`), ...halves('smlal', (a, b) => `Multiply the ${a} half of Rn by the ${b} half of Rm, then add to a 64-bit value`),
+    smulwb: 'Multiply Rn by the bottom half of Rm, keeping the top 32 of 48 bits', smulwt: 'Multiply Rn by the top half of Rm, keeping the top 32 of 48 bits',
+    smlawb: 'Multiply Rn by the bottom half of Rm, then add the top 32 of 48 bits to Ra', smlawt: 'Multiply Rn by the top half of Rm, then add the top 32 of 48 bits to Ra',
+    smuad: 'Multiply both pairs of halfwords and add the products', smuadx: 'Like smuad, with the halves of Rm swapped', smusd: 'Multiply both pairs of halfwords and subtract the products', smusdx: 'Like smusd, with the halves of Rm swapped',
+    smlad: 'Multiply both pairs of halfwords and add the products to Ra', smladx: 'Like smlad, with the halves of Rm swapped', smlsd: 'Multiply both pairs of halfwords and add their difference to Ra', smlsdx: 'Like smlsd, with the halves of Rm swapped',
+    smlald: 'Multiply both pairs of halfwords and add the products to a 64-bit value', smlaldx: 'Like smlald, with the halves of Rm swapped', smlsld: 'Multiply both pairs of halfwords and add their difference to a 64-bit value', smlsldx: 'Like smlsld, with the halves of Rm swapped',
+    smmul: 'Signed multiply, keeping the top 32 bits', smmulr: 'Signed multiply, keeping the rounded top 32 bits', smmla: 'Signed multiply, adding the top 32 bits to Ra', smmlar: 'Like smmla, rounding', smmls: 'Signed multiply, subtracting from Ra as the top word', smmlsr: 'Like smmls, rounding',
+    umaal: 'Unsigned 32×32 multiply, adding two 32-bit values; 64-bit result' } },
   { title: 'Floating point', entries: {
     vmov: 'Copy between floating-point and core registers, or load a small constant', vldr: 'Load a floating-point register', vstr: 'Store a floating-point register',
     vldmia: 'Load consecutive floating-point registers', vldmdb: 'Load consecutive floating-point registers from below the base', vstmia: 'Store consecutive floating-point registers', vstmdb: 'Store consecutive floating-point registers below the base',
@@ -40,7 +76,13 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     vmla: 'Multiply, round, then add to the destination', vmls: 'Multiply, round, then subtract from the destination', vnmla: 'Negated multiply-accumulate', vnmls: 'Multiply, then subtract the destination',
     vfma: 'Fused multiply-add with a single rounding', vfms: 'Fused multiply-subtract with a single rounding', vfnma: 'Negated fused multiply-add', vfnms: 'Fused multiply, minus the destination',
     vcmp: 'Compare and set the FPSCR flags', vcmpe: 'Compare, raising invalid operation for any NaN', vcvt: 'Convert between types, destination first; to integer it truncates', vcvtr: 'Convert to integer using the FPSCR rounding mode',
+    vcvtb: 'Convert to or from half precision in the bottom half of an s register', vcvtt: 'Convert to or from half precision in the top half of an s register',
     vmrs: 'Read FPSCR, or copy its flags to the core flags', vmsr: 'Write FPSCR' } },
+  { title: 'Floating point (Cortex-M7 only)', entries: {
+    vseleq: 'Pick the first source if equal, else the second, from the core flags', vselvs: 'Pick the first source if V is set (unordered), else the second', vselge: 'Pick the first source if greater or equal, else the second', vselgt: 'Pick the first source if greater, else the second',
+    vmaxnm: 'Larger of two numbers, ignoring a quiet NaN', vminnm: 'Smaller of two numbers, ignoring a quiet NaN',
+    vrinta: 'Round to a whole number, ties away from zero', vrintn: 'Round to a whole number, ties to even', vrintp: 'Round up to a whole number', vrintm: 'Round down to a whole number', vrintz: 'Round toward zero to a whole number', vrintr: 'Round to a whole number using the FPSCR mode', vrintx: 'Like vrintr, and reports inexact results',
+    vcvta: 'Convert to integer, ties away from zero', vcvtn: 'Convert to integer, ties to even', vcvtp: 'Convert to integer, rounding up', vcvtm: 'Convert to integer, rounding down' } },
   { title: 'NEON arithmetic (ARMv7-A only)', entries: {
     vaddl: 'Add, giving lanes twice as wide', vaddw: 'Add narrow lanes to wide ones', vsubl: 'Subtract, giving lanes twice as wide', vsubw: 'Subtract narrow lanes from wide ones',
     vhadd: 'Add and halve', vrhadd: 'Add and halve, rounding', vhsub: 'Subtract and halve', vqadd: 'Add, saturating', vqsub: 'Subtract, saturating',
@@ -78,7 +120,7 @@ export const describeOp = (op: string): string => ALL[op.replace(/^(vmov|vdup)(c
 export const TARGETS = [
   ['.thumb', 'Thumb-2 code. The default, for Cortex-M3 (ARMv7-M)'],
   ['.arm', '32-bit ARM code. Selects ARMv7-A, which runs both ARM and Thumb'],
-  ['.cpu', 'Names the target: cortex-m3, cortex-m4, cortex-m7, or cortex-a15, which starts in ARM state'],
+  ['.cpu', 'Names the target: cortex-m3, cortex-m4 (adds DSP), cortex-m7 (adds DSP), or cortex-a15, which starts in ARM state'],
   ['.fpu', 'Names the FPU: fpv4-sp-d16 (single precision), fpv5-d16 (with double), or neon-vfpv4 (with double and NEON, Cortex-A only)'],
   ['blx label', 'Calls code in the other instruction set; bx lr returns and switches back'],
 ] as const

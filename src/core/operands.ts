@@ -11,6 +11,9 @@ export interface EncodeEnv extends ExprEnv {
   /** ARMv7-M or ARMv7-A. */
   profile: Profile
   fpu: FpuKind
+  /** Whether the CPU has the DSP extension, and the FPv5 instructions of the Cortex-M7. */
+  dsp: boolean
+  fpv5: boolean
   /** Address of the literal-pool slot for `ldr rd, =expr`. */
   literal(expr: string): number
 }

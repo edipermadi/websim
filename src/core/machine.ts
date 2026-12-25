@@ -2,7 +2,7 @@ import { hex, ror32 } from './bits'
 import { decode, isWide, type Instr } from './decoder'
 import { decodeArm } from './decoder-arm'
 import { structureRegs } from './decoder-neon'
-import { Fpu, formatFloat } from './vfp'
+import { FPV5_OPS, Fpu, formatFloat } from './vfp'
 
 export const CODE_BASE = 0x00008000
 export const CODE_SIZE = 0x00020000
@@ -35,6 +35,10 @@ export interface Image {
   entry: number
   profile: Profile
   fpu: FpuKind
+  /** Has the DSP extension: Cortex-M4 and up, and ARMv7-A. */
+  dsp: boolean
+  /** Has the FPv5 additions of the Cortex-M7, such as VSEL. */
+  fpv5: boolean
   /** Instruction set at the entry point. */
   entryThumb: boolean
 }
@@ -44,6 +48,10 @@ export interface MemWrite { address: number; old: Uint8Array }
 export class Machine {
   readonly r = new Uint32Array(16)
   n = 0; z = 0; c = 0; v = 0; q = 0
+  /** GE flags, one per byte lane, set by the packed instructions and read by SEL. */
+  ge = 0
+  dsp = false
+  fpv5 = false
   /** ITSTATE: condition in bits 7:4, remaining mask in bits 3:0. */
   it = 0
   profile: Profile = 'm'
@@ -82,6 +90,8 @@ export class Machine {
     this.cache = [[], []]
     this.profile = image.profile
     this.fpuKind = image.fpu
+    this.dsp = image.dsp
+    this.fpv5 = image.fpv5
     this.fpu.reset()
     this.thumb = image.entryThumb ? 1 : 0
     this.r.fill(0)
@@ -89,7 +99,7 @@ export class Machine {
     this.r[14] = RETURN_ADDRESS
     this.r[15] = image.entry & ~1
     this.special.fill(0)
-    this.n = this.z = this.c = this.v = this.q = this.it = 0
+    this.n = this.z = this.c = this.v = this.q = this.ge = this.it = 0
     this.exclusive = 0
     this.output = ''
     this.executed = 0
@@ -99,9 +109,10 @@ export class Machine {
   }
 
   get canUndo(): boolean { return this.depth > 0 && this.executed > 0 }
-  get apsr(): number { return ((this.n << 31) | (this.z << 30) | (this.c << 29) | (this.v << 28) | (this.q << 27)) >>> 0 }
+  get apsr(): number { return ((this.n << 31) | (this.z << 30) | (this.c << 29) | (this.v << 28) | (this.q << 27) | (this.ge << 16)) >>> 0 }
   set apsr(x: number) {
     this.n = (x >>> 31) & 1; this.z = (x >>> 30) & 1; this.c = (x >>> 29) & 1; this.v = (x >>> 28) & 1; this.q = (x >>> 27) & 1
+    this.ge = (x >>> 16) & 15
   }
 
   /** Decodes the instruction at an address; null when it cannot be fetched. */
@@ -333,6 +344,7 @@ export class Machine {
 
   private exec(i: Instr, pc: number, inIT: boolean): void {
     if (i.op[0] === 'v') { this.floatingPoint(i); return }
+    if (i.dsp) { this.packed(i); return }
     const r = this.r
     /** The value instructions see in pc: two instructions ahead. */
     const pcv = r[15]
@@ -463,11 +475,19 @@ export class Machine {
       case 'tbh': this.next = (pc + 4 + 2 * this.read(r[i.rn] + 2 * r[i.rm], 2)) >>> 0; return
       case 'it': this.it = i.imm; return
 
-      case 'ldrex': case 'ldrexb': case 'ldrexh': case 'strex': case 'strexb': case 'strexh': this.exclusiveAccess(i); return
+      case 'ldrex': case 'ldrexb': case 'ldrexh': case 'strex': case 'strexb': case 'strexh': case 'ldrexd': case 'strexd': this.exclusiveAccess(i); return
+      case 'swp': case 'swpb': {
+        const size = i.op === 'swp' ? 4 : 1
+        this.aligned(r[i.rn], size, i.op)
+        const old = this.read(r[i.rn], size)
+        this.write(r[i.rn], size, r[i.rm])
+        r[i.rd] = old
+        return
+      }
       case 'clrex': this.exclusive = 0; return
 
       case 'mrs': r[i.rd] = this.readSpecial(i.imm); return
-      case 'msr': if (i.arm) this.apsr = i.useImm ? i.imm : r[i.rn]; else this.writeSpecial(i.imm, r[i.rn]); return
+      case 'msr': if (i.arm || i.imm < 4) this.writeFlags(i.useImm ? i.imm : r[i.rn], i.list); else this.writeSpecial(i.imm, r[i.rn]); return
       case 'cpsid': case 'cpsie': {
         const v = i.op === 'cpsid' ? 1 : 0
         if (i.imm & 2) this.writeSpecial(16, v)
@@ -539,6 +559,12 @@ export class Machine {
     const { fpu } = this
     const words = i.fp === 64 ? 2 : 1
     this.savedFp = fpu.save()
+    if (!this.fpv5 && FPV5_OPS.has(i.op)) throw new SimFault('Usage fault: only the Cortex-M7 FPU has this instruction')
+    if (i.op.startsWith('vsel')) {
+      const from = this.passed(i.lsb) ? i.rn : i.rm
+      for (let k = 0; k < words; k++) fpu.words[i.rd * words + k] = fpu.words[from * words + k]
+      return
+    }
     if (this.fpuKind !== 'neon' && (i.neon || i.op === 'vmovlane' || i.op === 'vdupcore')) throw new SimFault('Usage fault: this CPU has no NEON')
     if (i.neon) { if (i.neon.structure) this.structure(i); else fpu.fpscr = fpu.neon.execute(i.neon, fpu.fpscr); return }
     switch (i.op) {
@@ -562,7 +588,7 @@ export class Machine {
         return
       }
       case 'vmrs':
-        if (i.rd === 15) this.apsr = (fpu.fpscr & 0xf0000000) | (this.q << 27)
+        if (i.rd === 15) this.apsr = (fpu.fpscr & 0xf0000000) | (this.q << 27) | (this.ge << 16)
         else r[i.rd] = fpu.fpscr
         return
       case 'vmsr': fpu.writeStatus(r[i.rn]); return
@@ -643,14 +669,19 @@ export class Machine {
   private exclusiveAccess(i: Instr): void {
     const r = this.r
     const address = (r[i.rn] + i.imm) >>> 0
-    const size = i.op.endsWith('b') ? 1 : i.op.endsWith('h') ? 2 : 4
+    const double = i.op.endsWith('d')
+    if (double && this.profile === 'm') throw new SimFault(`Usage fault: Cortex-M has no ${i.op}`)
+    const size = i.op.endsWith('b') ? 1 : i.op.endsWith('h') ? 2 : double ? 8 : 4
     this.aligned(address, size, i.op)
     if (i.op[0] === 'l') {
-      r[i.rd] = this.read(address, size)
+      const second = double ? this.read(address + 4, 4) : 0
+      r[i.rd] = this.read(address, Math.min(size, 4))
+      if (double) r[i.rm] = second
       this.exclusive = address
     } else {
       const ok = this.exclusive === address
-      if (ok) this.write(address, size, r[i.rd])
+      if (ok) this.write(address, Math.min(size, 4), r[i.rd])
+      if (ok && double) this.write(address + 4, 4, r[i.rm])
       r[i.ra] = ok ? 0 : 1
       this.exclusive = 0
     }
@@ -664,8 +695,29 @@ export class Machine {
     return this.special[n === 18 ? 17 : n] ?? 0
   }
 
+  /** `mask` bit 1 writes NZCVQ and bit 0 the GE flags. */
+  private writeFlags(value: number, mask: number): void {
+    const bits = (mask & 2 ? 0xf8000000 : 0) | (mask & 1 && this.dsp ? 0xf0000 : 0)
+    this.apsr = (this.apsr & ~bits) | (value & bits)
+  }
+
+  /** DSP and packed instructions, whose arithmetic is in dsp.ts. */
+  private packed(i: Instr): void {
+    if (!this.dsp) throw new SimFault('Usage fault: this CPU has no DSP instructions')
+    const r = this.r
+    const e = i.dsp!
+    const x = i.rn >= 0 ? r[i.rn] : 0
+    const y = i.shiftAmount ? this.shift(r[i.rm], i.shift, i.shiftAmount) : i.rm >= 0 ? r[i.rm] : 0
+    if (e.runLong) {
+      const v = e.runLong(x, y, (BigInt(r[i.ra]) << 32n) | BigInt(r[i.rd]))
+      r[i.rd] = Number(v & 0xffffffffn)
+      r[i.ra] = Number((v >> 32n) & 0xffffffffn)
+      return
+    }
+    this.setReg(i.rd, e.run!(x, y, i.ra >= 0 ? r[i.ra] : i.width, this) >>> 0)
+  }
+
   private writeSpecial(n: number, value: number): void {
-    if (n < 4) { this.apsr = value; return }
     if (n < 8) return
     if (n === 8) { this.r[13] = value & ~3; return }
     this.savedSpecial ??= this.special.slice()

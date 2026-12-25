@@ -9,6 +9,7 @@ export const ROUND = { nearest: 0, up: 1, down: 2, zero: 3 } as const
 export interface Format { mant: number; exp: number; bias: number }
 export const F32: Format = { mant: 23, exp: 8, bias: 127 }
 export const F64: Format = { mant: 52, exp: 11, bias: 1023 }
+export const F16: Format = { mant: 10, exp: 5, bias: 15 }
 
 /** Rounding controls from FPSCR, and the exception flags raised so far. */
 export interface Env { mode: number; flushToZero: boolean; defaultNaN: boolean; flags: number }
@@ -212,12 +213,70 @@ export function convert(x: bigint, from: Format, to: Format, env: Env): bigint {
   return round(a.sign, a.mant, a.exp, to, env)
 }
 
+/**
+ * To or from half precision. The alternative format (FPSCR.AHP) has no infinities or NaNs and uses
+ * their encodings for larger numbers. Flush-to-zero never applies to the half-precision side.
+ */
+export function convertHalf(x: bigint, from: Format, to: Format, alternative: boolean, env: Env): bigint {
+  const wide = from === F16 ? to : from
+  if (from === F16) {
+    const inner: Env = { ...env, flushToZero: false }
+    const top = alternative && ((x >> 10n) & 31n) === 31n
+    const r = top ? round((x >> 15n) & 1n ? 1 : 0, (x & 0x3ffn) | 0x400n, 6, wide, inner) : convert(x, F16, wide, inner)
+    env.flags |= inner.flags
+    return r
+  }
+  const a = unpack(x, from, env)
+  const inner: Env = { ...env, flushToZero: false }
+  const sign = zero(F16, a.sign)
+  if (alternative && (a.kind === 'qnan' || a.kind === 'snan')) { env.flags |= FLAG.invalid; return sign }
+  if (alternative && a.kind === 'inf') { env.flags |= FLAG.invalid; return sign | 0x7fffn }
+  if (a.kind === 'zero') return sign
+  if (!alternative || a.kind !== 'number') {
+    const r = convert(x, from, F16, inner)
+    env.flags |= inner.flags
+    return r
+  }
+  // One more exponent value than IEEE: round as if the format went on, then check the range.
+  const big = round(0, a.mant, a.exp, { mant: 10, exp: 6, bias: 15 }, inner, a.sign && inner.mode === ROUND.up ? ROUND.down : a.sign && inner.mode === ROUND.down ? ROUND.up : inner.mode)
+  if (big > 0x7fffn) { env.flags |= FLAG.invalid; return sign | 0x7fffn }
+  env.flags |= inner.flags
+  return sign | big
+}
+
+/** Rounds to a whole number in the same format. VRINTX (`exact`) reports inexactness. */
+export function roundToWhole(x: bigint, f: Format, env: Env, mode: number, exact: boolean): bigint {
+  const a = unpack(x, f, env)
+  const nan = propagate(f, env, a)
+  if (nan !== null) return nan
+  if (a.kind !== 'number' || a.exp >= 0) return a.bits
+  const n = BigInt(-a.exp)
+  let v = a.mant >> n
+  const rem = a.mant - (v << n)
+  // -1 rounds to nearest with ties away from zero.
+  if (mode < 0 ? rem >= 1n << (n - 1n) : roundsUp(mode, a.sign, rem, 1n << (n - 1n), (v & 1n) === 1n)) v++
+  if (exact && rem) env.flags |= FLAG.inexact
+  return round(a.sign, v, 0, f, { ...env })
+}
+
+/** IEEE 754-2008 maxNum and minNum: a quiet NaN loses to a number. */
+export function extremeNumber(x: bigint, y: bigint, f: Format, env: Env, larger: boolean): bigint {
+  const a = unpack(x, f, env)
+  const b = unpack(y, f, env)
+  const quiet = a.kind === 'qnan' ? (b.kind === 'qnan' || b.kind === 'snan' ? null : b) : b.kind === 'qnan' && a.kind !== 'snan' ? a : null
+  if (quiet) return quiet.bits
+  const nan = propagate(f, env, a, b)
+  if (nan !== null) return nan
+  const key = (v: Unpacked) => { const m = v.bits & ~signBit(f); return v.sign ? -m - 1n : m }
+  return key(a) > key(b) === larger ? a.bits : b.bits
+}
+
 /** Integer (or fixed point with `fraction` bits) to floating point. */
 export function fromInt(value: bigint, fraction: number, f: Format, env: Env, mode = env.mode): bigint {
   return round(value < 0n ? 1 : 0, value < 0n ? -value : value, -fraction, f, env, mode)
 }
 
-/** Floating point to a saturated integer or fixed-point value. */
+/** Floating point to a saturated integer or fixed-point value. Mode -1 is to nearest with ties away from zero. */
 export function toInt(x: bigint, fraction: number, bits: number, signed: boolean, f: Format, env: Env, mode: number): bigint {
   const a = unpack(x, f, env)
   const max = (1n << BigInt(signed ? bits - 1 : bits)) - 1n
@@ -234,7 +293,7 @@ export function toInt(x: bigint, fraction: number, bits: number, signed: boolean
     v = a.mant >> n
     const rem = a.mant - (v << n)
     inexact = rem !== 0n
-    if (roundsUp(mode, a.sign, rem, 1n << (n - 1n), (v & 1n) === 1n)) v++
+    if (mode < 0 ? rem >= 1n << (n - 1n) : roundsUp(mode, a.sign, rem, 1n << (n - 1n), (v & 1n) === 1n)) v++
   }
   if (a.sign) v = -v
   if (v > max || v < min) { env.flags |= FLAG.invalid; return v > max ? max : min }

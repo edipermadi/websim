@@ -493,6 +493,60 @@ fifth:  .double 0.2
 `,
   },
   {
+    id: 'dsp', title: 'DSP: packed bytes and halfwords',
+    output: 'max  = 0x64503cff\nsum  = 0xffc8ffff\ndot  = 70\n',
+    source: `@ Works on four bytes or two halfwords at once in ordinary registers (Cortex-M4 and up).
+@ Watch the GE flags below the registers: usub8 sets one per byte.
+        .cpu    cortex-m4
+        .text
+        .global _start
+_start:
+        ldr     r4, =0x643c28ff         @ bytes 100, 60, 40, 255
+        ldr     r5, =0x32503c10         @ bytes  50, 80, 60, 16
+        usub8   r0, r4, r5              @ GE is set for each byte where r4 >= r5
+        sel     r6, r4, r5              @ so this keeps the larger byte of each pair
+        ldr     r7, =0x9b8cd7f0
+        uqadd8  r8, r4, r7              @ adds bytes, stopping at 255
+
+        ldr     r0, =max
+        svc     #3
+        mov     r0, r6
+        bl      line
+        ldr     r0, =sum
+        svc     #3
+        mov     r0, r8
+        bl      line
+
+        ldr     r0, =dot                @ dot product of {1,2,3,4} and {5,6,7,8}
+        svc     #3
+        ldr     r1, =left
+        ldr     r2, =right
+        movs    r0, #0
+        ldrd    r4, r5, [r1]
+        ldrd    r6, r7, [r2]
+        smlad   r0, r4, r6, r0          @ two products per instruction
+        smlad   r0, r5, r7, r0
+        svc     #2
+        movs    r0, #'\\n'
+        svc     #1
+        movs    r0, #0
+        svc     #0
+
+line:   svc     #4                      @ print r0 in hexadecimal, then a new line
+        movs    r0, #'\\n'
+        svc     #1
+        bx      lr
+
+        .section .rodata
+max:    .asciz "max  = "
+sum:    .asciz "sum  = "
+dot:    .asciz "dot  = "
+        .align  2
+left:   .hword  1, 2, 3, 4
+right:  .hword  5, 6, 7, 8
+`,
+  },
+  {
     id: 'neon', title: 'NEON: colour to grey',
     output: '4D 95 1D FF 80 00 6C C3 \n',
     source: `@ Turns eight RGB pixels into grey levels at once: (77 R + 150 G + 29 B) / 256.

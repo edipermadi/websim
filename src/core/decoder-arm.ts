@@ -1,6 +1,7 @@
 import { ror32, signExtend } from './bits'
 import { decodeNeon } from './decoder-neon'
 import { decodeVfp } from './decoder-vfp'
+import { decodeDsp } from './dsp'
 import { immShift, make as makeThumb, type Instr } from './decoder'
 
 const make = (op: string, f: Partial<Instr> = {}): Instr => makeThumb(op, 4, { arm: true, ...f })
@@ -12,7 +13,8 @@ const HINTS = ['nop', 'yield', 'wfe', 'wfi', 'sev']
 export function decodeArm(w: number): Instr {
   const cond = w >>> 28
   if (cond === 15) return unconditional(w)
-  const i = conditional(w)
+  let i = conditional(w)
+  if (i.op === 'undefined') i = decodeDsp(w, true, make) ?? i
   i.cond = cond
   return i
 }
@@ -46,7 +48,7 @@ function conditional(w: number): Instr {
         if ((w & 0x0fffffd0) === 0x012fff10) return make(w & 0x20 ? 'blx' : 'bx', { rm })
         if ((w & 0x0fff0ff0) === 0x016f0f10) return make('clz', { rd, rm })
         if ((w & 0x0fff0fff) === 0x010f0000) return make('mrs', { rd })
-        if ((w & 0x0ffffff0) === 0x0128f000) return make('msr', { rn: rm })
+        if ((w & 0x0ff3fff0) === 0x0120f000 && w & 0xc0000) return make('msr', { rn: rm, list: (w >>> 18) & 3 })
         if ((w & 0x0ff000f0) === 0x01200070) return make('bkpt', { imm: ((w >>> 4) & 0xfff0) | rm })
         return undef()
       }
@@ -57,7 +59,7 @@ function conditional(w: number): Instr {
         if ((w & 0x0ff00000) === 0x03000000) return make('movw', { rd, useImm: true, imm: imm16 })
         if ((w & 0x0ff00000) === 0x03400000) return make('movt', { rd, useImm: true, imm: imm16 })
         if ((w & 0x0fffff00) === 0x0320f000) return make(HINTS[w & 0xff] ?? 'nop')
-        if ((w & 0x0ffff000) === 0x0328f000) return make('msr', { useImm: true, imm: ror32(w & 0xff, 2 * rs) })
+        if ((w & 0x0ff3f000) === 0x0320f000 && w & 0xc0000) return make('msr', { useImm: true, list: (w >>> 18) & 3, imm: ror32(w & 0xff, 2 * rs) })
         return undef()
       }
       const value = ror32(w & 0xff, 2 * rs)
@@ -121,6 +123,11 @@ function multiplyOrExtraLoad(w: number): Instr {
           return make(['umull', 'umlal', 'smull', 'smlal'][(w >>> 21) & 3], { s, rd: b, ra: a, rn: d, rm: c })
         default: return undef()
       }
+    }
+    if ((w & 0x00b00f00) === 0) return a === 15 || a === b || a === d ? undef() : make(w & 0x400000 ? 'swpb' : 'swp', { rd: b, rm: d, rn: a })
+    if ((w & 0x01e00f00) === 0x01a00f00) {
+      if (s) return d === 15 && !(b & 1) && b < 14 ? make('ldrexd', { rd: b, rm: b + 1, rn: a }) : undef()
+      return d & 1 || d >= 14 ? undef() : make('strexd', { rd: d, rm: d + 1, ra: b, rn: a })
     }
     const suffix = ({ 0: '', 2: 'b', 3: 'h' } as Record<number, string>)[(w >>> 21) & 3]
     if (!(w & 0x800000) || suffix === undefined || (w & 0xf00) !== 0xf00) return undef()

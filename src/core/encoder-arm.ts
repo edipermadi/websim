@@ -1,7 +1,8 @@
 import { SHIFT_NAMES, encodeArmImm, hex } from './bits'
 import { encodeNeon, isNeon } from './encoder-neon'
 import { encodeVfp } from './encoder-vfp'
-import type { Mnemonic } from './encoder'
+import { dspByName, encodeDsp } from './dsp'
+import { exclusivePair, statusMask, type Mnemonic } from './encoder'
 import { AsmError, evaluate } from './expr'
 import { popcount } from './machine'
 import { operandReader, regNumber, type EncodeEnv, type Shift } from './operands'
@@ -78,6 +79,8 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     return conditional ? out(word) : uncond(word)
   }
   if (base[0] === 'v') return out(encodeVfp(m, ops, env, true))
+  const dsp = dspByName.get(base)
+  if (dsp) return out(encodeDsp(dsp, ops, env, true))
 
   switch (base) {
     case 'and': case 'eor': case 'sub': case 'rsb': case 'add': case 'adc': case 'sbc': case 'rsc': case 'orr': case 'bic': {
@@ -197,6 +200,19 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
       if (reg(0) === reg(1) || reg(0) === a.rn) fail('The status register must differ from the other registers')
       return out(0x01800f90 | size | (a.rn << 16) | (reg(0) << 12) | reg(1))
     }
+    case 'ldrexd': case 'strexd': {
+      const { rt, rt2, rn, status } = exclusivePair(base, ops, env)
+      if (rt % 2 || rt >= 14 || rt2 !== rt + 1) fail(`"${base}" needs an even register and the one after it in ARM state`)
+      return out(base === 'ldrexd' ? 0x01b00f9f | (rn << 16) | (rt << 12) : 0x01a00f90 | (rn << 16) | (status << 12) | rt)
+    }
+    case 'swp': case 'swpb': {
+      count(3)
+      const a = address(2)
+      if (a.literal || a.wback || a.rm >= 0 || a.offset) fail(`"${base}" takes [Rn] with no offset`)
+      noPC(reg(0), reg(1), a.rn)
+      if (a.rn === reg(0) || a.rn === reg(1)) fail('The address register must differ from the data registers')
+      return out((base === 'swp' ? 0x01000090 : 0x01400090) | (a.rn << 16) | (reg(0) << 12) | reg(1))
+    }
     case 'clrex': return uncond(0xf57ff01f)
 
     case 'ldm': case 'ldmia': case 'ldmfd': case 'ldmdb': case 'ldmea': case 'ldmib': case 'ldmed': case 'ldmda': case 'ldmfa':
@@ -245,10 +261,11 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
       return out(0x010f0000 | (reg(0) << 12))
     case 'msr': {
       count(2)
-      if (!/^(apsr_nzcvq|cpsr_f)$/i.test(ops[0])) fail(`Only apsr_nzcvq can be written here, not "${ops[0]}"`)
-      if (isReg(1)) return out(0x0128f000 | reg(1))
+      if (!/^(apsr_(nzcvqg?|g)|cpsr_(f|s|fs))$/i.test(ops[0])) fail(`Only apsr_nzcvq, apsr_g and apsr_nzcvqg can be written here, not "${ops[0]}"`)
+      const mask = statusMask(ops[0], env) << 18
+      if (isReg(1)) return out(0x0120f000 | mask | reg(1))
       const v = imm32(1)
-      return out(0x0328f000 | (encodeArmImm(v) ?? noImm(v)))
+      return out(0x0320f000 | mask | (encodeArmImm(v) ?? noImm(v)))
     }
     default:
       return fail(`"${base}" is not available in ARM state`)

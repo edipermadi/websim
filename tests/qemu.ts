@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
+import dspFixtures from './fixtures/encodings-dsp-arm.json'
 import neonFixtures from './fixtures/encodings-neon-arm.json'
 import { assemble } from '../src/core/assembler'
 import { CODE_BASE, Machine, STACK_TOP } from '../src/core/machine'
@@ -107,6 +108,32 @@ function randomArmInstruction(next: () => number): string {
   }
 }
 
+/** One of the DSP encoding fixtures with its registers replaced, followed by SEL half of the time to use the GE flags. */
+function randomDspInstruction(next: () => number, index: number, arm: boolean): string {
+  const n = (k: number) => next() % k
+  const pick = <T>(xs: T[]) => xs[n(xs.length)]
+  for (;; index++) {
+    const ins = dspFixtures[index % dspFixtures.length][0]
+    // Conditions, sp and Thumb snippets are covered by the encoding tests.
+    if (/;|\bsp\b|^msr .*#/.test(ins) || /^(smlad|smlaltt|pkhbt|sel|uadd8|uxtab16|strexd|swp)(ge|lt|ne|eq|hi)\b/.test(ins)) continue
+    if (/^(ldrexd|strexd|swpb?) /.test(ins)) {
+      if (!arm) continue
+      if (ins.startsWith('swp')) return `${ins.split(' ')[0]} r${n(5)}, r${n(5)}, [r6]`
+      if (ins.startsWith('l')) return pick(['ldrexd r0, r1, [r6]', 'ldrexd r2, r3, [r6]'])
+      return pick(['ldrexd r0, r1, [r6]\nstrexd r4, r2, r3, [r6]', 'strexd r4, r2, r3, [r6]'])
+    }
+    const used: number[] = []
+    const long = /^(smlal|smlsld|umaal)/.test(ins)
+    const res = ins.replace(/\br\d+/g, () => {
+      let r = n(5)
+      while (long && used.length === 1 && r === used[0]) r = n(5)
+      used.push(r)
+      return `r${r}`
+    })
+    return n(2) ? res : `${res}\nsel r4, r0, r1`
+  }
+}
+
 /** Code that switches the FPU on under QEMU, which the simulator does at reset, then jumps to 0x8000. */
 const ENABLE_FPU = {
   // CPACR |= 0xf00000 through the System Control Space
@@ -116,6 +143,7 @@ const ENABLE_FPU = {
 }
 
 function randomFloatInstruction(next: () => number, double: boolean, thumb: boolean): string {
+  const fpv5 = double && thumb
   const n = (k: number) => next() % k
   const pick = <T>(xs: T[]) => xs[n(xs.length)]
   const wide = double && n(2) === 0
@@ -123,7 +151,15 @@ function randomFloatInstruction(next: () => number, double: boolean, thumb: bool
   const r = () => (wide ? `d${n(3)}` : `s${n(6)}`)
   const s = () => `s${n(6)}`
   const x = r()
-  switch (n(12)) {
+  switch (n(fpv5 ? 18 : 14)) {
+    case 12: case 13: {
+      const half = pick(['vcvtb', 'vcvtt'])
+      return wide && fpv5 ? pick([`${half}.f16.f64 ${s()}, ${r()}`, `${half}.f64.f16 ${r()}, ${s()}`]) : pick([`${half}.f16.f32 ${s()}, ${s()}`, `${half}.f32.f16 ${s()}, ${s()}`])
+    }
+    case 14: return `${pick(['vmaxnm', 'vminnm'])}.${t} ${r()}, ${r()}, ${r()}`
+    case 15: return `vrint${pick(['a', 'n', 'p', 'm', 'r', 'x', 'z'])}.${t} ${r()}, ${r()}`
+    case 16: return `vcvt${pick(['a', 'n', 'p', 'm'])}.${pick(['s32', 'u32'])}.${t} ${s()}, ${r()}`
+    case 17: return `vcmp.${t} ${r()}, ${r()}\nvmrs apsr_nzcv, fpscr\nvsel${pick(['eq', 'vs', 'ge', 'gt'])}.${t} ${r()}, ${r()}, ${r()}`
     case 0: case 1: case 2: return `${pick(['vadd', 'vsub', 'vmul', 'vdiv', 'vnmul'])}.${t} ${r()}, ${r()}, ${r()}`
     case 3: return `${pick(['vmla', 'vmls', 'vnmla', 'vnmls'])}.${t} ${r()}, ${r()}, ${r()}`
     case 4: case 5: return `${pick(['vfma', 'vfms', 'vfnma', 'vfnms'])}.${t} ${r()}, ${r()}, ${r()}`
@@ -185,11 +221,11 @@ function randomFloat(next: () => number): number {
   }
 }
 
-function buildSource(seed: number, arm: boolean, fp: '' | 'sp' | 'dp' | 'neon'): { source: string; blocks: string[] } {
+function buildSource(seed: number, arm: boolean, fp: '' | 'sp' | 'dp' | 'neon', dsp: boolean): { source: string; blocks: string[] } {
   const next = rng(seed)
   const special = [0, 1, 2, 31, 32, 33, 0x7fffffff, 0x80000000, 0xffffffff, 0xfffffffe, 0xff, 0x8000]
   const value = () => (next() % 3 === 0 ? special[next() % special.length] : next() >>> next() % 28)
-  const cpu = fp === 'sp' ? ['.cpu cortex-m4'] : fp && !arm ? ['.cpu cortex-m7'] : []
+  const cpu = fp === 'sp' || (dsp && !arm) ? ['.cpu cortex-m4'] : fp && !arm ? ['.cpu cortex-m7'] : []
   const lines = [...cpu, ...(arm ? ['.cpu cortex-a15', '.arm', 'ldr sp, =0x20010000'] : []), 'ldr r8, =0x20000100']
   const host = arm ? 'svc #0x123456' : 'bkpt #0xab'
   const blocks: string[] = []
@@ -200,7 +236,7 @@ function buildSource(seed: number, arm: boolean, fp: '' | 'sp' | 'dp' | 'neon'):
       // Mostly floats for float instructions, otherwise raw bits with some runs of ones and zeros.
       const float = /f32|f16/.test(ins)
       const word = () => (float ? (next() % 3 ? randomFloat(next) : (EXTREMES[next() % EXTREMES.length] | (next() % 2 << 31)) >>> 0) : next() % 4 ? next() : [0, 0xffffffff, 0x80000000, 0x7fffffff, 0x80808080, 0x7f7f7f7f, 0x80008000, 0x01010101, 0x00ff00ff, 0xfe03fd04][next() % 10])
-      lines.push('adr r5, 8f', 'vldmia r5!, {d0-d7}', 'ldmia r5, {r0-r3}', 'and r3, r3, #24', 'ldr r6, =0x20000040', 'vstmia r6, {d0-d7}', `mov r12, #${next() % 2 ? 16 : 0}`, 'vmsr fpscr, r12', ins,
+      lines.push('adr r5, 8f', 'vldmia r5!, {d0-d7}', 'ldmia r5, {r0-r3}', 'and r3, r3, #24', 'ldr r6, =0x20000040', 'vstmia r6, {d0-d7}', `mov r12, #${next() % 2 ? 16 : 0}`, ...(next() % 4 ? [] : ['orr r12, r12, #0x4000000']), 'vmsr fpscr, r12', ins,
         'vmrs r12, fpscr', 'vstmia r8!, {d0-d7}', 'stmia r8!, {r0-r3, r6, r12}', 'ldr r6, =0x20000040', 'vldmia r6, {d0-d7}', 'vstmia r8!, {d0-d7}', 'b 9f', '.ltorg',
         `8: .word ${Array.from({ length: 20 }, word).join(', ')}`, '9:')
       continue
@@ -211,18 +247,18 @@ function buildSource(seed: number, arm: boolean, fp: '' | 'sp' | 'dp' | 'neon'):
       for (let k = 0; k < 6; k++) lines.push(`ldr r3, =${randomFloat(next)}`, `vmov s${k}, r3`)
       for (let k = 0; k < 4; k++) lines.push(`ldr r${k}, =${randomFloat(next)}`)
       // Any rounding mode, flush-to-zero and default-NaN setting, with the inexact flag set half of the time.
-      const fpscr = ((next() % 16) << 22) >>> 0 & (next() % 2 ? 0x3c00000 : 0) | (next() % 2 ? 0x10 : 0)
+      const fpscr = ((next() % 32) << 22) >>> 0 & (next() % 2 ? 0x7c00000 : 0) | (next() % 2 ? 0x10 : 0)
       lines.push('ldr r6, =0x20000040', 'mov r12, #0', 'str r12, [r6]', 'str r12, [r6, #4]', `ldr r12, =${fpscr}`, 'vmsr fpscr, r12', ins,
         'vmrs r12, fpscr', 'vstmia r8!, {s0-s5}', 'stmia r8!, {r0-r3, r6, r12}', 'mov r12, #0', 'str r12, [r8], #4', 'b 9f', '.ltorg', '9:')
       continue
     }
-    const ins = arm ? randomArmInstruction(next) : randomInstruction(next)
+    const ins = dsp ? randomDspInstruction(next, seed * blocksFor(fp) + b, arm) : arm ? randomArmInstruction(next) : randomInstruction(next)
     blocks.push(ins)
     for (let k = 0; k < 5; k++) lines.push(`ldr r${k}, =${value()}`)
     lines.push(`movs r5, #${next() % 5}`, 'ldr r6, =0x20000040', 'ldr r12, =0x89abcdef', 'str r12, [r6]', 'ldr r12, =0x71625344', 'str r12, [r6, #4]',
-      `ldr r12, =${((next() % 32) << 27) >>> 0}`, 'clrex', 'msr apsr_nzcvq, r12', ins, 'mrs r12, apsr',
+      `ldr r12, =${(((next() % 32) << 27) | (dsp ? (next() % 16) << 16 : 0)) >>> 0}`, 'clrex', `msr apsr_nzcvq${dsp ? 'g' : ''}, r12`, ins, 'mrs r12, apsr',
       // The A15 also reports its mode, which is supervisor in QEMU and user here.
-      ...(arm ? ['and r12, r12, #0xf8000000'] : []),
+      ...(arm ? ['ldr r7, =0xf80f0000', 'and r12, r12, r7'] : []),
       'stmia r8!, {r0-r6, r12}', 'ldr r6, =0x2000003c', 'ldmia r6, {r0-r4}', 'stmia r8!, {r0-r4}', 'b 9f', '.ltorg', '9:')
   }
   // Print the whole buffer as hex, one word per semihosting call.
@@ -237,7 +273,8 @@ export const compareWithQemu = (...cores: string[]) => describe.skipIf(!hasQemu)
   it.concurrent.each(runs)('%s, random program %i', async (core, seed) => {
     const arm = core.startsWith('Cortex-A15')
     const fp = core.endsWith('NEON') ? 'neon' : !core.endsWith('FPU') ? '' : core.startsWith('Cortex-M4') ? 'sp' : 'dp'
-    const { source, blocks } = buildSource(seed, arm, fp)
+    const dsp = core.endsWith('DSP')
+    const { source, blocks } = buildSource(seed, arm, fp, dsp)
     const BLOCKS = blocksFor(fp)
     const WORDS = wordsFor(fp)
     const start = fp ? 0x400 : CODE_BASE
@@ -252,8 +289,9 @@ export const compareWithQemu = (...cores: string[]) => describe.skipIf(!hasQemu)
     writeFileSync(join(dir, 'image.bin'), image)
     const file = join(dir, 'image.bin')
     // The A15 runs on an empty board with flat RAM from address 0 and starts at 0x8000 in ARM state.
-    const board = arm ? ['-M', 'none', '-cpu', 'cortex-a15', '-m', '600M', '-device', `loader,file=${file},addr=0,force-raw=on`, '-device', `loader,addr=${start},cpu-num=0`] : ['-M', fp === 'sp' ? 'mps2-an386' : fp ? 'mps2-an500' : 'mps2-an385', '-kernel', file]
-    const q = await promisify(execFile)('qemu-system-arm', [...board, '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', 'enable=on,target=native'], { encoding: 'utf8', timeout: 10000 })
+    const board = arm ? ['-M', 'none', '-cpu', 'cortex-a15', '-m', '600M', '-device', `loader,file=${file},addr=0,force-raw=on`, '-device', `loader,addr=${start},cpu-num=0`] : ['-M', fp === 'sp' || dsp ? 'mps2-an386' : fp ? 'mps2-an500' : 'mps2-an385', '-kernel', file]
+    // QEMU exits cleanly on SIGTERM, which would make a timeout look like a short but successful run.
+    const q = await promisify(execFile)('qemu-system-arm', [...board, '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', 'enable=on,target=native'], { encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL' })
     rmSync(dir, { recursive: true })
     const m = new Machine()
     m.load(program!)
@@ -268,5 +306,5 @@ export const compareWithQemu = (...cores: string[]) => describe.skipIf(!hasQemu)
       return a === g ? [] : [`${ins}\n  qemu ${a}\n  sim  ${g}`]
     })
     expect(bad).toEqual([])
-  }, 30000)
+  }, 60000)
 })

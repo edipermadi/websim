@@ -9,8 +9,15 @@ const ARITH: Record<string, number> = {
 }
 const UNARY: Record<string, number> = { vmov: 0xb00040, vabs: 0xb000c0, vneg: 0xb10040, vsqrt: 0xb100c0 }
 
+/** Added by FPv5 (Cortex-M7). All but VRINTR, VRINTX and VRINTZ are unconditional: their top byte is 0xFE. */
+const FPV5: Record<string, number> = {
+  vseleq: 0xfe000000, vselvs: 0xfe100000, vselge: 0xfe200000, vselgt: 0xfe300000, vmaxnm: 0xfe800000, vminnm: 0xfe800040,
+  vrinta: 0xfeb80040, vrintn: 0xfeb90040, vrintp: 0xfeba0040, vrintm: 0xfebb0040, vrintr: 0x0eb60040, vrintz: 0x0eb600c0, vrintx: 0x0eb70040,
+  vcvta: 0xfebc0040, vcvtn: 0xfebd0040, vcvtp: 0xfebe0040, vcvtm: 0xfebf0040,
+}
+
 export const VFP_BASES = [...Object.keys(ARITH), ...Object.keys(UNARY),
-  ...'vcmp vcmpe vcvt vcvtr vldr vstr vldm vldmia vldmdb vstm vstmia vstmdb vpush vpop vmrs vmsr'.split(' ')]
+  ...'vcmp vcmpe vcvt vcvtr vldr vstr vldm vldmia vldmdb vstm vstmia vstmdb vpush vpop vmrs vmsr vcvtb vcvtt'.split(' '), ...Object.keys(FPV5)]
 
 type Reg = { n: number; wide: boolean }
 const vreg = (t: string | undefined): Reg | null => {
@@ -49,6 +56,22 @@ export function encodeVfp(m: Mnemonic, ops: string[], env: EncodeEnv, arm: boole
     return types.slice(1)
   }
 
+  if (base in FPV5) {
+    if (!env.fpv5) fail(`Only the Cortex-M7 FPU has "${base}"; use .cpu cortex-m7 with .fpu fpv5-d16`)
+    const op = FPV5[base]
+    if (base.startsWith('vcvt')) {
+      const tm = /^\.([su])32\.(f32|f64)$/.exec(types)
+      if (!tm) return fail(`"${base}" needs two types, destination first: ${base}.s32.f32`)
+      if (tm[2] === 'f64') needDouble()
+      count(2)
+      const s = typed(fr(1), tm[2])
+      return op | (tm[1] === 's' ? 0x80 : 0) | size(s.wide) | D(typed(fr(0), 'f32')) | M(s)
+    }
+    const t = precision()
+    count(base.startsWith('vrint') ? 2 : 3)
+    const regs = ops.map((_, k) => typed(fr(k), t))
+    return op | size(regs[0].wide) | D(regs[0]) | M(regs.at(-1)!) | (regs.length === 3 ? N(regs[1]) : 0)
+  }
   if (base in ARITH) {
     const t = precision()
     count(2, 3)
@@ -74,6 +97,16 @@ export function encodeVfp(m: Mnemonic, ops: string[], env: EncodeEnv, arm: boole
       return number(ops[1]) === 0 ? op | 0x10000 : fail('A floating-point register can only be compared with a register or #0.0')
     }
     case 'vcvt': case 'vcvtr': return convert()
+    case 'vcvtb': case 'vcvtt': {
+      const tm = /^\.(?:f16\.(f32|f64)|(f32|f64)\.f16)$/.exec(types)
+      if (!tm) return fail(`"${base}" converts to or from half precision: ${base}.f16.f32 or ${base}.f32.f16`)
+      const t = tm[1] ?? tm[2]
+      if (t === 'f64' && !env.fpv5) fail(`Only the Cortex-M7 converts directly between f16 and f64; go through f32`)
+      if (t === 'f64') needDouble()
+      count(2)
+      const [d, s] = [typed(fr(0), tm[1] ? 'f32' : t), typed(fr(1), tm[1] ? t : 'f32')]
+      return (tm[1] ? 0x0eb30040 : 0x0eb20040) | (base === 'vcvtt' ? 0x80 : 0) | size(t === 'f64') | D(d) | M(s)
+    }
 
     case 'vldr': case 'vstr': {
       if (types && !['.32', '.f32', '.64', '.f64'].includes(types)) fail(`Unknown type "${types}"`)

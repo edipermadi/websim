@@ -1,6 +1,6 @@
 import type { Instr } from './decoder'
 import { Neon } from './neon'
-import { F32, F64, FLAG, ROUND, add, compare, convert, div, fma, fromInt, mul, negate, sqrt, sub, toInt, type Env, type Format } from './softfloat'
+import { F16, F32, F64, FLAG, ROUND, add, compare, convert, convertHalf, div, extremeNumber, fma, fromInt, mul, negate, roundToWhole, sqrt, sub, toInt, type Env, type Format } from './softfloat'
 
 /** FPSCR bits that can be written: NZCV, QC, AHP, DN, FZ, rounding mode and the exception flags. */
 const FPSCR_MASK = 0xffc0009f
@@ -23,6 +23,11 @@ export function formatFloat(value: number, single: boolean): string {
   if (single) for (let p = 1; p < 10; p++) { const v = Number(value.toPrecision(p)); if (Math.fround(v) === value) return String(v) }
   return String(value)
 }
+
+/** Rounding mode of each letter in VRINTA, VCVTN and so on; -1 is to nearest with ties away from zero. */
+const DIRECTED: Record<string, number> = { a: -1, n: ROUND.nearest, p: ROUND.up, m: ROUND.down, z: ROUND.zero }
+/** Instructions that only the Cortex-M7 has. */
+export const FPV5_OPS = new Set([...['vseleq', 'vselvs', 'vselge', 'vselgt', 'vmaxnm', 'vminnm', 'vrintr', 'vrintx', 'vrintz'], ...[...'anpm'].flatMap((c) => [`vrint${c}`, `vcvt${c}`])])
 
 /** The floating-point register bank and data-processing instructions. */
 export class Fpu {
@@ -113,6 +118,11 @@ export class Fpu {
         this.fpscr = ((this.fpscr & 0x0fffffff) | (nzcv << 28) | env.flags) >>> 0
         return
       }
+      case 'vmaxnm': case 'vminnm': res = extremeNumber(n, m, f, env, i.op === 'vmaxnm'); break
+      case 'vrinta': case 'vrintn': case 'vrintp': case 'vrintm': case 'vrintz': case 'vrintr': case 'vrintx':
+        res = roundToWhole(m, f, env, DIRECTED[i.op[5]] ?? env.mode, i.op === 'vrintx')
+        break
+      case 'vcvtb': case 'vcvtt': this.half(i, env); return
       default: this.convert(i, env); return
     }
     this.set(i.rd, f, res)
@@ -133,10 +143,22 @@ export class Fpu {
     } else {
       const f = format(from)
       const signed = to[0] === 's'
-      const v = toInt(this.get(i.rm, f), i.imm, Number(to.slice(1)), signed, f, env, i.op === 'vcvtr' ? env.mode : ROUND.zero)
+      const v = toInt(this.get(i.rm, f), i.imm, Number(to.slice(1)), signed, f, env, i.op === 'vcvtr' ? env.mode : DIRECTED[i.op[4]] ?? ROUND.zero)
       if (i.fixed && f === F64) this.longs[i.rd] = BigInt.asUintN(64, v)
       else this.words[i.rd] = Number(BigInt.asUintN(32, v))
     }
+    this.fpscr = (this.fpscr | env.flags) >>> 0
+  }
+
+  /** VCVTB and VCVTT use the bottom or top half of an S register as the half-precision number. */
+  private half(i: Instr, env: Env): void {
+    const wide = i.fp === 64 ? F64 : F32
+    const alternative = (this.fpscr & 0x4000000) !== 0
+    const shift = i.op === 'vcvtt' ? 16 : 0
+    if (i.types.startsWith('.f16')) {
+      const v = Number(convertHalf(this.get(i.rm, wide), wide, F16, alternative, env))
+      this.words[i.rd] = (this.words[i.rd] & ~(0xffff << shift)) | (v << shift)
+    } else this.set(i.rd, wide, convertHalf(BigInt((this.words[i.rm] >>> shift) & 0xffff), F16, wide, alternative, env))
     this.fpscr = (this.fpscr | env.flags) >>> 0
   }
 

@@ -1,3 +1,5 @@
+import { dspLayouts } from './dsp'
+
 /** Bit layouts used to annotate machine code. Digits are fixed bits; each letter is a field. */
 
 export interface Field {
@@ -45,6 +47,8 @@ const LAYOUTS = `
 1101111oiiiiiiii
 1101cccciiiiiiii
 11100iiiiiiiiiii
+111010001101nnnnttttuuuu01111111
+111010001100nnnnttttuuuu0111dddd
 111010000100nnnnttttddddiiiiiiii
 111010000101nnnntttt1111iiiiiiii
 111010001100nnnntttt111101oodddd
@@ -93,7 +97,7 @@ const ARM_LAYOUTS = `
 cccc000100101111111111110oo1mmmm
 cccc000101101111dddd11110001mmmm
 cccc000100001111dddd000000000000
-cccc00010010100011110000 0000mmmm
+cccc00010010qq0011110000 0000mmmm
 cccc00010010iiiiiiiiiiii0111iiii
 cccc0000000Sdddd0000mmmm1001nnnn
 cccc0000001Sddddaaaammmm1001nnnn
@@ -105,7 +109,7 @@ cccc000PU1WLnnnnttttiiii1oo1iiii
 cccc000PU0WLnnnntttt00001oo1mmmm
 cccc00110010000011110000oooooooo
 cccc00110o00iiiiddddiiiiiiiiiiii
-cccc0011001010001111vvvviiiiiiii
+cccc00110010qq001111vvvviiiiiiii
 cccc00010oo1nnnn0000gggg0yy1mmmm
 cccc00010oo1nnnn0000iiiiiyy0mmmm
 cccc00110oo1nnnn0000vvvviiiiiiii
@@ -158,6 +162,11 @@ cccc1110oEooNNNNAAAA101ZFoG0MMMM
 cccc1100010Luuuutttt101Z00G1MMMM
 cccc110PUEWLnnnnAAAA101Ziiiiiiii
 `
+/** Cortex-M7 additions, which only exist in Thumb state. */
+const FPV5_LAYOUTS = `111111100EooNNNNAAAA101ZF0G0MMMM
+111111101E00NNNNAAAA101ZFoG0MMMM
+111111101E111oooAAAA101Zo1G0MMMM
+`
 /** NEON, with `zzzz` for the top bits that differ between ARM and Thumb state. */
 const NEON_LAYOUTS = `
 zzzzzzzU1E000iiiAAAAoooo0QB1iiii
@@ -173,8 +182,8 @@ zzzzzzzU0EZZNNNNAAAAooooFQGBMMMM
 const STRUCTURE = 'zzzzzzzzPEL0nnnnAAAAooooZZiimmmm'
 const neon = (top: string, structure: string) => [...NEON_LAYOUTS.trim().split('\n').map((l) => (top === 'arm' ? `1111001${l.slice(7)}` : `111U1111${l.slice(8)}`)), structure + STRUCTURE.slice(8)].join('\n') + '\n'
 
-const THUMB = compile(neon('thumb', '11111001') + LAYOUTS.trim() + '\n' + VFP_LAYOUTS.trim().replaceAll('cccc', '1110'))
-const ARM = compile(neon('arm', '11110100') + ARM_LAYOUTS.trim() + '\n' + VFP_LAYOUTS.trim())
+const THUMB = compile(neon('thumb', '11111001') + dspLayouts(false) + LAYOUTS.trim() + '\n' + FPV5_LAYOUTS + VFP_LAYOUTS.trim().replaceAll('cccc', '1110'))
+const ARM = compile(neon('arm', '11110100') + dspLayouts(true) + ARM_LAYOUTS.trim() + '\n' + VFP_LAYOUTS.trim())
 
 export function fieldsOf(raw: number, size: 2 | 4, arm = false): Field[] | null {
   const width = size * 8

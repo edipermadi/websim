@@ -1,7 +1,6 @@
 import type { NeonOp } from './decoder-neon'
-import { F32, FLAG, ROUND, add, compare, convert, defaultNaN, div, fma, fromInt, mul, negate, sub, toInt, type Env, type Format } from './softfloat'
+import { F16, F32, FLAG, ROUND, add, compare, convertHalf, defaultNaN, div, fma, fromInt, mul, negate, sub, toInt, type Env } from './softfloat'
 
-const F16: Format = { mant: 10, exp: 5, bias: 15 }
 const QC = 1 << 27
 
 /** What a lane operation needs to know about its elements. */
@@ -168,6 +167,7 @@ export class Neon {
 
   execute(op: NeonOp, fpscr: number): number {
     const env: Env = { mode: ROUND.nearest, flushToZero: true, defaultNaN: true, flags: 0 }
+    const alternative = (fpscr & 0x4000000) !== 0
     let saturated = false
     if (op.modImm) {
       const { name, value } = op.modImm
@@ -225,12 +225,11 @@ export class Neon {
       case '2z': fill(lanes, bits, (k) => fn(M(k), 0n, 0n, c)); break
       case '2n':
         if (type === 'f16.f32') {
-          // Denormal inputs are flushed, but half-precision results are not.
-          fill(4, 16, (k) => convert(flush(M(k, 32), env), F32, F16, Object.assign(env, { flushToZero: false })))
+          fill(4, 16, (k) => convertHalf(M(k, 32), F32, F16, alternative, env))
         } else fill(64 / bits, bits, (k) => UNARY[name](M(k, 2 * bits), 0n, 0n, c))
         break
       case '2l':
-        if (type === 'f32.f16') { env.flushToZero = false; fill(4, 32, (k) => convert(this.get(op.m, k, 16), F16, F32, env)) }
+        if (type === 'f32.f16') fill(4, 32, (k) => convertHalf(this.get(op.m, k, 16), F16, F32, alternative, env))
         else fill(64 / bits, 2 * bits, (k) => M(k))
         break
       case '2li': case 'sll': fill(64 / bits, 2 * bits, (k) => SHIFT.vshll(M(k), 0n, 0n, c)); break

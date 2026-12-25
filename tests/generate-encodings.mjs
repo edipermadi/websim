@@ -1,6 +1,7 @@
 // Regenerates fixtures/encodings.json (Thumb, Cortex-M3) and encodings-arm.json (ARM, Cortex-A15),
 // and the floating-point sets encodings-fp-thumb.json (Cortex-M7) and encodings-fp-arm.json (Cortex-A15),
-// and encodings-neon-arm.json and encodings-neon-thumb.json (Cortex-A15): [source, hex bytes from GNU as + ld].
+// and encodings-neon-arm.json and encodings-neon-thumb.json (Cortex-A15),
+// and encodings-dsp-arm.json (Cortex-A15) and encodings-dsp-thumb.json (Cortex-M7): [source, hex bytes from GNU as + ld].
 // Needs arm-none-eabi binutils. Usage: node tests/generate-encodings.mjs
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -98,8 +99,15 @@ add('vldmdb r0!, {d0, d1}', 'vstmdb sp!, {s0-s31}', 'vpush {s16-s31}', 'vpop {d8
   'vldr s0, =0x3f800000', 'vldr s9, =0xc0400000', 'vldr s0, =0x3fc00001', 'vldr s0, x; vldr d1, x; nop; x: .word 1, 2', 'x: .word 1, 2; vldr d1, x', 'vldr s3, =x; nop; x: .word 0',
   '.float 1.5, -0.1, 1e10, inf, 0e2.5, 1e-45, 16777219', '.double 1.5, -0.1, 1e300, -inf, 5e-324', '.single 3.14159265358979')
 const fpCases = cases
-const fpThumb = [...fpCases, 'itte gt; vaddgt.f32 s0, s1, s2; vmovgt s3, r0; vnegle.f32 s0, s0', 'it eq; vldreq s0, [r0]']
-const fpArm = [...fpCases, 'vaddgt.f32 s0, s1, s2', 'vmoveq s0, r1', 'vcvtne.s32.f32 s0, s1', 'vldrmi d0, [r1]', 'vcmpeq.f32 s0, s1', 'vcmpeeq.f32 s0, s1', 'vmlsls.f64 d0, d1, d2', 'vpushvs {d0}', 'vadd.f64 d16, d17, d31', 'vldmia r0, {d16-d31}', 'vmrsne apsr_nzcv, fpscr']
+const halves = ['vcvtb.f16.f32 s1, s30', 'vcvtt.f16.f32 s0, s1', 'vcvtb.f32.f16 s1, s30', 'vcvtt.f32.f16 s0, s1']
+const fpv5 = []
+for (const c of ['eq', 'vs', 'ge', 'gt']) fpv5.push(`vsel${c}.f32 s0, s31, s2`, `vsel${c}.f64 d1, d15, d3`)
+for (const m of ['vmaxnm', 'vminnm']) fpv5.push(`${m}.f32 s0, s31, s2`, `${m}.f64 d1, d15, d3`)
+for (const m of ['a', 'n', 'p', 'm', 'r', 'x', 'z']) fpv5.push(`vrint${m}.f32 s1, s30`, `vrint${m}.f64 d1, d15`)
+for (const m of ['a', 'n', 'p', 'm']) for (const t of ['s32', 'u32']) fpv5.push(`vcvt${m}.${t}.f32 s1, s30`, `vcvt${m}.${t}.f64 s1, d15`)
+fpv5.push('vcvtb.f16.f64 s1, d15', 'vcvtt.f16.f64 s0, d1', 'vcvtb.f64.f16 d15, s1', 'vcvtt.f64.f16 d1, s30', 'it eq; vrintzeq.f32 s0, s1', 'it ne; vcvtbne.f16.f32 s0, s1')
+const fpThumb = [...fpCases, ...halves, ...fpv5, 'itte gt; vaddgt.f32 s0, s1, s2; vmovgt s3, r0; vnegle.f32 s0, s0', 'it eq; vldreq s0, [r0]']
+const fpArm = [...fpCases, ...halves, 'vcvttlt.f16.f32 s0, s1', 'vaddgt.f32 s0, s1, s2', 'vmoveq s0, r1', 'vcvtne.s32.f32 s0, s1', 'vldrmi d0, [r1]', 'vcmpeq.f32 s0, s1', 'vcmpeeq.f32 s0, s1', 'vmlsls.f64 d0, d1, d2', 'vpushvs {d0}', 'vadd.f64 d16, d17, d31', 'vldmia r0, {d16-d31}', 'vmrsne apsr_nzcv, fpscr']
 
 cases = []
 const each = (names, types, f) => { for (const n of names.split(' ')) for (const t of types.split(' ')) add(...f(`${n}${t && '.'}${t}`, Number(/\d+$/.exec(t)?.[0] ?? 8))) }
@@ -182,6 +190,20 @@ each('vld3', '8 16 32', (m) => [`${m} {d1[], d2[], d3[]}, [r0]`, `${m} {d1[], d3
 each('vld4', '8 16 32', (m, b) => [`${m} {d0[], d1[], d2[], d3[]}, [r0]`, `${m} {d1[], d3[], d5[], d7[]}, [r0:${b === 32 ? 64 : 4 * b}]!`])
 add('vld4.32 {d0[], d1[], d2[], d3[]}, [r0:128]', 'vpush {q4-q7}', 'vpop {q1}', 'vldmia r0!, {q0, q1}')
 const neonCases = cases
+cases = []
+const flavours = ['s', 'q', 'sh', 'u', 'uq', 'uh']
+for (const f of flavours) for (const o of ['add16', 'asx', 'sax', 'sub16', 'add8', 'sub8']) add(`${f}${o} r1, r10, r3`, `${f}${o} r9, r2, r12`)
+for (const m of ['sel', 'qadd', 'qsub', 'qdadd', 'qdsub', 'usad8', 'smuad', 'smuadx', 'smusd', 'smusdx', 'smmul', 'smmulr', 'smulbb', 'smulbt', 'smultb', 'smultt', 'smulwb', 'smulwt']) add(`${m} r1, r10, r3`, `${m} r9, r2, r12`)
+for (const m of ['usada8', 'smlad', 'smladx', 'smlsd', 'smlsdx', 'smmla', 'smmlar', 'smmls', 'smmlsr', 'smlabb', 'smlabt', 'smlatb', 'smlatt', 'smlawb', 'smlawt']) add(`${m} r1, r10, r3, r12`, `${m} r9, r2, r12, r4`)
+for (const m of ['smlald', 'smlaldx', 'smlsld', 'smlsldx', 'smlalbb', 'smlalbt', 'smlaltb', 'smlaltt', 'umaal']) add(`${m} r1, r10, r3, r12`, `${m} r9, r2, r12, r4`)
+for (const m of ['sxtb16', 'uxtb16']) add(`${m} r1, r10`, `${m} r9, r2, ror #8`, `${m} r1, r2, ror #24`)
+for (const m of ['sxtab', 'sxtah', 'sxtab16', 'uxtab', 'uxtah', 'uxtab16']) add(`${m} r1, r10, r3`, `${m} r9, r2, r12, ror #16`, `${m} r1, r2, r3, ror #24`)
+add('pkhbt r1, r10, r3', 'pkhbt r1, r2, r3, lsl #1', 'pkhbt r9, r2, r12, lsl #31', 'pkhtb r1, r2, r3', 'pkhtb r1, r2, r3, asr #1', 'pkhtb r9, r2, r12, asr #32', 'pkhtb r1, r2, r3, asr #19')
+add('ssat16 r1, #1, r2', 'ssat16 r9, #16, r12', 'usat16 r1, #0, r2', 'usat16 r9, #15, r12', 'msr apsr_g, r1', 'msr apsr_nzcvqg, r2', 'msr apsr_nzcvq, r3')
+const dspThumb = [...cases, 'it eq; uadd8eq r0, r1, r2', 'ite ge; smladge r0, r1, r2, r3; smlalttlt r0, r1, r2, r3', 'it ne; pkhbtne r0, r1, r2, lsl #4', 'uadd8 r0, r1, sp']
+const dspArm = [...cases, 'uadd8eq r0, r1, r2', 'smladge r0, r1, r2, r3', 'smlalttlt r0, r1, r2, r3', 'pkhbtne r0, r1, r2, lsl #4', 'seleq r0, r1, r2', 'uxtab16hi r0, r1, r2, ror #8', 'msr apsr_g, #0xf0000', 'msr apsr_nzcvqg, #0xf0000000', 'uadd8 r0, r1, sp',
+  'ldrexd r0, r1, [r2]', 'ldrexd r4, r5, [r8]', 'strexd r6, r0, r1, [r2]', 'strexdne r9, r4, r5, [r8]', 'swp r0, r1, [r2]', 'swpb r8, r9, [r10]', 'swpeq r0, r0, [r2]',
+  '.thumb; ldrexd r0, r3, [r2]', '.thumb; strexd r6, r0, r3, [r2]', '.thumb; umaal r0, r1, r2, r3']
 
 const dir = mkdtempSync(join(tmpdir(), 'enc-'))
 const label = (k) => `case_${k}`
@@ -206,6 +228,8 @@ for (const [file, list, header] of [
   ['encodings-arm.json', armCases, '.cpu cortex-a15\n.arm'],
   ['encodings-fp-thumb.json', fpThumb, '.cpu cortex-m7\n.fpu fpv5-d16\n.thumb'],
   ['encodings-fp-arm.json', fpArm, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
+  ['encodings-dsp-arm.json', dspArm, '.cpu cortex-a15\n.arm'],
+  ['encodings-dsp-thumb.json', dspThumb, '.cpu cortex-m7\n.thumb'],
   ['encodings-neon-arm.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.arm'],
   ['encodings-neon-thumb.json', neonCases, '.cpu cortex-a15\n.fpu neon-vfpv4\n.thumb'],
 ]) {

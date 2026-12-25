@@ -1,4 +1,5 @@
 import { COND_NAMES, SHIFT_NAMES, encodeImm, hex } from './bits'
+import { DSP_BASES, dspByName, encodeDsp } from './dsp'
 import { NEON_BASES, encodeNeon, isNeon } from './encoder-neon'
 import { VFP_BASES, encodeVfp } from './encoder-vfp'
 import { AsmError, evaluate } from './expr'
@@ -19,10 +20,10 @@ const S_BASES = 'and eor lsl lsr asr ror rrx adc sbc rsb rsc neg orr orn bic mvn
 const PLAIN_BASES = ('tst teq cmp cmn addw subw movw movt adr mls udiv sdiv ' +
   'sbfx ubfx bfi bfc ssat usat sxtb sxth uxtb uxth clz rbit rev rev16 revsh ' +
   'ldr ldrb ldrh ldrsb ldrsh str strb strh ldrt ldrbt ldrht ldrsbt ldrsht strt strbt strht ldrd strd ' +
-  'ldrex ldrexb ldrexh strex strexb strexh clrex pld pli ' +
+  'ldrex ldrexb ldrexh ldrexd strex strexb strexh strexd clrex swp swpb pld pli ' +
   'ldm ldmia ldmfd ldmdb ldmea ldmib ldmed ldmda ldmfa stm stmia stmea stmdb stmfd stmib stmfa stmda stmed push pop ' +
   'b bl bx blx cbz cbnz tbb tbh svc bkpt udf nop yield wfe wfi sev dmb dsb isb mrs msr cpsid cpsie').split(' ')
-export const ALL_BASES = [...S_BASES, ...PLAIN_BASES, ...new Set([...VFP_BASES, ...NEON_BASES])]
+export const ALL_BASES = [...S_BASES, ...PLAIN_BASES, ...DSP_BASES, ...new Set([...VFP_BASES, ...NEON_BASES])]
 const S_SET = new Set(S_BASES)
 const BY_LENGTH = [...ALL_BASES].sort((a, b) => b.length - a.length)
 
@@ -138,6 +139,8 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     const word = encodeVfp(m, ops, env, false) | 0xe0000000
     return wide(word >>> 16, word)
   }
+  const dsp = dspByName.get(base)
+  if (dsp) { const word = encodeDsp(dsp, ops, env, false); return wide(word >>> 16, word) }
 
   switch (base) {
     case 'add': case 'sub': {
@@ -422,6 +425,13 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
       const size = base.endsWith('h') ? 0x50 : 0x40
       return store ? wide(0xe8c0 | a.rn, (rt << 12) | 0xf00 | size | reg(0)) : wide(0xe8d0 | a.rn, (rt << 12) | 0xf0f | size)
     }
+    case 'ldrexd': case 'strexd': {
+      if (env.profile === 'm') fail(`Cortex-M has no "${base}"`)
+      const { rt, rt2, rn, status } = exclusivePair(base, ops, env)
+      noSPPC(rt, rt2)
+      if (base === 'ldrexd' && rt === rt2) fail('The two data registers must be different')
+      return base === 'ldrexd' ? wide(0xe8d0 | rn, (rt << 12) | (rt2 << 8) | 0x7f) : wide(0xe8c0 | rn, (rt << 12) | (rt2 << 8) | 0x70 | status)
+    }
     case 'clrex': return wide(0xf3bf, 0x8f2f)
 
     case 'ldm': case 'ldmia': case 'ldmfd': case 'ldmdb': case 'ldmea':
@@ -507,7 +517,7 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
       return wide(0xf3bf, 0x8f00 | ({ dsb: 4, dmb: 5, isb: 6 }[base] << 4) | opt)
     }
     case 'mrs': count(2); return wide(0xf3ef, 0x8000 | (reg(0) << 8) | sysreg(ops[1]))
-    case 'msr': count(2); return wide(0xf380 | reg(1), 0x8800 | sysreg(ops[0]))
+    case 'msr': count(2); return wide(0xf380 | reg(1), 0x8000 | (statusMask(ops[0], env) << 10) | sysreg(ops[0]))
     case 'cpsid': case 'cpsie': {
       count(1)
       if (!/^(i|f|if|fi)$/i.test(ops[0])) fail('Expected i, f or if')
@@ -518,8 +528,8 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
   }
 
   function sysreg(t: string): number {
-    const name = t.toLowerCase().replace(/_nzcvq$/, '')
-    if (env.profile === 'a') return /^(apsr|cpsr(_f)?)$/.test(name) ? 0 : fail(`Only apsr is available here, not "${t}"`)
+    const name = t.toLowerCase().replace(/_(nzcvq|g|nzcvqg)$/, '')
+    if (env.profile === 'a') return /^(apsr|cpsr(_f|_s|_fs)?)$/.test(name) ? 0 : fail(`Only apsr is available here, not "${t}"`)
     const n = SYSREGS[name]
     return n === undefined ? fail(`Unknown special register "${t}"`) : n
   }
@@ -634,4 +644,28 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     if (Math.abs(d) > 4095) fail('Label is too far away for a pc-relative load; load its address with ldr rX, =label first')
     return wide(op | (negative ? 0 : 0x80) | 15, (rt << 12) | Math.abs(d))
   }
+}
+
+/** Which parts MSR writes: 2 for the N, Z, C, V and Q flags, 1 for the GE flags. */
+export function statusMask(name: string, env: EncodeEnv): number {
+  const m = /^\w*?_(nzcvqg?|g|f|s|fs)$/i.exec(name)
+  const mask = !m ? 2 : ({ g: 1, s: 1, nzcvqg: 3, fs: 3 } as Record<string, number>)[m[1].toLowerCase()] ?? 2
+  if (mask & 1 && !env.dsp) throw new AsmError('The Cortex-M3 has no GE flags; use .cpu cortex-m4, or a Cortex-A')
+  return mask
+}
+
+/** Operands of LDREXD and STREXD. The second data register may be left out. */
+export function exclusivePair(base: string, ops: string[], env: EncodeEnv): { rt: number; rt2: number; rn: number; status: number } {
+  const fail = (msg: string): never => { throw new AsmError(msg) }
+  const { reg, isReg, address, count } = operandReader(base, ops, env)
+  const k = base === 'strexd' ? 1 : 0
+  count(k + 2, k + 3)
+  const two = isReg(k + 1)
+  const a = address(k + (two ? 2 : 1))
+  if (a.literal || a.wback || a.rm >= 0 || a.offset || a.rn === 15) fail(`"${base}" takes [Rn] with no offset`)
+  const rt = reg(k)
+  const rt2 = two ? reg(k + 1) : rt + 1
+  const status = k ? reg(0) : -1
+  if (k && [rt, rt2, a.rn].includes(status)) fail('The status register must differ from the other registers')
+  return { rt, rt2, rn: a.rn, status }
 }

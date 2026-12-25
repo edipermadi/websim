@@ -1,6 +1,7 @@
 import { expandImm, signExtend } from './bits'
 import { decodeNeon, type NeonOp } from './decoder-neon'
-import { decodeVfp } from './decoder-vfp'
+import { decodeFpv5, decodeVfp } from './decoder-vfp'
+import { decodeDsp, type DspEntry } from './dsp'
 
 /** A decoded Thumb instruction. Register fields are -1 when unused. */
 export interface Instr {
@@ -46,19 +47,25 @@ export interface Instr {
   fixed: boolean
   /** Set for NEON instructions, apart from moves to and from core registers. */
   neon: NeonOp | null
+  /** Set for the DSP and packed instructions on core registers. */
+  dsp: DspEntry | null
 }
 
 export const make = (op: string, size: 2 | 4, f: Partial<Instr> = {}): Instr => ({
   op, size, arm: false, s: false, sOutsideIT: false, cond: 14, rd: -1, rn: -1, rm: -1, ra: -1, rs: -1,
   useImm: false, imm: 0, immCarry: -1, shift: 0, shiftAmount: 0, lsb: 0, width: 0,
-  add: true, index: true, wback: false, list: 0, fp: 0, types: '', fixed: false, neon: null, ...f,
+  add: true, index: true, wback: false, list: 0, fp: 0, types: '', fixed: false, neon: null, dsp: null, ...f,
 })
 
 const undef = (size: 2 | 4): Instr => make('undefined', size)
 
 export const isWide = (hw1: number): boolean => hw1 >>> 11 >= 0x1d
 
-export const decode = (hw1: number, hw2: number): Instr => (isWide(hw1) ? decode32(hw1, hw2) : decode16(hw1))
+export function decode(hw1: number, hw2: number): Instr {
+  if (!isWide(hw1)) return decode16(hw1)
+  const i = decode32(hw1, hw2)
+  return i.op === 'undefined' ? decodeDsp((hw1 * 65536 + hw2) >>> 0, false, (op, f) => make(op, 4, f)) ?? i : i
+}
 
 export const immShift = (type: number, n: number): { shift: number; shiftAmount: number } => {
   if (type === 0) return { shift: 0, shiftAmount: n }
@@ -258,6 +265,7 @@ function decode32(h1: number, h2: number): Instr {
         case 1: return load ? make('tbh', 4, { rn, rm }) : undef(4)
         case 4: return load ? make('ldrexb', 4, { rd: rt, rn }) : make('strexb', 4, { rd: rt, ra: rm, rn })
         case 5: return load ? make('ldrexh', 4, { rd: rt, rn }) : make('strexh', 4, { rd: rt, ra: rm, rn })
+        case 7: return load ? (rm === 15 ? make('ldrexd', 4, { rd: rt, rm: rd8, rn }) : undef(4)) : make('strexd', 4, { rd: rt, rm: rd8, ra: rm, rn })
         default: return undef(4)
       }
     }
@@ -307,6 +315,7 @@ function decode32(h1: number, h2: number): Instr {
         if ((h1 & 0xf0) === 0xb0 && kind === 8) return make('clz', 4, { rd: rd8, rm })
         return undef(4)
       }
+      if ((h1 & 0xff00) === 0xfe00) return decodeFpv5(h1 * 65536 + h2)
       const kind = (h2 >>> 4) & 15
       if ((h1 & 0xfff0) === 0xfb00) {
         if (kind === 0) return rt === 15 ? make('mul', 4, { rd: rd8, rn, rm }) : make('mla', 4, { rd: rd8, rn, rm, ra: rt })

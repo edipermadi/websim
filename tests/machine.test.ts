@@ -1,3 +1,5 @@
+import { DSP_BASES } from '../src/core/dsp'
+import { ALL_BASES } from '../src/core/encoder'
 import { NEON_BASES } from '../src/core/encoder-neon'
 import { describeOp } from '../src/reference'
 import { describe, expect, it } from 'vitest'
@@ -149,6 +151,53 @@ describe('floating point', () => {
     expect([...fast.fpu.words]).toEqual([...slow.fpu.words])
     expect(fast.r[2]).toBe(slow.r[2])
   })
+})
+
+describe('DSP and packed instructions', () => {
+  it.each([
+    ['.cpu cortex-m3\nuadd8 r0, r1, r2', 2, /Cortex-M3 has no DSP/],
+    ['.cpu cortex-m3\nmsr apsr_g, r0', 2, /no GE flags/],
+    ['uadd8eq r0, r1, r2', 1, /needs an IT block/],
+    ['uadd8 r0, r1, pc', 1, /pc cannot be used/],
+    ['uadd8 r0', 1, /takes 3 operands/],
+    ['pkhbt r0, r1, r2, asr #3', 1, /can only shift by lsl/],
+    ['pkhtb r0, r1, r2, lsl #3', 1, /can only shift by asr/],
+    ['sxtab r0, r1, r2, ror #4', 1, /Rotation must be/],
+    ['ssat16 r0, #17, r1', 1, /1 to 16/],
+    ['usat16 r0, #16, r1', 1, /0 to 15/],
+    ['smlald r0, r0, r1, r2', 1, /must be different/],
+    ['ldrexd r0, r1, [r2]', 1, /Cortex-M has no "ldrexd"/],
+    ['swp r0, r1, [r2]', 1, /only available in ARM state/],
+    ['.arm\nldrexd r1, r2, [r3]', 2, /even register/],
+    ['.arm\nstrexd r0, r0, r1, [r3]', 2, /status register/],
+    ['.arm\nswp r0, r1, [r1]', 2, /must differ/],
+    ['.arm\nvrintz.f32 s0, s1', 2, /Only the Cortex-M7/],
+    ['.cpu cortex-m4\nvseleq.f32 s0, s1, s2', 2, /Only the Cortex-M7/],
+    ['.arm\nvcvtb.f64.f16 d0, s1', 2, /go through f32/],
+    ['.cpu cortex-m7\n.fpu fpv5-sp-d16\nvrintz.f64 d0, d1', 3, /no double-precision/],
+  ])('reports %j', (src, line, message) => {
+    const e = firstError(src)
+    expect(e.message).toMatch(message)
+    expect(e.line).toBe(line)
+  })
+  it.each([
+    ['nop', false, false], ['uadd8 r0, r1, r2', true, false], ['.cpu cortex-m4\nnop', true, false], ['.cpu cortex-m7\nnop', true, true], ['.cpu cortex-m7\n.fpu fpv5-sp-d16\nnop', true, true], ['.arm\nnop', true, false],
+  ])('%j selects DSP %s and FPv5 %s', (src, dsp, fpv5) => { expect(assemble(src).program).toMatchObject({ dsp, fpv5 }) })
+  it('faults when a Cortex-M3 meets the machine code', () => { expect(run('.cpu cortex-m3\n.hword 0xfa81, 0xf042').stopped?.message).toMatch(/no DSP/) })
+  it('accepts a missing destination', () => { expect(assemble('uadd8 r0, r1').program!.code).toEqual(assemble('uadd8 r0, r0, r1').program!.code) })
+  it('undoes GE and Q', () => {
+    const m = new Machine()
+    m.load(assemble('mvn r1, #0\nmvn r2, #0x80000000\nuadd8 r0, r1, r1\nqadd r0, r2, r2').program!)
+    m.step(); m.step(); m.step(); m.step()
+    expect([m.ge, m.q]).toEqual([15, 1])
+    m.undo(); m.undo()
+    expect([m.ge, m.q]).toEqual([0, 0])
+  })
+  it('stores nothing with strexd after losing exclusive access', () => {
+    const m = run('.arm\nldr r4, =0x20000000\nmov r2, #5\nmov r3, #6\nldrexd r0, r1, [r4]\nclrex\nstrexd r5, r2, r3, [r4]\nldrexd r0, r1, [r4]\nstrexd r6, r2, r3, [r4]\nldrd r8, r9, [r4]\nbx lr')
+    expect([m.r[5], m.r[6], m.r[8], m.r[9]]).toEqual([1, 0, 5, 6])
+  })
+  it('describes every instruction', () => { for (const base of ALL_BASES.filter((b) => DSP_BASES.includes(b) || /^(swp|ldrexd|strexd|vsel|vrint|vcvt|vmaxnm|vminnm)/.test(b))) expect(describeOp(base), base).not.toMatch(/Undefined/) })
 })
 
 describe('NEON', () => {

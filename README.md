@@ -19,10 +19,14 @@ The source selects the target:
 | Target | Selected by | Runs |
 | --- | --- | --- |
 | ARMv7-M (Cortex-M3) | Default, or `.cpu cortex-m3` | Thumb-2 |
-| Cortex-M4, Cortex-M7 | `.cpu cortex-m4`, `.cpu cortex-m7`, or any floating-point instruction | Thumb-2 and floating point |
-| ARMv7-A user mode (Cortex-A15) | `.arm`, or `.cpu cortex-a15` | 32-bit ARM, Thumb-2, floating point and NEON, switching with `bx` and `blx` |
+| Cortex-M4, Cortex-M7 | `.cpu cortex-m4`, `.cpu cortex-m7`, or any floating-point or DSP instruction | Thumb-2, DSP and floating point |
+| ARMv7-A user mode (Cortex-A15) | `.arm`, or `.cpu cortex-a15` | 32-bit ARM, Thumb-2, DSP, floating point and NEON, switching with `bx` and `blx` |
 
 As in GNU `as`, naming a Cortex-A CPU starts in ARM state; add `.thumb` to change that. All targets cover the integer instruction set and share one memory map.
+
+### DSP and packed instructions
+
+The Cortex-M4, Cortex-M7 and ARMv7-A targets have the packed instructions on core registers (`uadd8`, `qsub16`, `sel`, `usad8`, `pkhbt`, `sxtab16` and so on), the halfword and dual multiplies (`smlabb`, `smlad`, `smlald`, `smmul`), saturating arithmetic (`qadd`, `qdsub`) and `umaal`, with the Q and GE flags. The Cortex-M3 does not have them: using one with `.cpu cortex-m3` is an error.
 
 ### Floating point
 
@@ -33,6 +37,8 @@ As in GNU `as`, naming a Cortex-A CPU starts in ARM state; add `.thumb` to chang
 | Cortex-A15 | `.fpu neon-vfpv4` | Single and double, `d0`-`d31`, plus NEON |
 
 `.fpu` is optional here because naming the CPU is enough, but GNU `as` needs it. Arithmetic follows IEEE 754 as the hardware does: all four rounding modes, exception flags, NaN propagation, flush-to-zero, default NaN and fused multiply-add. The FPU is already enabled at reset, while real hardware needs start-up code for that.
+
+`vcvtb` and `vcvtt` convert half precision, in the IEEE or alternative format. The FPv5 additions (`vsel`, `vmaxnm`, `vminnm`, `vrint`, `vcvta` and similar) are only on the Cortex-M7, as on hardware.
 
 ### NEON
 
@@ -59,7 +65,7 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 | `svc #6` | Print `d0` as a decimal number |
 | `bkpt #0xAB` (ARMv7-M), `svc #0x123456` (ARM), `svc #0xAB` (Thumb on ARMv7-A) | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT` |
 
-Not modelled: exceptions and interrupts, privileged modes, peripherals, the MPU and MMU, cycle timing, scalar half-precision conversions (`vcvtb`, `vcvtt`), the FPv5 additions (`vsel`, `vmaxnm`, `vrint`), and the DSP and SIMD instructions (such as `smlabb`, `qadd`, `uadd8` and `sxtab`). `umaal`, `ldrexd`, `strexd` and `swp` are also missing. `PSP`, `CONTROL` and the interrupt mask registers can be read and written but have no effect.
+Not modelled: exceptions and interrupts, privileged modes, peripherals, the MPU and MMU, and cycle timing. A few rare instructions are missing: `setend`, `pldw`, `dbg`, the generic coprocessor instructions (`mcr`, `mrc` and so on), and `ldrht`, `ldrsbt`, `ldrsht` and `strht` in ARM state. `PSP`, `CONTROL` and the interrupt mask registers can be read and written but have no effect.
 
 ## Development
 
@@ -78,6 +84,7 @@ The simulator core in `src/core` has no DOM or Vue dependency:
 | `decoder.ts`, `decoder-arm.ts`, `decoder-vfp.ts`, `decoder-neon.ts` | Machine code to decoded instructions |
 | `machine.ts` | CPU state, memory, execution and undo |
 | `vfp.ts`, `softfloat.ts` | Floating-point registers and arithmetic |
+| `dsp.ts` | The DSP and packed instructions: encoding table and arithmetic |
 | `neon-table.ts`, `neon.ts` | The NEON instruction table and lane arithmetic |
 | `disasm.ts`, `fields.ts` | Disassembly and bit layouts |
 

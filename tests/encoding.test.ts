@@ -6,6 +6,8 @@ import { disassemble } from '../src/core/disasm'
 import { fieldsOf } from '../src/core/fields'
 import { CODE_BASE } from '../src/core/machine'
 import armFixtures from './fixtures/encodings-arm.json'
+import dspArmFixtures from './fixtures/encodings-dsp-arm.json'
+import dspThumbFixtures from './fixtures/encodings-dsp-thumb.json'
 import fpArmFixtures from './fixtures/encodings-fp-arm.json'
 import fpThumbFixtures from './fixtures/encodings-fp-thumb.json'
 import neonArmFixtures from './fixtures/encodings-neon-arm.json'
@@ -22,6 +24,8 @@ const half = (bytes: string, k: number) => parseInt(bytes.slice(k + 2, k + 4) + 
 describe.each([
   ['Thumb', '', thumbFixtures],
   ['ARM', '.cpu cortex-a15\n', armFixtures],
+  ['ARM DSP', '.cpu cortex-a15\n', dspArmFixtures],
+  ['Thumb DSP', '.cpu cortex-m7\n', dspThumbFixtures],
   ['Thumb floating point', '.cpu cortex-m7\n', fpThumbFixtures],
   ['ARM floating point', '.cpu cortex-a15\n', fpArmFixtures],
   ['ARM NEON', '.cpu cortex-a15\n', neonArmFixtures],
