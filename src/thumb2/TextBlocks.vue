@@ -20,7 +20,9 @@ watch(() => props.blocks, async (blocks) => {
     <p v-if="typeof b === 'string'"><RichText :text="b" /></p>
     <ul v-else-if="'list' in b"><li v-for="t in b.list" :key="t"><RichText :text="t" /></li></ul>
     <template v-else-if="'code' in b">
-      <Code :source="b.code" />
+      <p v-if="b.file" class="file"><code>{{ b.file }}</code> <a :href="`data:application/octet-stream,${encodeURIComponent(b.code)}`" :download="b.file">Download</a></p>
+      <pre v-if="b.plain" class="code" tabindex="0">{{ b.code.trimEnd() }}</pre>
+      <Code v-else :source="b.code" />
       <p v-if="programs[k]"><a class="button" :href="programs[k]">Open in the simulator</a></p>
     </template>
     <div v-else class="table"><table>

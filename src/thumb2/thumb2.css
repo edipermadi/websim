@@ -100,3 +100,6 @@ footer [rel='next'] { margin-left: auto; }
   header input { order: 1; flex: 1 1 calc(100% - 160px); }
   header select { order: 2; }
 }
+
+.file { display: flex; gap: 14px; margin: 16px 0 -2px; }
+.file code { font-weight: 600; }

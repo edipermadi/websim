@@ -1,6 +1,6 @@
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
-import { EARLY_SCRIPT } from './src/theme'
+import { EARLY_SCRIPT } from './src/theme.ts'
 
 export default defineConfig({
   // Relative asset paths work under any GitHub Pages project path.

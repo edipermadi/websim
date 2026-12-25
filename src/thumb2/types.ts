@@ -26,7 +26,7 @@ export interface Article {
 }
 export interface Section { title: string; articles: Article[] }
 
-export type Block = string | { table: string[][] } | { code: string; run?: boolean } | { list: string[] }
+export type Block = string | { table: string[][] } | { code: string; run?: boolean; /** Offered for download under this name. */ file?: string; /** Not assembly. */ plain?: boolean } | { list: string[] }
 export interface Chapter { id: string; title: string; blocks: Block[] }
 
 export const HEADERS: Record<Availability, string> = {

@@ -1,5 +1,7 @@
 import { demo, layout, lesson, task } from './frame'
 import { ARM_UNIT } from './arm-lessons'
+import MAKEFILE from './qemu/Makefile?raw'
+import MAIN from './qemu/main.s?raw'
 import type { Unit } from './types'
 
 /** The course. Links lead to the Thumb-2 reference, and in the ARM unit to the ARM one. Every program, exercise and solution here is run by the tests. */
@@ -336,6 +338,40 @@ export const UNITS: Unit[] = [
   ] },
   ARM_UNIT,
   { title: 'After the course', lessons: [
+    lesson('qemu', 'On your own computer', 'Assemble a program with GNU tools, run it in QEMU and debug it with GDB.', [
+      'So far, everything ran in this page. Real projects use separate tools: an **assembler** makes an object file, a **linker** places it in memory, and the result runs on a board or in an emulator. QEMU can emulate a whole Cortex-M3 board, so you need no hardware.',
+      'On Debian or Ubuntu, this installs what you need. Other systems have the same tools, though GDB may be called `arm-none-eabi-gdb` there.',
+      { plain: true, code: 'sudo apt install make binutils-arm-none-eabi qemu-system-arm gdb-multiarch' },
+      'Put these two files in an empty folder. The indented lines in the `Makefile` must start with a tab. The download keeps the tabs, but copying the text through some editors does not.',
+      { file: 'Makefile', plain: true, code: MAKEFILE },
+      { file: 'main.s', code: MAIN },
+      '**What is different from the simulator here**',
+      { list: [
+        'There is no ready-made start. After a reset, the CPU loads `sp` from address 0 and jumps to the address stored at 4, so the program must begin with a vector table. `-Ttext=0` puts it there.',
+        'The services `svc #1` to `svc #4` belong to this site. Here, `bkpt 0xab` asks QEMU instead, with the number of the service in `r0`. This is called **semihosting**, and it works only with an emulator or a debugger attached.',
+        'QEMU loads `.data` straight into RAM. On a real chip, only flash memory keeps its content without power, so the start code must first copy `.data` from there.',
+      ] },
+      '**Run it.** This prints `The sum is 100` and returns to the shell. If a program of yours never ends, press Ctrl-A and then X to leave QEMU.',
+      { plain: true, code: 'make run' },
+      '**Debug it.** QEMU waits before the first instruction, and GDB connects to it. Use two terminals:',
+      { plain: true, code: 'make debug      # first terminal\nmake gdb        # second terminal' },
+      'These commands are enough for most hunts. Try them in this order:',
+      { table: [['GDB command', 'Does'],
+        ['`layout regs`', 'shows the registers above the source; Ctrl-X and then A closes the view'],
+        ['`break sum`', 'stops when the program gets to `sum`'],
+        ['`continue`', 'runs on to the next stop'],
+        ['`info registers r0 r1`', 'prints registers; without names, all of them'],
+        ['`x/4dw $r0`', 'prints 4 words in decimal from the address in `r0`; `x` in place of `d` prints hexadecimal'],
+        ['`stepi`', 'runs one instruction; Enter repeats it'],
+        ['`nexti`', 'the same, but runs a whole function at a `bl`'],
+        ['`advance 20`', 'runs on to line 20 of the source, just after the call'],
+        ['`watch *(int*)&result`', 'stops when the word at `result` changes'],
+        ['`kill`', 'ends the program and QEMU; `quit` then leaves GDB']] },
+      'To try your own functions from this course, put one in place of `sum`, keep `.thumb_func` before its label, and change the call.',
+    ], [
+      ['Why does the `Makefile` give `as` the option `-g`?', 'It records which source line each instruction came from. Without it, GDB could show only addresses and machine code, not your lines and comments.'],
+      ['What happens if you leave out `.thumb_func` before `_start`?', 'Bit 0 of the address in the vector table is then 0, which asks for ARM state. A Cortex-M has none, so it faults at once.'],
+    ], []),
     lesson('next', 'Where to go next', 'Choose what to learn after this course.', [
       'You can now read and write Thumb-2 and ARM code, follow the calling rules and handle an interrupt. That is the core of assembly programming. What comes next depends on your interest.',
       '**Read compiler output.** This is the best practice there is. Compile a small C function with `arm-none-eabi-gcc -mcpu=cortex-m4 -O2 -S` and explain every line. Look up what you do not know in the reference.',

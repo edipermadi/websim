@@ -5,11 +5,15 @@
 
 A 32-bit ARM and Thumb-2 instruction set simulator that runs entirely in the browser. Write assembly, step through it, and inspect every register, flag, memory byte and encoded bit.
 
+**Try it online: <https://edipermadi.github.io/websim/>**
+
+[Simulator](https://edipermadi.github.io/websim/arm-v7/) · [Course](https://edipermadi.github.io/websim/arm-v7/learn/) · [Thumb-2 reference](https://edipermadi.github.io/websim/arm-v7/thumb-2/) · [ARM reference](https://edipermadi.github.io/websim/arm-v7/arm/)
+
 Built with TypeScript and Vue 3, and deployed as a static site on GitHub Pages.
 
 This is the first of several planned simulators, one per architecture. `index.html` is the page that lists them, and this one is served from `arm-v7/`.
 
-A course for beginners is at `arm-v7/learn/`: 29 lessons on Thumb-2 and then ARM state, with exercises that are checked in the page. Lessons and exercises are data in `src/learn/lessons.ts` and `arm-lessons.ts`, and `check.ts` runs a learner's code on the simulator core. Progress stays in the browser.
+A course for beginners is at `arm-v7/learn/`: 30 lessons on Thumb-2 and then ARM state, with exercises that are checked in the page. Lessons and exercises are data in `src/learn/lessons.ts` and `arm-lessons.ts`, and `check.ts` runs a learner's code on the simulator core. Progress stays in the browser. `src/learn/qemu` holds the `Makefile` and `main.s` that the course offers for running in QEMU and debugging with GDB.
 
 Two instruction references come with it: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 

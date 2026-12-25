@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { check } from '../src/learn/check'
 import { layout } from '../src/learn/frame'
@@ -18,6 +22,7 @@ const altered = (id: string, from: string | RegExp, to: string) => {
   expect(s).not.toBe(x.solution)
   return check(x, s)
 }
+const hasTools = ['make', 'arm-none-eabi-as', 'qemu-system-arm'].every((t) => spawnSync(t, ['--version']).status === 0)
 const failure = (r: ReturnType<typeof check>) => r.results.find((x) => !x.ok)?.text ?? ''
 
 describe('course', () => {
@@ -82,6 +87,23 @@ describe('course', () => {
     expect(failure(altered('largest-of-three', /movlt +r0, r1/, 'bge 1f\n mov r0, r1\n1:'))).toMatch(/without b\./)
     expect(failure(altered('call-twice', /blx +r4/, 'bl add_ten'))).toMatch(/call_twice\(.*should return/)
   })
+  it('offers a Makefile with tabs, and names the right line for GDB', () => {
+    const blocks = LESSONS.find((l) => l.id === 'qemu')!.blocks
+    const file = (name: string) => (blocks.find((b) => typeof b === 'object' && 'code' in b && b.file === name) as { code: string }).code
+    expect(file('Makefile').match(/^\t/gm)).toHaveLength(6)
+    expect(file('Makefile')).not.toMatch(/^ /m)
+    const line = +/`advance (\d+)`/.exec(blocks.flatMap(strings).join())![1]
+    expect(file('main.s').split('\n')[line - 2]).toMatch(/bl +sum/)
+  })
+  it.skipIf(!hasTools)('the program for QEMU builds and runs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'websim-learn-'))
+    try {
+      cpSync(new URL('../src/learn/qemu', import.meta.url), dir, { recursive: true })
+      const r = spawnSync('make', ['run'], { cwd: dir, encoding: 'utf8', timeout: 15000, input: '' })
+      expect(r.stdout + r.stderr).toMatch(/^The sum is 100$/m)
+      expect(r.status).toBe(0)
+    } finally { rmSync(dir, { recursive: true }) }
+  }, 20000)
   it('the sizes in the text are right', () => {
     const size = (s: string) => check({ ...exercise('shrink'), bytes: 1 }, s).results.at(-1)!.text
     expect(size(exercise('shrink').starter)).toMatch(/takes 22 bytes/)
