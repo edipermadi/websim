@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/core/assembler'
 import { ALL_BASES } from '../src/core/encoder'
 import { NEON_BASES } from '../src/core/encoder-neon'
+import { fieldsOf } from '../src/core/fields'
 import { ENTRIES } from '../src/core/neon-table'
 import { ARTICLES, CHAPTERS, anchor, articleFor, encodingOf, exampleSource, lookup, runExample, search } from '../src/thumb2'
 import { HEADERS, type Block } from '../src/thumb2/types'
@@ -118,6 +119,24 @@ describe('Thumb-2 reference', () => {
       expect([r[1], r[2], r[3]]).toEqual([String(s), `${i1} ${i2}`, `${j1} ${j2}`])
     })
     expect(rows.length).toBe(5)
+  })
+  it('register-fields shows real encodings and field values', () => {
+    const rows = CHAPTERS.find((c) => c.id === 'register-fields')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b && b.table[0][1] === 'Encoding' ? b.table.slice(1) : []))
+    expect(rows.length).toBe(6)
+    for (const [source, code, fields] of rows) {
+      const text = source.replaceAll('`', '')
+      const c = assemble(`${text[0] === 'v' ? HEADERS.neon : ''}${text}\n`).program!.code
+      const half = Array.from({ length: c.length / 2 }, (_, k) => c[2 * k] | (c[2 * k + 1] << 8))
+      expect(half.map((h) => h.toString(16).padStart(4, '0')).join(' '), text).toBe(code.replaceAll('`', ''))
+      if (text[0] === 'v') {
+        const [a, b] = half
+        const want = `D = ${(a >> 6) & 1}, Vd = ${b >> 12}; N = ${(b >> 7) & 1}, Vn = ${a & 15}; M = ${(b >> 5) & 1}, Vm = ${b & 15}`
+        expect(fields.replace('; Q = 1', ''), text).toBe(want)
+      } else {
+        const drawn = fieldsOf(half.length === 2 ? half[0] * 65536 + half[1] : half[0], c.length as 2 | 4)!
+        for (const [, name, first, second] of fields.matchAll(/(R[dnm]) = `(\d+)`(?: and `(\d+)`)?/g)) expect(drawn.filter((f) => f.name === name).map((f) => f.bits), `${text} ${name}`).toEqual(second ? [first, second] : [first])
+      }
+    }
   })
   it('register-lists shows real encodings', () => {
     const rows = CHAPTERS.find((c) => c.id === 'register-lists')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b && b.table[0][2] === 'Encoding' ? b.table.slice(1) : []))

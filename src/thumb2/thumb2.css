@@ -1,5 +1,11 @@
 @import '../theme.css';
 
+/* Browser extensions such as Google Translate put their popups in the body at a fixed distance from the top.
+   Clipping keeps one that is left behind from stretching the page when a shorter article opens.
+   The root needs its own overflow, or the browser would apply the body's to the whole window. */
+html { overflow-y: auto; }
+body { position: relative; min-height: 100dvh; overflow: clip; }
+
 a { color: var(--green); }
 code, pre { font-family: var(--mono); font-size: 0.9em; }
 header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 20px; background: var(--bg); border-bottom: 1px solid var(--line); }

@@ -10,12 +10,25 @@ export const CHAPTERS: Chapter[] = [
   ] },
   { id: 'reading', title: 'How to read an article', blocks: [
     { table: [['Notation', 'Meaning'], ['`Rd`', 'Destination register'], ['`Rn`, `Rm`, `Rs`', 'Source registers'], ['`Rdn`', 'One register that is both destination and first source'], ['`Rt`, `Rt2`', 'Registers loaded or stored'], ['`Ra`', 'Register added in'], ['`RdHi:RdLo`', 'A 64-bit value in two registers'], ['`{s}`', 'Optional: write `s` to set the flags'], ['`{, shift #n}`', 'Optional shift; see [[operand2]]'], ['`x[7:0]`', 'Bits 7 down to 0 of x'], ['`a : b`', 'Bits of a followed by bits of b'], ['`Mem32[x]`', 'The word in memory at address x']] },
-    'Bit diagrams have bit 15 of each halfword on the left. 32-bit instructions are shown as two halfwords, first the one at the lower address. Digits are fixed, and named fields vary.',
+    'Bit diagrams have bit 15 of each halfword on the left. 32-bit instructions are shown as two halfwords, first the one at the lower address. Digits are fixed, and named fields vary. [[register-fields]] explains fields such as `Rd` and `Vd`.',
   ] },
   { id: 'registers', title: 'Registers', blocks: [
     { table: [['Register', 'Use'], ['`r0`-`r3`', 'Arguments and results; a called function may change them'], ['`r4`-`r11`', 'A called function must preserve them'], ['`r12`', 'Scratch, also called `ip`'], ['`r13` / `sp`', 'Stack pointer; always a multiple of 4'], ['`r14` / `lr`', 'Return address, written by [[bl]]'], ['`r15` / `pc`', 'Program counter; reads as the instruction\'s address plus 4']] },
     'The usage column is the ARM procedure call standard, a convention the hardware does not enforce. See [[calls]].',
     'Most 16-bit instructions reach only `r0`-`r7`, the low registers, because they have 3 bits for each register number. Most 32-bit instructions accept any register except `sp` and `pc`.',
+  ] },
+  { id: 'register-fields', title: 'How registers are encoded', blocks: [
+    'Fields such as `Rd` and `Vm` in the bit diagrams hold register numbers. `R` means a core register, and `V` a floating-point or [[neon|NEON]] one. The second letter gives its role:',
+    { table: [['Field', 'Role'], ['`Rd`, `Vd`', 'destination'], ['`Rn`, `Vn`', 'first source, or the base address'], ['`Rm`, `Vm`', 'second source'], ['`Rt`', 'register loaded or stored'], ['`Ra`', 'register added in']] },
+    '**Core registers.** The field is the register number in binary. Most 16-bit instructions have 3 bits for it, enough for `r0`-`r7`. 32-bit instructions have 4, for `r0`-`r15`, where `sp` is 13, `lr` is 14 and `pc` is 15.',
+    '**Split fields.** A few 16-bit instructions, such as `mov Rd, Rm`, reach all registers by keeping the top bit of `Rd` apart from the other three. The diagram then shows `Rd` twice.',
+    { table: [['Instruction', 'Encoding', 'Fields'], ['`adds r1, r2, r3`', '`18d1`', 'Rm = `011`, Rn = `010`, Rd = `001`'], ['`mov r9, r2`', '`4691`', 'Rd = `1` and `001`, Rm = `0010`'], ['`add.w r9, r10, r11`', '`eb0a 090b`', 'Rn = `1010`, Rd = `1001`, Rm = `1011`']] },
+    '**Floating-point and NEON registers.** There are up to 32 of them, so a number needs 5 bits: a field of 4, and one extra bit elsewhere. The extra bit is `D` for `Vd`, `N` for `Vn` and `M` for `Vm`. Its place in the number depends on the kind of register:',
+    { table: [['Kind', 'Number', 'Example', 'Vd', 'D'], ['`s`', '`Vd:D`, extra bit lowest', '`s5` = `00101`', '`0010`', '`1`'], ['`d`', '`D:Vd`, extra bit highest', '`d21` = `10101`', '`0101`', '`1`'], ['`q`', '`D:Vd`, holding twice the number', '`q9` is 18 = `10010`', '`0010`', '`1`']] },
+    'The same rule applies to `N:Vn` and `M:Vm`. On an FPU with only `d0`-`d15`, the extra bit of a `d` register is always 0.',
+    'A `q` register is encoded as the lower of its two `d` registers, so the number is always even. In NEON instructions that take either kind, the `Q` bit is 1 for `q` registers. In scalar floating-point instructions, bit 8 of the second halfword tells `d` (1) from `s` (0).',
+    { table: [['Instruction', 'Encoding', 'Registers'], ['`vadd.f32 s5, s6, s7`', '`ee73 2a23`', 'D = 1, Vd = 2; N = 0, Vn = 3; M = 1, Vm = 3'], ['`vadd.f64 d21, d6, d7`', '`ee76 5b07`', 'D = 1, Vd = 5; N = 0, Vn = 6; M = 0, Vm = 7'], ['`vadd.i32 q9, q1, q2`', '`ef62 2844`', 'D = 1, Vd = 2; N = 0, Vn = 2; M = 0, Vm = 4; Q = 1']] },
+    'Lists of registers work differently; see [[register-lists]].',
   ] },
   { id: 'flags', title: 'Flags and conditions', blocks: [
     { table: [['Flag', 'Set when'], ['N', 'the result is negative (bit 31 is 1)'], ['Z', 'the result is zero'], ['C', 'an addition carries out, a subtraction does not borrow, or a shift moves out a 1'], ['V', 'a signed addition or subtraction overflows'], ['Q', 'something saturated or overflowed; see [[dsp-state]]']] },
@@ -94,6 +107,7 @@ export const CHAPTERS: Chapter[] = [
     'The four GE flags hold one result per byte lane for the [[sadd8|parallel]] instructions that start with plain `s` or `u`. Halfword operations set them in pairs. [[sel]] then picks bytes according to these flags.',
   ] },
   { id: 'fp-registers', title: 'Floating-point registers', blocks: [
+    'For how these registers appear in an encoding, see [[register-fields]].',
     'There are 32 single-precision registers, `s0`-`s31`. The double-precision registers overlap them: `d0` is `s1:s0`, `d1` is `s3:s2`, up to `d15`.',
     { table: [['CPU', 'FPU here', 'Registers', 'Precision'], ['Cortex-M3', 'none', '', ''], ['Cortex-M4', 'FPv4', '`s0`-`s31`', 'single'], ['Cortex-M7', 'FPv5', '`s0`-`s31`, `d0`-`d15`', 'single and double'], ['Cortex-A15', 'VFPv4', '`s0`-`s31`, `d0`-`d31`', 'single and double']] },
     'An FPU without double-precision arithmetic can still move, load and store `d` registers.',
