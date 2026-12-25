@@ -634,5 +634,148 @@ left:   .float  1, 2, 3, 4, 5, 6, 7, 8
 right:  .float  1, 2, 3, 4, 5, 6, 7, 8
 `,
   },
+  {
+    id: 'systick', title: 'Interrupts: SysTick timer',
+    output: 'tick 1\ntick 2\ntick 3\n',
+    source: `@ A timer interrupt counts while the main program sleeps.
+@ Exceptions work once VTOR holds the address of a vector table.
+        .cpu    cortex-m3
+        .equ    VTOR, 0xe000ed08
+        .equ    SYSTICK, 0xe000e010
+
+        .text
+        .global _start
+_start:
+        ldr     r0, =VTOR
+        ldr     r1, =vectors
+        str     r1, [r0]
+        ldr     r0, =SYSTICK
+        ldr     r1, =999
+        str     r1, [r0, #4]            @ reload value: every 1000 instructions
+        movs    r1, #0
+        str     r1, [r0, #8]            @ clear the counter
+        movs    r1, #7
+        str     r1, [r0]                @ start it, with its interrupt
+
+        ldr     r4, =ticks
+        movs    r5, #0                  @ last count printed
+wait:
+        wfi                             @ sleep until an interrupt
+        ldr     r6, [r4]
+        cmp     r6, r5
+        beq     wait
+        mov     r5, r6
+        ldr     r0, =label
+        svc     #3
+        mov     r0, r5
+        svc     #2
+        movs    r0, #'\\n'
+        svc     #1
+        cmp     r5, #3
+        blo     wait
+        movs    r0, #0
+        svc     #0
+
+        .thumb_func
+on_tick:                                @ r0-r3 are saved by the CPU
+        ldr     r0, =ticks
+        ldr     r1, [r0]
+        adds    r1, r1, #1
+        str     r1, [r0]
+        bx      lr                      @ lr tells the CPU to return
+
+        .section .rodata
+label:  .asciz  "tick "
+        .align  8
+vectors:
+        .word   0x20010000              @ initial sp
+        .fill   14, 4, 0                @ 1-14 have no handler
+        .word   on_tick                 @ 15, SysTick
+
+        .bss
+ticks:  .space  4
+`,
+  },
+  {
+    id: 'pendsv', title: 'Interrupts: two tasks with PendSV',
+    output: 'ABABAB',
+    source: `@ Two tasks take turns, each with its own stack. The PendSV handler switches between them,
+@ which is how operating systems for Cortex-M do it.
+        .cpu    cortex-m3
+        .equ    VTOR, 0xe000ed08
+        .equ    ICSR, 0xe000ed04
+
+        .text
+        .global _start
+_start:
+        ldr     r0, =VTOR
+        ldr     r1, =vectors
+        str     r1, [r0]
+
+        @ Make task B look as if it had been switched out: r4-r11, then an exception frame.
+        ldr     r0, =stack_b + 256 - 64
+        ldr     r1, =task_b
+        str     r1, [r0, #56]           @ return address
+        mov     r1, #0x01000000         @ xPSR with the Thumb bit
+        str     r1, [r0, #60]
+        ldr     r2, =waiting
+        str     r0, [r2]
+
+        @ Continue as task A, on its own stack.
+        ldr     r0, =stack_a + 256
+        msr     psp, r0
+        movs    r0, #2
+        msr     control, r0
+        isb
+        movs    r4, #3
+task_a:
+        movs    r0, #'A'
+        svc     #1
+        bl      yield
+        subs    r4, r4, #1
+        bne     task_a
+        movs    r0, #0
+        svc     #0
+
+        .thumb_func
+task_b:
+        movs    r0, #'B'
+        svc     #1
+        bl      yield
+        b       task_b
+
+yield:
+        ldr     r0, =ICSR
+        mov     r1, #0x10000000         @ make PendSV pending
+        str     r1, [r0]
+        dsb
+        isb
+        bx      lr
+
+        .thumb_func
+on_pendsv:
+        mrs     r0, psp
+        stmdb   r0!, {r4-r11}           @ the CPU has saved the others
+        ldr     r1, =waiting
+        ldr     r2, [r1]                @ stack of the other task
+        str     r0, [r1]
+        ldmia   r2!, {r4-r11}
+        msr     psp, r2
+        bx      lr                      @ returns to the other task
+
+        .section .rodata
+        .align  8
+vectors:
+        .word   0x20010000              @ initial sp
+        .fill   13, 4, 0                @ 1-13 have no handler
+        .word   on_pendsv               @ 14
+
+        .bss
+        .align  3
+stack_a: .space 256
+stack_b: .space 256
+waiting: .space 4                       @ saved stack pointer of the task that is not running
+`,
+  },
 ]
 export const examples = list

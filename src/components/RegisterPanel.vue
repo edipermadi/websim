@@ -27,7 +27,8 @@ const ge = computed(() => {
 })
 const state = computed(() => {
   void tick.value
-  return `${machine.profile === 'a' ? 'ARMv7-A' : 'ARMv7-M'}, ${machine.thumb ? 'Thumb' : 'ARM'} state${machine.bigEndian ? ', big-endian data' : ''}`
+  if (machine.profile === 'm') return `ARMv7-M, ${machine.mode}`
+  return `ARMv7-A, ${machine.thumb ? 'Thumb' : 'ARM'} state${machine.bigEndian ? ', big-endian data' : ''}`
 })
 const it = computed(() => {
   void tick.value

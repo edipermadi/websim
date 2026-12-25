@@ -2,6 +2,7 @@ import { hex, ror32 } from './bits'
 import { decode, isWide, type Instr } from './decoder'
 import { decodeArm } from './decoder-arm'
 import { structureRegs } from './decoder-neon'
+import { CCR, CFSR, SystemControl, exceptionName, isSystemAddress } from './system'
 import { FPV5_OPS, Fpu, formatFloat } from './vfp'
 
 export const CODE_BASE = 0x00008000
@@ -18,12 +19,19 @@ export type Profile = 'm' | 'a'
 export type FpuKind = 'none' | 'sp' | 'dp' | 'neon'
 
 const HISTORY = 20000
+/** MRS numbers. */
+const MSP = 8, PSP = 9, FAULTMASK = 19, CONTROL = 20
+const VTOR_ADDRESS = 0xe000ed08
+const HARDFAULT = 3, SVCALL = 11
 /** Slot of `special` that holds the A-profile thread ID register, TPIDRURW. */
 const THREAD_ID = 31
-/** r0-r15, packed flags + E + T + ITSTATE, exclusive monitor address. */
-const SNAP = 18
+/** r0-r15, packed flags + E + T + ITSTATE, exclusive monitor address, SysTick count. */
+const SNAP = 19
 
-export class SimFault extends Error {}
+/** `status` holds the CFSR bits of a fault that a Cortex-M program can handle. Without any, the program just stops. */
+export class SimFault extends Error {
+  constructor(message: string, readonly status = message.startsWith('Usage fault') ? CFSR.UNDEFINSTR : 0, readonly address?: number) { super(message) }
+}
 
 export interface StopReason {
   kind: 'exit' | 'fault' | 'breakpoint' | 'loop'
@@ -63,8 +71,10 @@ export class Machine {
   readonly fpu = new Fpu()
   /** 1 in Thumb state, 0 in ARM state. */
   thumb: 0 | 1 = 1
-  /** PSP, PRIMASK, BASEPRI, FAULTMASK, CONTROL: stored, but with no effect on execution. */
-  readonly special = new Uint32Array(32)
+  /** Exceptions, interrupts and SysTick of ARMv7-M. */
+  readonly system = new SystemControl()
+  /** By MRS number: MSP and PSP (whichever is not in r13), PRIMASK, BASEPRI, FAULTMASK, CONTROL. */
+  readonly special = this.system.data.subarray(0, 32)
   readonly code = new Uint8Array(CODE_SIZE)
   readonly ram = new Uint8Array(RAM_SIZE)
   codeLength = 0
@@ -79,10 +89,13 @@ export class Machine {
   /** Decoded code memory, separately for ARM and Thumb state. */
   private cache: [(Instr | undefined)[], (Instr | undefined)[]] = [[], []]
   private readonly snaps = new Uint32Array(HISTORY * SNAP)
-  private readonly undoInfo: { writes: MemWrite[]; outLen: number; special: Uint32Array | null; fp: Uint32Array | null }[] = new Array(HISTORY)
+  private readonly undoInfo: { writes: MemWrite[]; outLen: number; system: Uint32Array | null; fp: Uint32Array | null }[] = new Array(HISTORY)
   private depth = 0
   private writes: MemWrite[] = []
-  private savedSpecial: Uint32Array | null = null
+  private savedSystem: Uint32Array | null = null
+  /** Work that waits until the instruction is complete: a supervisor call, or an exception return with this EXC_RETURN value. */
+  private calling = false
+  private returning = 0
   private savedFp: Uint32Array | null = null
 
   load(image: Image): void {
@@ -102,7 +115,7 @@ export class Machine {
     this.r[13] = STACK_TOP
     this.r[14] = RETURN_ADDRESS
     this.r[15] = image.entry & ~1
-    this.special.fill(0)
+    this.system.reset(image.fpv5 ? 0x411fc272 : image.dsp ? 0x410fc241 : 0x412fc231, image.fpu !== 'none')
     this.n = this.z = this.c = this.v = this.q = this.ge = this.it = 0
     this.bigEndian = false
     this.exclusive = 0
@@ -125,45 +138,71 @@ export class Machine {
     try { return this.fetch(address) } catch { return null }
   }
 
-  /** Executes one instruction. Returns false once the machine has stopped. */
+  /** Executes one instruction, then enters an exception if one is due. Returns false once the machine has stopped. */
   step(): boolean {
     if (this.stopped && this.stopped.kind !== 'breakpoint') return false
     this.stopped = null
     const pc = this.r[15]
-    this.save()
-    this.writes = []
-    this.savedSpecial = null
-    this.savedFp = null
     const outLen = this.output.length
     const slot = this.executed % HISTORY
+    const { system } = this
+    this.save()
+    this.writes = []
+    this.savedFp = null
+    this.savedSystem = null
+    this.calling = false
+    this.returning = 0
+    const rollBack = () => { this.restore(slot, { writes: this.writes, outLen, system: this.savedSystem, fp: this.savedFp }); this.writes = [] }
     try {
-      const i = this.fetch(pc)
-      this.next = (pc + i.size) >>> 0
-      const itBefore = this.it
-      const cond = itBefore ? itBefore >>> 4 : i.cond
-      if (this.passed(cond)) {
-        this.r[15] = pc + (i.arm ? 8 : 4)
-        this.exec(i, pc, itBefore !== 0)
+      let op = ''
+      try { op = this.execute(pc) } catch (e) {
+        if (!(e instanceof SimFault)) throw e
+        // A faulting instruction has no effect: roll back whatever it did.
+        rollBack()
+        this.stopped = null
+        if (!e.status || !system.vtor) throw e
+        this.savedFp = null
+        this.keepSystem()
+        this.takeFault(e, pc)
       }
-      if (itBefore && i.op !== 'it') this.it = itBefore & 7 ? (itBefore & 0xe0) | ((itBefore << 1) & 0x1f) : 0
+      let entered = op === ''
+      if (this.profile === 'm' && !this.stopped) {
+        if (system.expiresNext) this.keepSystem()
+        system.tick()
+        entered = this.takeException() || entered
+      }
       this.r[15] = this.next
       this.lastWrites = this.writes
-      this.undoInfo[slot] = { writes: this.writes, outLen, special: this.savedSpecial, fp: this.savedFp }
+      this.undoInfo[slot] = { writes: this.writes, outLen, system: this.savedSystem, fp: this.savedFp }
       this.executed++
       this.depth = Math.min(this.depth + 1, HISTORY)
       const halt = this.stopped as StopReason | null
-      if (!halt && this.next === pc && i.op === 'b') this.stopped = { kind: 'loop', message: 'Reached a branch to itself (idle loop).' }
+      if (!halt && !entered && this.next === pc && op === 'b' && !(system.vtor && system.tickWillCome())) this.stopped = { kind: 'loop', message: 'Reached a branch to itself (idle loop).' }
       if (!halt && this.next === (RETURN_ADDRESS & ~1) >>> 0) {
         this.stopped = { kind: 'exit', message: `Program returned. r0 = ${this.r[0] | 0}` }
       }
     } catch (e) {
       if (!(e instanceof SimFault)) throw e
-      // A faulting instruction has no effect: roll back whatever it did.
-      this.restore(slot, { writes: this.writes, outLen, special: this.savedSpecial, fp: this.savedFp })
+      rollBack()
       this.lastWrites = []
       this.stopped = { kind: 'fault', message: `${e.message} (at 0x${hex(pc)})` }
     }
     return this.stopped === null
+  }
+
+  /** Runs the instruction at `pc` and returns its name. */
+  private execute(pc: number): string {
+    if (!this.thumb && this.profile === 'm') throw new SimFault('Usage fault: Cortex-M has no ARM state. An address jumped to had bit 0 clear', CFSR.INVSTATE)
+    const i = this.fetch(pc)
+    this.next = (pc + i.size) >>> 0
+    const itBefore = this.it
+    const cond = itBefore ? itBefore >>> 4 : i.cond
+    if (this.passed(cond)) {
+      this.r[15] = pc + (i.arm ? 8 : 4)
+      this.exec(i, pc, itBefore !== 0)
+    }
+    if (itBefore && i.op !== 'it') this.it = itBefore & 7 ? (itBefore & 0xe0) | ((itBefore << 1) & 0x1f) : 0
+    return i.op
   }
 
   undo(): boolean {
@@ -177,14 +216,18 @@ export class Machine {
     return true
   }
 
+  /** Must come before any change to the system state, other than the SysTick count, so that undo can restore it. */
+  private keepSystem(): void { this.savedSystem ??= this.system.data.slice() }
+
   private save(): void {
     const o = (this.executed % HISTORY) * SNAP
     this.snaps.set(this.r, o)
     this.snaps[o + 16] = this.apsr | (this.bigEndian ? 0x200 : 0) | (this.thumb << 8) | this.it
     this.snaps[o + 17] = this.exclusive
+    this.snaps[o + 18] = this.system.count
   }
 
-  private restore(slot: number, info: { writes: MemWrite[]; outLen: number; special: Uint32Array | null; fp: Uint32Array | null }): void {
+  private restore(slot: number, info: { writes: MemWrite[]; outLen: number; system: Uint32Array | null; fp: Uint32Array | null }): void {
     const o = slot * SNAP
     this.r.set(this.snaps.subarray(o, o + 16))
     this.apsr = this.snaps[o + 16]
@@ -193,7 +236,8 @@ export class Machine {
     this.bigEndian = (this.snaps[o + 16] & 0x200) !== 0
     this.exclusive = this.snaps[o + 17]
     for (let k = info.writes.length - 1; k >= 0; k--) this.ram.set(info.writes[k].old, info.writes[k].address - RAM_BASE)
-    if (info.special) this.special.set(info.special)
+    if (info.system) this.system.data.set(info.system)
+    this.system.count = this.snaps[o + 18]
     if (info.fp) this.fpu.restore(info.fp)
     this.output = this.output.slice(0, info.outLen)
   }
@@ -205,13 +249,29 @@ export class Machine {
     const a = address >>> 0
     if (a >= RAM_BASE && a < STACK_TOP) return this.ram[a - RAM_BASE]
     if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) return this.code[a - CODE_BASE]
+    if (this.profile === 'm' && isSystemAddress(a)) return this.system.read(a, 1, true)
     return null
   }
 
   /** A data read, in the current byte order. */
   private read(address: number, size: number): number {
+    this.trapUnaligned(address, size)
     const v = this.readLittle(address, size)
     return this.bigEndian ? swapBytes(v, size) : v
+  }
+
+  /** With CCR.UNALIGN_TRP set, even plain loads and stores must be aligned. */
+  private trapUnaligned(address: number, size: number): void {
+    if (address % size && this.profile === 'm' && this.system.ccr & CCR.UNALIGN_TRP) throw new SimFault(`Usage fault: unaligned access to 0x${hex(address >>> 0)}, which CCR.UNALIGN_TRP forbids`, CFSR.UNALIGNED)
+  }
+
+  private get privileged(): boolean { return this.system.ipsr !== 0 || !(this.special[CONTROL] & 1) }
+
+  /** Checks an access to the System Control Space. */
+  private systemAccess(a: number, size: number): void {
+    if (!this.privileged) throw new SimFault(`Bus fault: unprivileged access to system register 0x${hex(a)}`, CFSR.PRECISERR | CFSR.BFARVALID, a)
+    if (a % size) throw new SimFault(`Usage fault: unaligned access to system register 0x${hex(a)}`, CFSR.UNALIGNED)
+    this.keepSystem()
   }
 
   private readLittle(address: number, size: number): number {
@@ -222,7 +282,8 @@ export class Machine {
       mem = this.code
       o = a - CODE_BASE
       if (o < 0 || o + size > CODE_SIZE) {
-        throw new SimFault(`Bus fault: read of ${size} byte${size > 1 ? 's' : ''} from unmapped address 0x${hex(a)}`)
+        if (this.profile === 'm' && isSystemAddress(a)) { this.systemAccess(a, size); return this.system.read(a, size) }
+        throw new SimFault(`Bus fault: read of ${size} byte${size > 1 ? 's' : ''} from unmapped address 0x${hex(a)}`, CFSR.PRECISERR | CFSR.BFARVALID, a)
       }
     }
     if (size === 4) return (mem[o] | (mem[o + 1] << 8) | (mem[o + 2] << 16) | (mem[o + 3] << 24)) >>> 0
@@ -231,10 +292,18 @@ export class Machine {
 
   private write(address: number, size: number, value: number): void {
     const a = address >>> 0
+    this.trapUnaligned(a, size)
     const o = a - RAM_BASE
     if (o < 0 || o + size > RAM_SIZE) {
-      if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) throw new SimFault(`Bus fault: write to read-only code memory at 0x${hex(a)}`)
-      throw new SimFault(`Bus fault: write to unmapped address 0x${hex(a)}`)
+      if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) throw new SimFault(`Bus fault: write to read-only code memory at 0x${hex(a)}`, CFSR.PRECISERR | CFSR.BFARVALID, a)
+      if (this.profile === 'm' && isSystemAddress(a)) {
+        this.systemAccess(a, size)
+        if (a === VTOR_ADDRESS && value & 0x7f) throw new SimFault(`The vector table must be aligned to at least 128 bytes, but its address is 0x${hex(value >>> 0)}. Put .align 8 before it`)
+        this.system.write(a, size, value)
+        if (this.system.resetRequested) { this.system.resetRequested = false; this.stopped = { kind: 'exit', message: 'Program requested a system reset.' } }
+        return
+      }
+      throw new SimFault(`Bus fault: write to unmapped address 0x${hex(a)}`, CFSR.PRECISERR | CFSR.BFARVALID, a)
     }
     if (this.bigEndian) value = swapBytes(value, size)
     this.writes.push({ address: a, old: this.ram.slice(o, o + size) })
@@ -242,7 +311,7 @@ export class Machine {
   }
 
   private aligned(address: number, size: number, what: string): void {
-    if (address % size) throw new SimFault(`Usage fault: ${what} requires ${size}-byte alignment, address is 0x${hex(address)}`)
+    if (address % size) throw new SimFault(`Usage fault: ${what} requires ${size}-byte alignment, address is 0x${hex(address)}`, CFSR.UNALIGNED)
   }
 
   private fetch(pc: number): Instr {
@@ -252,7 +321,9 @@ export class Machine {
       if (cached) return cached
       if (o >= this.codeLength) throw new SimFault('Execution ran past the end of the program. End with `bx lr`, `svc #0` or `b .`')
     } else if (pc < RAM_BASE || pc >= STACK_TOP) {
-      throw new SimFault(`Bus fault: instruction fetch from unmapped address 0x${hex(pc)}`)
+      // The peripheral, device and system regions never allow execution, which is a different fault.
+      const forbidden = (pc >= 0x40000000 && pc < 0x60000000) || pc >= 0xa0000000
+      throw new SimFault(`Bus fault: instruction fetch from unmapped address 0x${hex(pc)}`, forbidden ? CFSR.IACCVIOL : CFSR.IBUSERR)
     }
     let i: Instr
     if (this.thumb) {
@@ -337,15 +408,19 @@ export class Machine {
   }
 
   /** Interworking branch: bit 0 selects the instruction set and must be 1. */
-  private branchExchange(target: number): void {
+  private branchExchange(target: number, call = false): void {
     if (this.profile === 'a') {
       if ((target & 3) === 2) throw new SimFault(`Prefetch abort: 0x${hex(target)} is not a valid ARM address. Thumb targets need bit 0 set`)
       this.thumb = (target & 1) as 0 | 1
       this.next = (target & ~1) >>> 0
       return
     }
-    if (!(target & 1)) {
-      throw new SimFault(`Usage fault: branch to 0x${hex(target)} with bit 0 clear would leave Thumb state. Mark the target with .thumb_func, or set bit 0`)
+    // In a handler, loading pc with such a value returns from the exception.
+    if (!call && target >>> 28 === 15 && this.system.ipsr) { this.returning = target >>> 0; return }
+    // The fault comes at the target. Without a handler, stopping at the branch is more helpful.
+    if (!(target & 1) && this.system.vtor) this.thumb = 0
+    else if (!(target & 1)) {
+      throw new SimFault(`Usage fault: branch to 0x${hex(target)} with bit 0 clear would leave Thumb state. Mark the target with .thumb_func, or set bit 0`, CFSR.INVSTATE)
     }
     this.next = (target & ~1) >>> 0
   }
@@ -425,8 +500,11 @@ export class Machine {
         if (s) { this.n = r[i.ra] >>> 31; this.z = (r[i.ra] | r[i.rd]) === 0 ? 1 : 0 }
         return
       }
-      case 'udiv': r[i.rd] = r[i.rm] === 0 ? 0 : Math.floor(r[i.rn] / r[i.rm]); return
-      case 'sdiv': r[i.rd] = r[i.rm] === 0 ? 0 : Math.trunc((r[i.rn] | 0) / (r[i.rm] | 0)); return
+      case 'udiv': case 'sdiv':
+        if (r[i.rm] === 0 && this.profile === 'm' && this.system.ccr & CCR.DIV_0_TRP) throw new SimFault('Usage fault: division by zero, which CCR.DIV_0_TRP forbids', CFSR.DIVBYZERO)
+        if (i.op === 'sdiv') r[i.rd] = r[i.rm] === 0 ? 0 : Math.trunc((r[i.rn] | 0) / (r[i.rm] | 0))
+        else r[i.rd] = r[i.rm] === 0 ? 0 : Math.floor(r[i.rn] / r[i.rm])
+        return
 
       case 'sbfx': r[i.rd] = (r[i.rn] << (32 - i.lsb - i.width)) >> (32 - i.width); return
       case 'ubfx': r[i.rd] = (r[i.rn] << (32 - i.lsb - i.width)) >>> (32 - i.width); return
@@ -488,7 +566,7 @@ export class Machine {
         }
         const t = r[i.rm]
         r[14] = (pc + i.size) | this.thumb
-        this.branchExchange(t)
+        this.branchExchange(t, true)
         return
       }
       case 'cbz': if (r[i.rn] === 0) this.next = pc + 4 + i.imm; return
@@ -516,10 +594,13 @@ export class Machine {
         if (i.imm & 1) this.writeSpecial(19, v)
         return
       }
-      case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pldw': case 'pli': case 'dbg': return
+      case 'nop': case 'yield': case 'wfe': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pldw': case 'pli': case 'dbg': return
+
+      case 'wfi': this.waitForInterrupt(); return
 
       case 'svc':
         if (this.profile === 'a' && i.imm === (i.arm ? 0x123456 : 0xab)) this.semihost()
+        else if (this.system.vtor && this.vector(SVCALL)) this.calling = true
         else this.supervisorCall(i.imm)
         return
       case 'bkpt':
@@ -576,11 +657,12 @@ export class Machine {
   }
 
   private floatingPoint(i: Instr): void {
-    if (this.fpuKind === 'none') throw new SimFault('Usage fault: this CPU has no floating-point unit')
+    if (this.fpuKind === 'none') throw new SimFault('Usage fault: this CPU has no floating-point unit', CFSR.NOCP)
     const r = this.r
     const { fpu } = this
     const words = i.fp === 64 ? 2 : 1
     this.savedFp = fpu.save()
+    if (this.profile === 'm') this.claimFpu()
     if (!this.fpv5 && FPV5_OPS.has(i.op)) throw new SimFault('Usage fault: only the Cortex-M7 FPU has this instruction')
     if (i.op.startsWith('vsel')) {
       const from = this.passed(i.lsb) ? i.rn : i.rm
@@ -718,9 +800,11 @@ export class Machine {
 
   private readSpecial(n: number): number {
     if (this.profile === 'a') return (this.apsr | (this.bigEndian ? 0x200 : 0) | 0x10) >>> 0
-    if (n < 4) return this.apsr
-    if (n < 8) return 0
-    if (n === 8) return this.r[13]
+    // EPSR always reads as 0.
+    if (n < 8) return ((n & 4 ? 0 : this.apsr) | (n & 1 ? this.system.ipsr : 0)) >>> 0
+    if (n === CONTROL) return this.special[n]
+    if (!this.privileged) return 0
+    if (n === (this.onProcessStack ? PSP : MSP)) return this.r[13]
     return this.special[n === 18 ? 17 : n] ?? 0
   }
 
@@ -749,14 +833,14 @@ export class Machine {
   /** CP15 registers that user-mode code may use on ARMv7-A. Everything else faults, as on hardware. */
   private coprocessor(i: Instr): void {
     const o = i.coproc!
-    if (this.profile === 'm') throw new SimFault(`Usage fault: this CPU has no coprocessor p${o.cp}`)
+    if (this.profile === 'm') throw new SimFault(`Usage fault: this CPU has no coprocessor p${o.cp}`, CFSR.NOCP)
     if (o.kind === 'register' && o.cp === 15 && o.opc1 === 0 && !i.op.includes('2')) {
       const load = i.op === 'mrc'
       const at = `${o.crn} ${o.crm} ${o.opc2}`
       // The ARMv6 barriers ISB, DSB and DMB.
       if (!load && ['7 5 4', '7 10 4', '7 10 5'].includes(at)) return
       if (at === '13 0 2' || (load && at === '13 0 3')) {
-        if (!load) { this.savedSpecial = this.special.slice(); this.special[THREAD_ID] = this.r[i.rd]; return }
+        if (!load) { this.keepSystem(); this.special[THREAD_ID] = this.r[i.rd]; return }
         const v = o.opc2 === 2 ? this.special[THREAD_ID] : 0
         if (i.rd === 15) this.apsr = (v & 0xf0000000) | (this.apsr & 0x0fffffff)
         else this.r[i.rd] = v
@@ -767,14 +851,187 @@ export class Machine {
   }
 
   private writeSpecial(n: number, value: number): void {
-    if (n < 8) return
-    if (n === 8) { this.r[13] = value & ~3; return }
-    this.savedSpecial ??= this.special.slice()
-    if (n === 9) this.special[9] = value & ~3
-    else if (n === 16 || n === 19) this.special[n] = value & 1
-    else if (n === 17) this.special[17] = value & 0xff
-    else if (n === 18) { const x = value & 0xff; if (x && (x < this.special[17] || !this.special[17])) this.special[17] = x }
-    else if (n === 20) this.special[20] = value & 3
+    if (n < 8 || !this.privileged) return
+    this.keepSystem()
+    const { special } = this
+    if (n === MSP || n === PSP) {
+      if (n === (this.onProcessStack ? PSP : MSP)) this.r[13] = value & ~3
+      else special[n] = value & ~3
+    } else if (n === 16) special[n] = value & 1
+    else if (n === FAULTMASK) { if (!(value & 1) || this.system.executionPriority() > -1) special[n] = value & 1 }
+    else if (n === 17) special[17] = value & 0xf0
+    else if (n === 18) { const x = value & 0xf0; if (x && (x < special[17] || !special[17])) special[17] = x }
+    else if (n === CONTROL) {
+      if (!this.system.ipsr) this.useProcessStack((value & 2) !== 0)
+      special[CONTROL] = (special[CONTROL] & 2) | (value & (this.fpuKind === 'none' ? 1 : 5))
+    }
+  }
+
+  // ---- exceptions (ARMv7-M) -----------------------------------------------
+
+  /** Whether r13 is PSP rather than MSP. Handlers always use MSP. */
+  get onProcessStack(): boolean { return this.profile === 'm' && (this.special[CONTROL] & 2) !== 0 }
+
+  /** What the CPU is doing, for display. */
+  get mode(): string {
+    const n = this.system.ipsr
+    return n ? `Handler mode, ${exceptionName(n)}` : `Thread mode${this.privileged ? '' : ', unprivileged'}${this.onProcessStack ? ', process stack' : ''}`
+  }
+
+  private useProcessStack(on: boolean): void {
+    if (on === this.onProcessStack) return
+    const { special } = this
+    special[on ? MSP : PSP] = this.r[13]
+    this.r[13] = special[on ? PSP : MSP]
+    special[CONTROL] = on ? special[CONTROL] | 2 : special[CONTROL] & ~2
+  }
+
+  private vector(n: number): number { return this.readLittle(this.system.vtor + 4 * n, 4) }
+
+  /** Finishes a supervisor call or exception return, then enters whichever exception is due. */
+  private takeException(): boolean {
+    const { system } = this
+    if (!system.vtor) return false
+    if (this.returning || this.calling) this.keepSystem()
+    if (this.returning) { if (this.exceptionReturn(this.returning)) return true }
+    if (this.calling) {
+      if (system.group(SVCALL) < system.executionPriority()) system.pend(SVCALL)
+      else { this.enter(this.escalate('svc cannot interrupt code of the same or higher priority'), this.next); return true }
+    }
+    const n = system.due()
+    if (!n) return false
+    if (!this.vector(n)) throw new SimFault(`${exceptionName(n)} has no handler: its vector is 0`)
+    this.keepSystem()
+    this.enter(n, this.next)
+    return true
+  }
+
+  /** Turns a fault that has no handler of its own into a HardFault. */
+  private escalate(why: string): number {
+    if (this.system.executionPriority() <= -1) throw new SimFault(`Lockup: a fault ${this.system.ipsr ? `while handling ${exceptionName(this.system.ipsr)}` : 'with FAULTMASK set'}. ${why}`)
+    if (!this.vector(HARDFAULT)) throw new SimFault(why)
+    this.system.recordEscalation()
+    return HARDFAULT
+  }
+
+  /** Records a fault and picks the exception for it. */
+  private faultException(status: number, why: string, address?: number): number {
+    const { system } = this
+    const n = status & 0xff ? 4 : status & 0xff00 ? 5 : 6
+    const own = system.isEnabled(n) && system.group(n) < system.executionPriority()
+    const target = own ? n : this.escalate(why)
+    system.recordFault(status, address)
+    if (!this.vector(target)) throw new SimFault(why)
+    return target
+  }
+
+  private takeFault(e: SimFault, pc: number): void { this.enter(this.faultException(e.status, e.message, e.address), pc) }
+
+  /** Exception entry: saves the context on the current stack and starts the handler. `reuse` is the EXC_RETURN value when nothing is to be saved. */
+  private enter(n: number, returnAddress: number, reuse = 0): void {
+    const { system, special, r } = this
+    let link = reuse
+    if (!reuse) {
+      const fp = this.fpuKind !== 'none' && (special[CONTROL] & 4) !== 0
+      const align = fp || (system.ccr & CCR.STKALIGN) !== 0
+      const pad = align && (r[13] & 4) !== 0
+      const frame = ((r[13] - (fp ? 0x68 : 0x20)) & (align ? ~7 : ~3)) >>> 0
+      link = (0xffffffe1 | (fp ? 0 : 0x10) | (system.ipsr ? 0 : this.onProcessStack ? 0xc : 8)) >>> 0
+      const status = (this.apsr | ((this.it & 3) << 25) | ((this.it & 0xfc) << 8) | (this.thumb << 24) | (pad ? 0x200 : 0) | system.ipsr) >>> 0
+      r[13] = frame
+      try {
+        for (const [k, v] of [r[0], r[1], r[2], r[3], r[12], r[14], returnAddress, status].entries()) this.write(frame + 4 * k, 4, v)
+        if (fp && system.lazySave) system.postpone(frame + 0x20)
+        else if (fp) this.saveFpu(frame + 0x20)
+      } catch (e) {
+        if (!(e instanceof SimFault)) throw e
+        // No room for the context. The bus fault and the first exception are both pending now, and the more urgent one starts.
+        const why = `Bus fault: no memory for the exception frame at sp = 0x${hex(frame)}`
+        if (n <= HARDFAULT) throw new SimFault(`Lockup: ${why}`)
+        system.pend(this.faultException(CFSR.STKERR, why))
+        system.pend(n)
+        this.enter(system.due(), returnAddress, link)
+        return
+      }
+    }
+    this.useProcessStack(false)
+    special[CONTROL] &= ~4
+    system.activate(n)
+    this.it = 0
+    this.exclusive = 0
+    r[14] = link
+    const start = this.vector(n)
+    this.thumb = (start & 1) as 0 | 1
+    this.next = (start & ~1) >>> 0
+  }
+
+  /** Exception return. Returns true if that caused a fault instead, whose handler is now entered. */
+  private exceptionReturn(value: number): boolean {
+    const { system, special, r } = this
+    const n = system.ipsr
+    const kind = value & 15
+    const fp = !(value & 0x10)
+    const nested = system.activeCount
+    system.deactivate(n)
+    if (n !== 2) special[FAULTMASK] = 0
+    const fail = (status: number, why: string): true => { this.enter(this.faultException(status, why), 0, value); return true }
+    const known = (value | 0x1f) >>> 0 === 0xffffffff && (!fp || this.fpuKind !== 'none')
+    if (!known || !(kind === 1 ? nested > 1 : (kind === 9 || kind === 13) && (nested === 1 || system.ccr & CCR.NONBASETHRDENA))) return fail(CFSR.INVPC, `Usage fault: 0x${hex(value)} is not a valid exception return here`)
+    const frame = kind === 13 ? special[PSP] : r[13]
+    const at = (k: number) => this.readLittle(frame + 4 * k, 4)
+    let words: number[]
+    try {
+      words = Array.from({ length: 8 }, (_, k) => at(k))
+      if ((kind === 1) !== ((words[7] & 0x1ff) !== 0)) return fail(CFSR.INVPC, 'Usage fault: the saved status does not fit the mode the exception returns to')
+      if (fp && system.postponed !== null) system.postpone(null)
+      else if (fp) {
+        this.savedFp ??= this.fpu.save()
+        for (let k = 0; k < 16; k++) this.fpu.words[k] = at(8 + k)
+        this.fpu.writeStatus(at(24))
+      }
+    } catch (e) {
+      if (!(e instanceof SimFault) || !e.status) throw e
+      return fail(CFSR.UNSTKERR, `Bus fault: no exception frame to return to at sp = 0x${hex(frame)}`)
+    }
+    const status = words[7]
+    const align = fp || (system.ccr & CCR.STKALIGN) !== 0
+    this.useProcessStack(kind === 13)
+    r[13] = (frame + (fp ? 0x68 : 0x20)) | (align && status & 0x200 ? 4 : 0)
+    special[CONTROL] = fp ? special[CONTROL] | 4 : special[CONTROL] & ~4
+    for (let k = 0; k < 4; k++) r[k] = words[k]
+    r[12] = words[4]
+    r[14] = words[5]
+    this.next = (words[6] & ~1) >>> 0
+    this.apsr = status & (this.dsp ? 0xf80f0000 : 0xf8000000)
+    this.it = ((status >>> 25) & 3) | ((status >>> 8) & 0xfc)
+    this.thumb = ((status >>> 24) & 1) as 0 | 1
+    system.ipsr = status & 0x1ff
+    this.exclusive = 0
+    return false
+  }
+
+  private saveFpu(address: number): void {
+    for (let k = 0; k < 16; k++) this.write(address + 4 * k, 4, this.fpu.words[k])
+    this.write(address + 64, 4, this.fpu.fpscr)
+  }
+
+  /** Before a floating-point instruction: saves the interrupted code's registers if that was postponed, and marks the FPU as in use. */
+  private claimFpu(): void {
+    const { system, special } = this
+    const inUse = (special[CONTROL] & 4) !== 0
+    const { postponed } = system
+    if (postponed === null && (inUse || !system.autoSave)) return
+    this.keepSystem()
+    if (postponed !== null) { this.saveFpu(postponed); system.postpone(null) }
+    if (!inUse && system.autoSave) { special[CONTROL] |= 4; this.fpu.writeStatus(system.defaultFpscr) }
+  }
+
+  /** WFI: time passes at once until something wakes the CPU. PRIMASK does not prevent waking. */
+  private waitForInterrupt(): void {
+    const { system } = this
+    if (!system.vtor || system.due(true)) return
+    if (system.tickWillCome(true)) { this.keepSystem(); system.skipToTick() }
+    else this.stopped = { kind: 'loop', message: 'Waiting for an interrupt, but none can arrive.' }
   }
 
   // ---- host services ------------------------------------------------------

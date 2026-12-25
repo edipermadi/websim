@@ -117,7 +117,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   { title: 'System', entries: {
     mrs: 'Read a special register', msr: 'Write a special register', cpsid: 'Set PRIMASK or FAULTMASK', cpsie: 'Clear PRIMASK or FAULTMASK',
     dmb: 'Data memory barrier (no effect here)', dsb: 'Data synchronisation barrier (no effect here)', isb: 'Instruction synchronisation barrier (no effect here)',
-    nop: 'Do nothing', wfi: 'Wait for interrupt (no effect here)', wfe: 'Wait for event (no effect here)', sev: 'Send event (no effect here)', yield: 'Yield hint (no effect here)',
+    nop: 'Do nothing', wfi: 'Wait for an interrupt; skips to the next one if exceptions are in use', wfe: 'Wait for event (no effect here)', sev: 'Send event (no effect here)', yield: 'Yield hint (no effect here)',
     setend: 'Set the byte order of data accesses: be or le (ARMv7-A only)', dbg: 'Debug hint (no effect here)',
     pldw: 'Preload data for writing hint (no effect here, ARMv7-A only)', pld: 'Preload data hint (no effect here)', pli: 'Preload instruction hint (no effect here)' } },
 ]

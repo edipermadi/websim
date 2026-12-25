@@ -7,6 +7,7 @@ import { decode } from '../src/core/decoder'
 import { disassemble } from '../src/core/disasm'
 import { fieldsOf } from '../src/core/fields'
 import { SYSREGS } from '../src/core/sysregs'
+import { CFSR, EXCEPTION_NAMES } from '../src/core/system'
 import { ENTRIES } from '../src/core/neon-table'
 import { ARTICLES, CHAPTERS, anchor, articleFor, encodingOf, exampleSource, lookup, runExample, search } from '../src/thumb2'
 import { HEADERS, type Block } from '../src/thumb2/types'
@@ -62,7 +63,7 @@ describe('Thumb-2 reference', () => {
     for (const s of ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nvldr s0, =0x3f8ccccd', 'ldr r0, =0x12345678\nbx lr\n.ltorg\nnop', 'yield.w\nwfe.w\nwfi.w\nsev.w', 'mrs r0, basepri_max\nmrs r1, control', '.cpu cortex-a15\n.thumb\nmrs r0, cpsr', '.cpu cortex-m7\n.fpu fpv5-d16\nvcvt.f64.f32 d0, s1\nvcvt.f32.f64 s0, d1\nvadd.f64 d0, d1, d2', '.cpu cortex-m4\nmsr apsr_g, r0\nmsr apsr_nzcvqg, r0', 'add pc, r0', 'sbc r0, r0, r0']) expect(assemble(`${s}\n`).errors, s).toEqual([])
     for (const s of ['.cpu cortex-m3\nmsr apsr_g, r0', 'it eq\ncbz r0, 1f\n1:', 'it eq\ncpsid i', 'cmp r0, r1, lsl r2', 'push {sp}', 'push {pc}', 'pop {sp}', 'push {r0, sp}', 'pop {r0, sp}', 'pop {lr, pc}', 'mlas r0, r1, r2, r3']) expect(assemble(`${s}\n`).errors.length, s).toBeGreaterThan(0)
   })
-  it.each([['directives', ['second entry: 200']], ['calls', ['120', '21', '42']], ['neon', ['204']]])('programs in %s print what they say', (id, want) => {
+  it.each([['directives', ['second entry: 200']], ['calls', ['120', '21', '42']], ['neon', ['204']], ['exceptions', ['']], ['interrupts', ['3', '0x00010000']]])('programs in %s print what they say', (id, want) => {
     const page = CHAPTERS.find((c) => c.id === id)!
     const results = page.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [runExample(`${b.code}\n`)] : []))
     expect(results.map((r) => r.output.trim())).toEqual(want)
@@ -123,6 +124,18 @@ describe('Thumb-2 reference', () => {
       expect([r[1], r[2], r[3]]).toEqual([String(s), `${i1} ${i2}`, `${j1} ${j2}`])
     })
     expect(rows.length).toBe(5)
+  })
+  it('the exception chapters match the simulator', () => {
+    const tables = (id: string) => CHAPTERS.find((c) => c.id === id)!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b ? [b.table.slice(1)] : []))
+    const code = CHAPTERS.find((c) => c.id === 'exceptions')!.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b ? [b.code] : []))[0]
+    expect(runExample(`${code}\n`).message).toBe('Program returned. r0 = 42')
+    const [vectors] = tables('exceptions')
+    for (const [n, name, offset] of vectors.slice(0, -1)) {
+      expect(EXCEPTION_NAMES[+n]).toBe(name)
+      expect(+offset.replaceAll('`', ''), name).toBe(4 * +n)
+    }
+    const [, bits] = tables('interrupts')
+    expect(bits.map(([bit, name]) => [name, 2 ** +bit])).toEqual(Object.entries(CFSR).filter(([name]) => name !== 'BFARVALID'))
   })
   it('special-registers shows the real numbers', () => {
     const [regs, masks] = CHAPTERS.find((c) => c.id === 'special-registers')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b ? [b.table.slice(1)] : []))

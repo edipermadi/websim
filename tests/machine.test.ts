@@ -308,6 +308,60 @@ describe('NEON', () => {
   })
 })
 
+describe('exceptions', () => {
+  /** A vector table with handlers for some exceptions. */
+  const vectors = (handlers: Record<number, string>) => `.ltorg\n.align 8\nvectors: .word 0x20010000${Array.from({ length: 47 }, (_, k) => `, ${handlers[k + 1] ? `${handlers[k + 1]} + 1` : 0}`).join('')}\n`
+  const ON = 'ldr r0, =0xe000ed08\nldr r1, =vectors\nstr r1, [r0]\n'
+  const TICK = (n: number) => `ldr r0, =0xe000e010\nmovs r1, #${n}\nstr r1, [r0, #4]\nmovs r1, #0\nstr r1, [r0, #8]\nmovs r1, #7\nstr r1, [r0]\n`
+  const COUNT = 'tick: ldr r2, =0x20000000\nldr r3, [r2]\nadds r3, #1\nstr r3, [r2]\nbx lr\n'
+  it('runs a SysTick handler, waits with wfi and returns', () => {
+    const m = run(`${ON}${TICK(99)}ldr r4, =0x20000000\nwait: wfi\nldr r5, [r4]\ncmp r5, #3\nblo wait\nmov r0, r5\nsvc #2\nsvc #0\n${COUNT}${vectors({ 15: 'tick' })}`)
+    expect([m.output, m.stopped?.kind, m.system.ipsr]).toEqual(['3', 'exit', 0])
+  })
+  it('counts one tick per instruction', () => {
+    const m = load(`${ON}${TICK(49)}1: b 1b\n${COUNT}${vectors({ 15: 'tick' })}`)
+    const at: number[] = []
+    for (let k = 0; k < 400 && m.step(); k++) if (m.lastWrites.length === 8) at.push(m.executed)
+    expect(at.length).toBeGreaterThan(5)
+    expect(new Set(at.slice(1).map((x, k) => x - at[k]))).toEqual(new Set([50]))
+    expect(m.mode).toMatch(/mode/)
+  })
+  it('keeps the services and stops on faults until VTOR is written, or while a vector is 0', () => {
+    expect(run('movs r0, #7\nsvc #2\nudf #1').stopped?.message).toMatch(/permanently undefined/)
+    expect(run('movs r0, #7\nsvc #2\nudf #1').output).toBe('7')
+    expect(run(`${ON}movs r0, #7\nsvc #2\nudf #1\n${vectors({})}`)).toMatchObject({ output: '7', stopped: { kind: 'fault', message: expect.stringMatching(/permanently undefined/) } })
+    expect(run(`${ON}ldr r0, =0xe000ed04\nmov r1, #0x10000000\nstr r1, [r0]\nnop\n${vectors({})}`).stopped?.message).toMatch(/PendSV has no handler/)
+  })
+  it('explains mistakes', () => {
+    expect(run('ldr r0, =0xe000ed08\nldr r1, =0x8010\nstr r1, [r0]').stopped?.message).toMatch(/aligned to at least 128/)
+    expect(run(`${ON}wfi\n${vectors({})}`).stopped).toMatchObject({ kind: 'loop', message: expect.stringMatching(/none can arrive/) })
+    expect(run(`${ON}udf #1\nhard: udf #2\n${vectors({ 3: 'hard' })}`).stopped?.message).toMatch(/Lockup: a fault while handling HardFault/)
+    expect(run(`${ON}ldr r0, =0xe000ed0c\nldr r1, =0x05fa0004\nstr r1, [r0]\n${vectors({})}`).stopped).toMatchObject({ kind: 'exit', message: expect.stringMatching(/reset/) })
+  })
+  it('stops at an idle loop in a handler, but not where SysTick can interrupt', () => {
+    expect(run(`${ON}udf #1\nhard: b hard\n${vectors({ 3: 'hard' })}`, 1000).stopped?.kind).toBe('loop')
+    expect(run(`${ON}${TICK(20)}1: b 1b\n${COUNT}${vectors({ 15: 'tick' })}`, 1000).stopped).toBeNull()
+  })
+  it('keeps the system registers away from ARMv7-A', () => { expect(run('.arm\nldr r0, =0xe000ed00\nldr r1, [r0]').stopped?.message).toMatch(/unmapped/) })
+  it('does not disturb SysTick from the memory view', () => {
+    const m = load(`${ON}${TICK(3)}nop\nnop\nnop\nnop\nnop\nldr r2, [r0]\nnop\n${COUNT}${vectors({ 15: 'tick' })}`)
+    while (!(m.peek(0xe000e012)! & 1)) m.step()
+    expect(m.peek(0xe000e012)! & 1).toBe(1)
+  })
+  it('rewinds through interrupts, nested faults, both stacks and postponed FPU saves', () => {
+    const m = load(`.cpu cortex-m4\n.fpu fpv4-sp-d16\n${ON}${TICK(9)}vmov.f32 s1, #2.0\nldr r0, =0x20008000\nmsr psp, r0\nmovs r0, #2\nmsr control, r0\nmovs r6, #20\n1: vadd.f32 s1, s1, s1\nsubs r6, #1\nudf.w #3\nbne 1b\nsvc #0
+tick: vmov.f32 s1, #5.0\nldr r2, =0x20000000\nldr r3, [r2]\nadds r3, #1\nstr r3, [r2]\nbx lr
+hard: mrs r0, psp\nldr r1, [r0, #24]\nadds r1, #4\nstr r1, [r0, #24]\nbx lr\n${vectors({ 3: 'hard', 15: 'tick' })}`)
+    const state = () => JSON.stringify([[...m.r], m.apsr, m.it, m.thumb, [...m.system.data], [...m.fpu.save()], [...m.ram.subarray(0x7f00, 0x8000)], [...m.ram.subarray(0xff00)], m.ram[0]])
+    const states: string[] = []
+    do { states.push(state()) } while (m.step())
+    expect(m.stopped?.kind).toBe('exit')
+    expect(m.ram[0]).toBeGreaterThan(5)
+    while (m.undo()) expect(state() === states[m.executed], `step ${m.executed}`).toBe(true)
+    expect(m.executed).toBe(0)
+  })
+})
+
 describe('undo', () => {
   it('rewinds to the exact initial state', () => {
     const state = (m: Machine) => JSON.stringify([[...m.r], m.apsr, m.it, m.output, Buffer.from(m.ram).toString('base64')])

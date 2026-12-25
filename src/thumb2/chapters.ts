@@ -1,4 +1,5 @@
 import { NEON } from './neon'
+import { EXCEPTIONS, INTERRUPTS } from './exceptions'
 import { CALLS, DIRECTIVES } from './programming'
 import type { Chapter } from './types'
 
@@ -41,6 +42,7 @@ export const CHAPTERS: Chapter[] = [
     'When `msr` writes `apsr`, the `mask` field says which flags change:',
     { table: [['Operand', 'mask', 'Writes'], ['`apsr_nzcvq`', '`10`', 'N, Z, C, V and Q'], ['`apsr_g`', '`01`', 'GE, with the DSP instructions'], ['`apsr_nzcvqg`', '`11`', 'both']] },
     'For every other register, `mask` is `10`.',
+    'For what the masks, `control` and the two stacks do, see [[exceptions]]. In this simulator, `basepri` keeps only its top 4 bits.',
     'ARMv7-A has no such numbers. There, `mrs` reads `apsr` or `cpsr`, which are the same register here, with `SYSm` 0.',
   ] },
   { id: 'width', title: '16-bit and 32-bit encodings', blocks: [
@@ -104,6 +106,8 @@ export const CHAPTERS: Chapter[] = [
   ] },
   DIRECTIVES,
   CALLS,
+  EXCEPTIONS,
+  INTERRUPTS,
   { id: 'exclusive', title: 'Exclusive access', blocks: [
     'Changing a shared variable takes three steps: load, modify, store. If another thread or CPU writes to it in between, that write is lost. [[ldrex]] and [[strex]] detect this. The load marks the address, and the store succeeds only if the mark is still there.',
     { code: 'ldr   r1, =counter\nretry: ldrex r0, [r1]\nadds  r0, r0, #1\nstrex r2, r0, [r1]     @ r2 = 0 on success\ncmp   r2, #0\nbne   retry\nsvc   #0\n.data\ncounter: .word 0' },

@@ -16,6 +16,7 @@ A Thumb-2 instruction reference is served from `arm-v7/thumb-2/`: one article pe
 - Two-pass assembler using GNU `as` unified syntax: ARM and Thumb state, literal pools, IT blocks, local labels, expressions and automatic 16/32-bit encoding selection
 - Executes the encoded machine code, not the source text
 - Run at several speeds, step, step over, **step back** (up to 20,000 instructions) and breakpoints
+- Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
 - Bit-by-bit view of the next instruction, plus machine code, memory and stack views
 - Share a program as a link; the code stays in the URL fragment
 
@@ -47,6 +48,12 @@ The Cortex-M4, Cortex-M7 and ARMv7-A targets have the packed instructions on cor
 
 `vcvtb` and `vcvtt` convert half precision, in the IEEE or alternative format. The FPv5 additions (`vsel`, `vmaxnm`, `vminnm`, `vrint`, `vcvta` and similar) are only on the Cortex-M7, as on hardware.
 
+### Exceptions
+
+On the ARMv7-M targets, a program turns exceptions on by writing the address of its vector table to `VTOR` (`0xe000ed08`). Entry, exit and nesting follow the architecture: the stack frame with its alignment and postponed floating-point part, `EXC_RETURN`, `MSP` and `PSP`, priorities with 4 bits and grouping, `PRIMASK`, `BASEPRI` and `FAULTMASK`, escalation to HardFault, fault status registers, unprivileged code, SysTick and 32 interrupts that software can raise.
+
+Until `VTOR` is written, a fault stops the program and `svc` calls the simulator services below. The same holds for a fault or `svc` whose vector is 0. SysTick counts one per instruction, so every run is the same, and `wfi` skips to the next interrupt.
+
 ### NEON
 
 ARMv7-A programs can use NEON (Advanced SIMD) in both ARM and Thumb state: the integer, polynomial and `f32` instructions, half-precision conversions, and `vld1`-`vld4` and `vst1`-`vst4`. As on hardware, NEON float arithmetic always rounds to nearest and flushes denormals to zero, and saturation sets the QC flag. Cortex-M has no NEON, so using it there is an error.
@@ -76,7 +83,7 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 | `svc #6` | Print `d0` as a decimal number |
 | `bkpt #0xAB` (ARMv7-M), `svc #0x123456` (ARM), `svc #0xAB` (Thumb on ARMv7-A) | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT` |
 
-Not modelled: exceptions and interrupts, privileged modes, peripherals, the MPU and MMU, and cycle timing. Coprocessor instructions assemble and decode, but only the CP15 registers open to user code work on ARMv7-A (the thread ID registers and the ARMv6 barriers); the rest fault, as they do on hardware. `PSP`, `CONTROL` and the interrupt mask registers can be read and written but have no effect.
+Not modelled: exceptions and privileged modes on ARMv7-A, peripherals, the MPU and MMU, and cycle timing. Coprocessor instructions assemble and decode, but only the CP15 registers open to user code work on ARMv7-A (the thread ID registers and the ARMv6 barriers); the rest fault, as they do on hardware.
 
 ## Development
 
@@ -93,7 +100,8 @@ The simulator core in `src/core` has no DOM or Vue dependency:
 | --- | --- |
 | `assembler.ts`, `encoder.ts`, `encoder-arm.ts`, `encoder-vfp.ts`, `encoder-neon.ts`, `operands.ts`, `expr.ts` | Source to machine code |
 | `decoder.ts`, `decoder-arm.ts`, `decoder-vfp.ts`, `decoder-neon.ts` | Machine code to decoded instructions |
-| `machine.ts` | CPU state, memory, execution and undo |
+| `machine.ts` | CPU state, memory, execution, exception entry and return, and undo |
+| `system.ts` | ARMv7-M system registers: exception state and priorities, NVIC, SysTick, fault status |
 | `vfp.ts`, `softfloat.ts` | Floating-point registers and arithmetic |
 | `dsp.ts` | The DSP and packed instructions: encoding table and arithmetic |
 | `neon-table.ts`, `neon.ts` | The NEON instruction table and lane arithmetic |
@@ -102,7 +110,7 @@ The simulator core in `src/core` has no DOM or Vue dependency:
 ### How it is verified
 
 - Encodings are compared byte for byte with GNU `as` output stored in `tests/fixtures`. Regenerate it with `node tests/generate-encodings.mjs` (needs `arm-none-eabi` binutils).
-- Execution is compared with QEMU's Cortex-M3, M4, M7 and A15 on thousands of random instructions. This test is skipped when `qemu-system-arm` is not installed.
+- Execution is compared with QEMU's Cortex-M3, M4, M7 and A15 on thousands of random instructions, and exceptions on random programs that mix interrupts, priorities, faults and stacks. This test is skipped when `qemu-system-arm` is not installed.
 
 ## Deployment
 

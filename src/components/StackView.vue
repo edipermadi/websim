@@ -11,6 +11,7 @@ const MAX = 64
 function hint(value: number): string {
   const p = program.value
   if (!p || value === 0xffffffff) return value === 0xffffffff ? 'end of program' : ''
+  if (value >= 0xffffffe0 && machine.profile === 'm') return 'return from exception'
   const a = value & ~1
   const inCode = a >= CODE_BASE && a < CODE_BASE + p.code.length
   if (!inCode && !(a >= RAM_BASE && a < RAM_BASE + p.data.length)) return ''

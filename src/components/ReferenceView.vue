@@ -16,6 +16,8 @@ const groups = computed(() => {
       <template v-if="!filter.trim()">
         <h3>Simulator services</h3>
         <dl><template v-for="[n, d] in SERVICES" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+        <h3>Exceptions</h3>
+        <p>On ARMv7-M, writing a vector table's address to VTOR turns on interrupts, SysTick and fault handlers. <code>svc</code> keeps these services while the SVCall vector is 0. See <a href="./thumb-2/#exceptions" target="_blank">Cortex-M exceptions</a>.</p>
         <h3>ARM and Thumb</h3>
         <dl><template v-for="[n, d] in TARGETS" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
         <h3>Memory map</h3>
@@ -23,6 +25,7 @@ const groups = computed(() => {
           <dt>00008000</dt><dd>Code and .rodata, 128 KB, read-only</dd>
           <dt>20000000</dt><dd>.data, then .bss, 64 KB of RAM</dd>
           <dt>20010000</dt><dd>Initial sp; the stack grows down from here</dd>
+          <dt>e000e000</dt><dd>System registers on ARMv7-M: SysTick, NVIC and faults</dd>
         </dl>
         <h3>Keys</h3>
         <dl>
