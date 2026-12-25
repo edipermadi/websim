@@ -1,7 +1,9 @@
 import { demo, layout, lesson, task } from './frame'
 import { ARM_UNIT } from './arm-lessons'
 import MAKEFILE from './qemu/Makefile?raw'
+import LINK from './qemu/link.ld?raw'
 import MAIN from './qemu/main.s?raw'
+import STARTUP from './qemu/startup.s?raw'
 import type { Unit } from './types'
 
 /** The course. Links lead to the Thumb-2 reference, and in the ARM unit to the ARM one. Every program, exercise and solution here is run by the tests. */
@@ -338,22 +340,31 @@ export const UNITS: Unit[] = [
   ] },
   ARM_UNIT,
   { title: 'After the course', lessons: [
-    lesson('qemu', 'On your own computer', 'Assemble a program with GNU tools, run it in QEMU and debug it with GDB.', [
-      'So far, everything ran in this page. Real projects use separate tools: an **assembler** makes an object file, a **linker** places it in memory, and the result runs on a board or in an emulator. QEMU can emulate a whole Cortex-M3 board, so you need no hardware.',
+    lesson('qemu', 'On your own computer', 'Build a program with GNU tools, print with printf, run it in QEMU and debug it with GDB.', [
+      'So far, everything ran in this page. Real projects use separate tools: an **assembler** makes object files, a **linker** joins them and places them in memory, and the result runs on a board or in an emulator. QEMU can emulate a whole Cortex-M3 board, so you need no hardware.',
       'On Debian or Ubuntu, this installs what you need. Other systems have the same tools, though GDB may be called `arm-none-eabi-gdb` there.',
-      { plain: true, code: 'sudo apt install make binutils-arm-none-eabi qemu-system-arm gdb-multiarch' },
-      'Put these two files in an empty folder. The indented lines in the `Makefile` must start with a tab. The download keeps the tabs, but copying the text through some editors does not.',
-      { file: 'Makefile', plain: true, code: MAKEFILE },
+      { plain: true, code: 'sudo apt install make gcc-arm-none-eabi libnewlib-arm-none-eabi \\\n                 qemu-system-arm gdb-multiarch' },
+      'It includes **newlib**, a standard C library for small systems. Your assembly code can call its functions, such as `printf`, like any other function.',
+      'Put these four files in an empty folder. `main.s` is your program. The others stay the same from one project to the next.',
       { file: 'main.s', code: MAIN },
+      { file: 'startup.s', code: STARTUP },
+      { file: 'link.ld', plain: true, code: LINK },
+      { file: 'Makefile', plain: true, code: MAKEFILE },
+      'The indented lines in the `Makefile` must start with a tab. The download keeps the tabs, but copying the text through some editors does not.',
+      '**From reset to main.** After a reset, the CPU loads `sp` from address 0 and jumps to the address stored at 4. `startup.s` provides these words, and `link.ld` puts them first. The second one is `_start`, a part of newlib that prepares the library and then calls `main`. When `main` returns, the program ends, with `r0` as its exit code.',
+      '**Calling printf.** It follows [[calls|the usual rules]]: the format goes in `r0`, and the values for each `%` in `r1`, `r2` and `r3`. Further values go on the stack. Remember that the call may change `r0` to `r3` and `r12`.',
+      { table: [['Format', 'Prints'], ['`%d`, `%u`', 'a signed or unsigned number'], ['`%x`', 'hexadecimal; `%08x` always prints 8 digits'], ['`%c`, `%s`', 'a character; the string at an address'], ['`\\n`', 'a new line. End your text with it, or the output may appear only when the program ends']] },
+      'To use another function, such as `malloc`, `strlen` or `memcpy`, just call it with `bl`. The linker finds it in newlib.',
       '**What is different from the simulator here**',
       { list: [
-        'There is no ready-made start. After a reset, the CPU loads `sp` from address 0 and jumps to the address stored at 4, so the program must begin with a vector table. `-Ttext=0` puts it there.',
-        'The services `svc #1` to `svc #4` belong to this site. Here, `bkpt 0xab` asks QEMU instead, with the number of the service in `r0`. This is called **semihosting**, and it works only with an emulator or a debugger attached.',
+        'The services `svc #1` to `svc #4` belong to this site. In QEMU, newlib prints through **semihosting**: `bkpt 0xab` asks the emulator to do it. On a real board this works only with a debugger attached.',
         'QEMU loads `.data` straight into RAM. On a real chip, only flash memory keeps its content without power, so the start code must first copy `.data` from there.',
       ] },
-      '**Run it.** This prints `The sum is 100` and returns to the shell. If a program of yours never ends, press Ctrl-A and then X to leave QEMU.',
+      '**Run it.** This prints `The sum of 4 numbers is 100` and returns to the shell. If a program of yours never ends, press Ctrl-A and then X to leave QEMU.',
       { plain: true, code: 'make run' },
-      '**Debug it.** QEMU waits before the first instruction, and GDB connects to it. Use two terminals:',
+      '**When something goes wrong**, `fault` in `startup.s` tells you where. To see it, change the first `ldr` in `sum` to `ldr r3, [r2]` with `ldr r2, =0xf0000000` before it. The program then prints `Exception 3` and an address, and `make` reports exit code 1. This command turns the address into a line number; put yours in place of `0x1da`:',
+      { plain: true, code: 'arm-none-eabi-addr2line -e main.elf 0x1da' },
+      '**Debug it.** QEMU waits before the first instruction. GDB connects to it and runs on to `main`. Use two terminals:',
       { plain: true, code: 'make debug      # first terminal\nmake gdb        # second terminal' },
       'These commands are enough for most hunts. Try them in this order:',
       { table: [['GDB command', 'Does'],
@@ -363,14 +374,15 @@ export const UNITS: Unit[] = [
         ['`info registers r0 r1`', 'prints registers; without names, all of them'],
         ['`x/4dw $r0`', 'prints 4 words in decimal from the address in `r0`; `x` in place of `d` prints hexadecimal'],
         ['`stepi`', 'runs one instruction; Enter repeats it'],
-        ['`nexti`', 'the same, but runs a whole function at a `bl`'],
-        ['`advance 20`', 'runs on to line 20 of the source, just after the call'],
+        ['`nexti`', 'the same, but runs a whole function at a `bl`, which is what you want at `printf`'],
+        ['`advance 13`', 'runs on to line 13 of the source, just after the call'],
         ['`watch *(int*)&result`', 'stops when the word at `result` changes'],
+        ['`break fault`', 'stops at an exception, before the message'],
         ['`kill`', 'ends the program and QEMU; `quit` then leaves GDB']] },
       'To try your own functions from this course, put one in place of `sum`, keep `.thumb_func` before its label, and change the call.',
     ], [
-      ['Why does the `Makefile` give `as` the option `-g`?', 'It records which source line each instruction came from. Without it, GDB could show only addresses and machine code, not your lines and comments.'],
-      ['What happens if you leave out `.thumb_func` before `_start`?', 'Bit 0 of the address in the vector table is then 0, which asks for ARM state. A Cortex-M has none, so it faults at once.'],
+      ['Why does the `Makefile` use the option `-g`?', 'It records which source line each instruction came from. Without it, GDB could show only addresses and machine code, not your lines and comments.'],
+      ['Why does `main` push `r4` and `lr`?', '`bl` overwrites `lr`, which `main` needs to return, and `r4` belongs to the caller. Together they also keep `sp` a multiple of 8, as `printf` expects.'],
     ], []),
     lesson('next', 'Where to go next', 'Choose what to learn after this course.', [
       'You can now read and write Thumb-2 and ARM code, follow the calling rules and handle an interrupt. That is the core of assembly programming. What comes next depends on your interest.',

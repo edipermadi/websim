@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { check } from '../src/learn/check'
 import { layout } from '../src/learn/frame'
@@ -22,7 +22,8 @@ const altered = (id: string, from: string | RegExp, to: string) => {
   expect(s).not.toBe(x.solution)
   return check(x, s)
 }
-const hasTools = ['make', 'arm-none-eabi-as', 'qemu-system-arm'].every((t) => spawnSync(t, ['--version']).status === 0)
+/** GCC prints the full path of a file it has, so this also tells whether newlib is there. */
+const hasTools = ['make', 'qemu-system-arm'].every((t) => spawnSync(t, ['--version']).status === 0) && isAbsolute(spawnSync('arm-none-eabi-gcc', ['-mcpu=cortex-m3', '-mthumb', '-print-file-name=rdimon.specs'], { encoding: 'utf8' }).stdout ?? '')
 const failure = (r: ReturnType<typeof check>) => r.results.find((x) => !x.ok)?.text ?? ''
 
 describe('course', () => {
@@ -95,15 +96,23 @@ describe('course', () => {
     const line = +/`advance (\d+)`/.exec(blocks.flatMap(strings).join())![1]
     expect(file('main.s').split('\n')[line - 2]).toMatch(/bl +sum/)
   })
-  it.skipIf(!hasTools)('the program for QEMU builds and runs', () => {
+  it.skipIf(!hasTools)('the program for QEMU prints with newlib and reports faults', () => {
     const dir = mkdtempSync(join(tmpdir(), 'websim-learn-'))
+    const run = () => { const r = spawnSync('make', ['run'], { cwd: dir, encoding: 'utf8', timeout: 15000, input: '' }); return { out: r.stdout + r.stderr, status: r.status } }
     try {
       cpSync(new URL('../src/learn/qemu', import.meta.url), dir, { recursive: true })
-      const r = spawnSync('make', ['run'], { cwd: dir, encoding: 'utf8', timeout: 15000, input: '' })
-      expect(r.stdout + r.stderr).toMatch(/^The sum is 100$/m)
-      expect(r.status).toBe(0)
+      const good = run()
+      expect(good.out).toMatch(/^The sum of 4 numbers is 100$/m)
+      expect(good.out).not.toMatch(/warning/)
+      expect(good.status).toBe(0)
+      const main = readFileSync(join(dir, 'main.s'), 'utf8')
+      rmSync(join(dir, 'main.o'))
+      writeFileSync(join(dir, 'main.s'), main.replace(/ldr +r3, \[r0\], #4/, 'ldr r2, =0xf0000000\n ldr r3, [r2]'))
+      const bad = run()
+      expect(bad.out).toMatch(/^Exception 3 at address 0x1da$/m)
+      expect(bad.status).not.toBe(0)
     } finally { rmSync(dir, { recursive: true }) }
-  }, 20000)
+  }, 40000)
   it('the sizes in the text are right', () => {
     const size = (s: string) => check({ ...exercise('shrink'), bytes: 1 }, s).results.at(-1)!.text
     expect(size(exercise('shrink').starter)).toMatch(/takes 22 bytes/)
