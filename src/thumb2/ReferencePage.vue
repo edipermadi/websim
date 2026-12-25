@@ -3,6 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 import { programHash } from '../share'
 import ThemeSelect from '../components/ThemeSelect.vue'
 import BitDiagram from './BitDiagram.vue'
+import TextBlocks from './TextBlocks.vue'
 import { AVAILABILITY, encodingOf, exampleSource, runExample } from './index'
 import { BOOK, nameOf } from './book'
 import { Code, RichText } from './RichText'
@@ -31,14 +32,6 @@ watch(example, async (e) => {
   if (!e) return
   const hash = await programHash(e.source)
   if (example.value === e) link.value = `../${hash}`
-}, { immediate: true })
-/** Simulator links for the programs in a chapter, by block number. */
-const programs = ref<Record<number, string>>({})
-watch(chapter, async (c) => {
-  programs.value = {}
-  const links: Record<number, string> = {}
-  for (const [k, b] of c?.blocks.entries() ?? []) if (typeof b === 'object' && 'code' in b && b.run) links[k] = `../${await programHash(`${b.code}\n`)}`
-  if (chapter.value === c) programs.value = links
 }, { immediate: true })
 /** Neighbours in reading order. */
 const order = [...book.chapters.map((c) => c.id), ...book.articles.map((x) => x.id)]
@@ -140,24 +133,14 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
 
       <article v-else-if="chapter" :key="chapter.id">
         <h1 ref="heading" tabindex="-1">{{ chapter.title }}</h1>
-        <template v-for="(b, k) in chapter.blocks" :key="k">
-          <p v-if="typeof b === 'string'"><RichText :text="b" /></p>
-          <ul v-else-if="'list' in b"><li v-for="t in b.list" :key="t"><RichText :text="t" /></li></ul>
-          <template v-else-if="'code' in b">
-            <Code :source="b.code" />
-            <p v-if="programs[k]"><a class="button" :href="programs[k]">Open in the simulator</a></p>
-          </template>
-          <div v-else class="table"><table>
-            <thead><tr><th v-for="(c, n) in b.table[0]" :key="n"><RichText :text="c" /></th></tr></thead>
-            <tbody><tr v-for="(r, n) in b.table.slice(1)" :key="n"><td v-for="(c, m) in r" :key="m"><RichText :text="c" /></td></tr></tbody>
-          </table></div>
-        </template>
+        <TextBlocks :blocks="chapter.blocks" />
       </article>
 
       <article v-else>
         <h1 ref="heading" tabindex="-1">{{ book.name }} instruction reference</h1>
         <p v-if="current" class="none">There is no article called “{{ current }}”.</p>
         <p>{{ book.about }}</p>
+        <p>New to assembly? Start with the <a href="../learn/">course</a>.</p>
         <p>For the other instruction set, see the <a :href="`../${other.path}/`">{{ other.name }} reference</a>.</p>
         <h2>Concepts</h2>
         <ul class="index"><li v-for="c in book.chapters" :key="c.id"><a :href="`#${c.id}`">{{ c.title }}</a></li></ul>

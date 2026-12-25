@@ -1,0 +1,9 @@
+/* The code editor, in the simulator and in the course. */
+.cm-editor { height: 100%; font-size: 13.5px; }
+.cm-editor.cm-focused { outline: none; }
+.cm-editor .cm-scroller { font-family: var(--mono); line-height: 1.55; }
+.cm-editor .cm-content { caret-color: var(--ink); }
+.cm-editor .cm-cursor { border-left-color: var(--ink); }
+.cm-editor .cm-gutters { background: transparent; border: 0; color: var(--muted); }
+.cm-editor .cm-selectionBackground, .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--blue-bg); }
+.cm-editor .cm-tooltip { background: var(--panel); color: var(--ink); border: 1px solid var(--line); }

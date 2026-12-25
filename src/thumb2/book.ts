@@ -22,6 +22,8 @@ export interface Book {
   search(query: string): { chapters: Chapter[]; sections: Section[] }
 }
 export const BOOK: InjectionKey<Book> = Symbol('book')
+/** Where the book is, for pages that link to it from elsewhere. */
+export const BOOK_URL: InjectionKey<string> = Symbol('book url')
 
 export const nameOf = (x: Article): string => (x.id === x.names[0] ? x.id : `${x.names[0]} (NEON)`)
 

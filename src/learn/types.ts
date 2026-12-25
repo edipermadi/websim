@@ -1,0 +1,41 @@
+import type { Block } from '../thumb2/types'
+
+/** An argument for the learner's function. Text and arrays are put in memory and passed as an address. */
+export type Arg = number | string | Word[] | { bytes: number[] } | { label: string }
+/** A word in memory. `to` is the address of another word of the same array, by index. */
+export type Word = number | { to: number }
+
+/** What a function must do with some arguments. */
+export interface Case {
+  args: Arg[]
+  /** The result in r0. */
+  result?: number
+  /** The result in r1, for 64-bit values. */
+  high?: number
+  /** What an argument in memory must hold afterwards, by argument number. */
+  after?: Record<number, string | number[]>
+  output?: string
+}
+/** What a whole program must do, optionally after changing the words at some labels. */
+export interface Trial { set?: Record<string, number>; output?: string; words?: Record<string, number> }
+
+export interface Exercise {
+  id: string
+  title: string
+  task: string
+  hint: string
+  starter: string
+  solution: string
+  /** The function to call; without one, the whole program runs. */
+  call?: string
+  cases?: Case[]
+  trials?: Trial[]
+  /** Show results in hexadecimal. */
+  hex?: boolean
+  /** Instructions the solution must do without, by article id. */
+  avoid?: string[]
+  /** The most bytes the function may take. */
+  bytes?: number
+}
+export interface Lesson { id: string; title: string; goal: string; blocks: Block[]; quiz: [question: string, answer: string][]; exercises: Exercise[] }
+export interface Unit { title: string; lessons: Lesson[] }

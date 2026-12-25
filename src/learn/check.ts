@@ -1,0 +1,141 @@
+import { assemble, type Diagnostic, type Program } from '../core/assembler'
+import { hex } from '../core/bits'
+import { CODE_BASE, Machine, RAM_BASE } from '../core/machine'
+import { THUMB } from '../thumb2/names'
+import type { Arg, Case, Exercise, Trial } from './types'
+
+export interface Result { ok: boolean; text: string }
+export interface Report { ok: boolean; errors: Diagnostic[]; results: Result[] }
+
+const MAX_STEPS = 200_000
+/** Arguments go in the upper half of RAM, away from .data and the stack. */
+const ARGUMENTS = RAM_BASE + 0x8000
+const RETURNED = 0xfffffffe
+const machine = new Machine()
+
+const quote = (s: string) => JSON.stringify(s)
+const bytesOf = (a: Arg, at: number): number[] => {
+  if (typeof a === 'string') return [...new TextEncoder().encode(a), 0]
+  if (Array.isArray(a)) return a.flatMap((w) => { const v = typeof w === 'number' ? w : at + 4 * w.to; return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24] })
+  return typeof a === 'object' && 'bytes' in a ? a.bytes : []
+}
+function describe(a: Arg, asHex: boolean): string {
+  if (typeof a === 'number') return asHex ? `0x${(a >>> 0).toString(16)}` : String(a)
+  if (typeof a === 'string') return quote(a)
+  if (Array.isArray(a)) return `[${a.map((w) => (typeof w === 'number' ? w : `address of word ${w.to}`)).join(', ')}]`
+  return 'bytes' in a ? `bytes [${a.bytes.join(', ')}]` : a.label
+}
+
+/** Runs until the machine stops. Returns what went wrong, or '' if it ended normally. */
+function run(m: Machine): string {
+  let n = 0
+  while (n < MAX_STEPS && m.step()) n++
+  if (!m.stopped) return `it was still running after ${MAX_STEPS.toLocaleString('en')} instructions. Is there a loop that never ends?`
+  return m.stopped.kind === 'exit' ? '' : `it stopped: ${m.stopped.message}`
+}
+
+function checkCase(program: Program, x: Exercise, c: Case): Result {
+  const m = machine
+  const name = x.call!
+  m.load(program)
+  // Registers that are not arguments hold junk, as they would in a real program.
+  for (let k = 0; k < 13; k++) m.r[k] = 0xbad00000 + k * 0x1111
+  let at = ARGUMENTS
+  const places: number[] = []
+  c.args.forEach((a, k) => {
+    if (typeof a === 'number') { m.r[k] = a; places.push(0); return }
+    if (typeof a === 'object' && 'label' in a) { m.r[k] = (program.symbols.get(a.label) ?? 0) | 1; places.push(0); return }
+    const bytes = bytesOf(a, at)
+    m.ram.fill(0xa5, at - 16 - RAM_BASE, at + bytes.length + 16 - RAM_BASE)
+    m.ram.set(bytes, at - RAM_BASE)
+    m.r[k] = at
+    places.push(at)
+    at += (bytes.length + 47) & ~15
+  })
+  m.r[15] = program.symbols.get(name)! & ~1
+  m.thumb = 1
+  const kept = m.r.slice(4, 14)
+  const call = `${name}(${c.args.map((a) => describe(a, !!x.hex)).join(', ')})`
+  const fail = (text: string): Result => ({ ok: false, text: `${call}: ${text}` })
+  const show = (v: number) => (x.hex ? `0x${hex(v)}` : String(v | 0))
+
+  const wrong = run(m)
+  if (wrong) return fail(wrong)
+  if (m.r[15] !== RETURNED) return fail('the program ended inside the function. Return with bx lr instead.')
+  const want: string[] = []
+  if (c.result !== undefined) {
+    const long = c.high !== undefined
+    const text = (lo: number, hi: number) => (long ? `r1 = ${show(hi)}, r0 = ${show(lo)}` : `${show(lo)}`)
+    if (m.r[0] !== c.result >>> 0 || (long && m.r[1] !== c.high! >>> 0)) return fail(`should return ${text(c.result, c.high ?? 0)}, but returned ${text(m.r[0], m.r[1])}.`)
+    want.push(`returns ${text(c.result, c.high ?? 0)}`)
+  }
+  for (const [k, v] of Object.entries(c.after ?? {})) {
+    const expected = bytesOf(v, 0)
+    const got = m.ram.slice(places[+k] - RAM_BASE, places[+k] - RAM_BASE + expected.length)
+    const shown = typeof v === 'string' ? quote(new TextDecoder().decode(got).split('\0')[0]) : `[${[...new Int32Array(got.buffer)].join(', ')}]`
+    if (expected.some((b, n) => b !== got[n])) return fail(`the memory should hold ${describe(v, false)} afterwards, but holds ${shown}.`)
+    want.push(`leaves ${describe(v, false)}`)
+  }
+  if (c.output !== undefined) {
+    if (m.output !== c.output) return fail(`should print ${quote(c.output)}, but printed ${quote(m.output)}.`)
+    want.push(`prints ${quote(c.output)}`)
+  }
+  if (m.r[13] !== kept[9]) return fail(`sp moved by ${(m.r[13] - kept[9]) | 0} bytes. Every push needs a matching pop.`)
+  const lost = [...kept.slice(0, 8)].findIndex((v, k) => v !== m.r[4 + k])
+  if (lost >= 0) return fail(`the result is right, but r${4 + lost} was changed. A function must leave r4-r11 as it found them; r0-r3 and r12 are free to use.`)
+  return { ok: true, text: `${call} ${want.join(' and ')}` }
+}
+
+function checkTrial(program: Program, t: Trial): Result {
+  const m = machine
+  m.load(program)
+  const given = Object.entries(t.set ?? {})
+  const prefix = given.length ? `With ${given.map(([n, v]) => `${n} = ${v}`).join(', ')}: ` : 'The program: '
+  const fail = (text: string): Result => ({ ok: false, text: prefix + text })
+  const place = (label: string) => { const a = program.symbols.get(label); return a !== undefined && a >= RAM_BASE ? a - RAM_BASE : -1 }
+  for (const label of [...given.map(([n]) => n), ...Object.keys(t.words ?? {})]) if (place(label) < 0) return fail(`the label ${label} is missing from .data.`)
+  const memory = new DataView(m.ram.buffer)
+  for (const [label, v] of given) memory.setInt32(place(label), v, true)
+  const wrong = run(m)
+  if (wrong) return fail(wrong)
+  for (const [label, v] of Object.entries(t.words ?? {})) {
+    const got = memory.getInt32(place(label), true)
+    if (got !== v) return fail(`${label} should be ${v}, but is ${got}.`)
+  }
+  if (t.output !== undefined && m.output !== t.output) return fail(`should print ${quote(t.output)}, but printed ${quote(m.output)}.`)
+  return { ok: true, text: prefix + [...Object.entries(t.words ?? {}).map(([n, v]) => `${n} is ${v}`), ...(t.output !== undefined ? [`prints ${quote(t.output)}`] : [])].join(', ') }
+}
+
+/** The instructions in a source, as article ids. */
+function instructions(source: string): Set<string> {
+  const used = new Set<string>()
+  for (const line of source.split('\n')) {
+    const word = /^\s*(?:[\w.$]+:\s*)*([a-z][\w.]*)/i.exec(line.replace(/(@|\/\/).*/, ''))
+    const name = word && THUMB.articleFor(word[1])
+    const article = name && THUMB.lookup(name)
+    if (article) used.add(article.id)
+  }
+  return used
+}
+
+/** Assembles a solution and tries it out. */
+export function check(x: Exercise, source: string): Report {
+  const { program, errors } = assemble(source)
+  if (!program) return { ok: false, errors, results: [] }
+  const results: Result[] = []
+  if (x.call && !program.symbols.has(x.call)) results.push({ ok: false, text: `The label ${x.call} is missing.` })
+  else {
+    for (const c of x.cases ?? []) results.push(checkCase(program, x, c))
+    for (const t of x.trials ?? []) results.push(checkTrial(program, t))
+    const used = instructions(source)
+    for (const n of x.avoid ?? []) if (used.has(n)) results.push({ ok: false, text: `This exercise is about doing it without ${n}.` })
+    if (x.bytes && x.call) {
+      // Constants that the assembler places after the code belong to no line, and do not count.
+      const start = program.symbols.get(x.call)! & ~1
+      const last = Math.max(...[...program.lineOf.keys()].filter((a) => a < RAM_BASE))
+      const size = last - start + (program.code[last - CODE_BASE + 1] >= 0xe8 ? 4 : 2)
+      results.push(size <= x.bytes ? { ok: true, text: `${size} bytes of code` } : { ok: false, text: `The function takes ${size} bytes; the goal is ${x.bytes} or fewer.` })
+    }
+  }
+  return { ok: results.every((r) => r.ok), errors: [], results }
+}

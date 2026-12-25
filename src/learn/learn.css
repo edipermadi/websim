@@ -1,0 +1,35 @@
+.place { margin: 0; color: var(--muted); }
+.tick { color: var(--green); font-weight: 600; margin-left: 6px; }
+.lessons { padding-left: 28px; margin: 6px 0; }
+.lessons li { margin: 8px 0; }
+.lessons a { font-weight: 600; }
+.count { color: var(--muted); margin-left: 10px; }
+
+details { margin: 6px 0; max-width: 68ch; }
+summary { cursor: pointer; width: fit-content; }
+details > p { margin: 4px 0 10px 16px; }
+
+.exercise { padding: 14px 0 18px; border-top: 1px solid var(--line); }
+.exercise h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.exercise details { max-width: none; }
+.solved { margin-left: 10px; padding: 1px 8px; border-radius: 3px; background: var(--green-bg); color: var(--green); font-size: 14px; }
+.box { margin: 8px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.box:focus-within { border-color: var(--green); }
+.box .cm-editor { height: auto; max-height: 520px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+button { font: inherit; border: 0; cursor: pointer; }
+.button { min-height: 34px; }
+.plain { padding: 0; background: none; color: var(--green); text-decoration: underline; }
+
+.report { margin: 10px 0; padding: 0 14px; border-left: 3px solid var(--green); }
+.report.bad { border-color: var(--red); }
+.report h4 { margin: 0; font-size: 15px; font-weight: 600; }
+.good h4 { color: var(--green); }
+.bad h4 { color: var(--red); }
+.report ul { list-style: none; padding: 0; margin: 4px 0; }
+.report li { overflow-wrap: anywhere; }
+.report b { color: var(--green); }
+.report .wrong b { color: var(--red); }
+
+/* There is no search box here, so the list of lessons is only on the first page of a small screen. */
+@media (max-width: 860px) { nav { display: none; } }
