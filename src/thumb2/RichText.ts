@@ -1,0 +1,24 @@
+import { h, type FunctionalComponent, type VNodeChild } from 'vue'
+import { lookup } from './names'
+
+/** Renders the article markup: `code`, [[name]] and [[name|text]]. */
+export const RichText: FunctionalComponent<{ text: string }> = ({ text }) =>
+  text.split(/(`[^`]*`|\[\[[^\]]+\]\])/).map((part): VNodeChild => {
+    if (part[0] === '`') return h('code', part.slice(1, -1))
+    const link = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(part)
+    if (!link) return part
+    const target = lookup(link[1])
+    const chapter = target && 'blocks' in target
+    const label = link[2] ?? (chapter ? target.title : link[1])
+    return h('a', { href: `#${link[1]}` }, chapter || link[2] ? label : h('code', label))
+  })
+RichText.props = ['text']
+
+/** Assembly source with comments and mnemonics marked. */
+export const Code: FunctionalComponent<{ source: string }> = ({ source }) =>
+  h('pre', { class: 'code', tabindex: 0 }, source.replace(/\n$/, '').split('\n').flatMap((line, k): VNodeChild[] => {
+    const [, body, comment] = /^([^@]*)(@.*)?$/.exec(line)!
+    const m = /^(\s*(?:[\w.$]+:)?\s*)([.\w]+)?(.*)$/.exec(body)!
+    return [k ? '\n' : '', m[1], m[2] ? h(m[2][0] === '.' ? 'i' : 'b', m[2]) : '', m[3], comment ? h('span', { class: 'comment' }, comment) : '']
+  }))
+Code.props = ['source']

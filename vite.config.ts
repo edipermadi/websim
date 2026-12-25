@@ -6,6 +6,6 @@ export default defineConfig({
   base: './',
   // Each simulator is its own page; the root page lists them.
   appType: 'mpa',
-  build: { rolldownOptions: { input: ['index.html', 'arm-v7/index.html'] } },
+  build: { rolldownOptions: { input: ['index.html', 'arm-v7/index.html', 'arm-v7/thumb-2/index.html'] } },
   plugins: [vue()],
 })

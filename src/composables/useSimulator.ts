@@ -6,6 +6,7 @@ import { CODE_BASE, Machine, RAM_BASE } from '../core/machine'
 import { decode } from '../core/decoder'
 import { decodeArm } from '../core/decoder-arm'
 import { examples } from '../examples'
+import { programFromHash, programHash } from '../share'
 
 const STORAGE_KEY = 'websim.source'
 const OUTPUT_LIMIT = 200_000
@@ -65,9 +66,16 @@ function build(): void {
   if (result.program) reset()
 }
 
+/** Shows a program and saves it for the next visit. */
 function setSource(text: string, immediate = false): void {
-  source.value = text
   try { localStorage.setItem(STORAGE_KEY, text) } catch { /* storage may be blocked */ }
+  // The address may still hold a linked program, which would win over the saved one on reload.
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search)
+  show(text, immediate)
+}
+
+function show(text: string, immediate: boolean): void {
+  source.value = text
   clearTimeout(debounce)
   debounce = 0
   if (immediate) build()
@@ -231,36 +239,17 @@ const status = computed<{ kind: string; text: string }>(() => {
   return machine.executed ? { kind: 'paused', text: 'Paused' } : { kind: 'ready', text: 'Ready' }
 })
 
-async function pipe(bytes: Uint8Array, stream: CompressionStream | DecompressionStream): Promise<Uint8Array> {
-  const body = new Blob([bytes as BlobPart]).stream().pipeThrough(stream as ReadableWritablePair<Uint8Array, Uint8Array<ArrayBuffer>>)
-  return new Uint8Array(await new Response(body).arrayBuffer())
-}
-
-/** A link that carries the whole program in its fragment, which is never sent to a server. */
-async function shareUrl(): Promise<string> {
-  const packed = await pipe(new TextEncoder().encode(source.value), new CompressionStream('deflate-raw'))
-  let s = ''
-  for (const b of packed) s += String.fromCharCode(b)
-  const code = btoa(s).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
-  return `${location.origin}${location.pathname}#code=${code}`
-}
-
-async function sourceFromUrl(): Promise<string | null> {
-  const m = /^#code=([\w-]+)$/.exec(location.hash)
-  if (!m) return null
-  try {
-    const packed = Uint8Array.from(atob(m[1].replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0))
-    return new TextDecoder().decode(await pipe(packed, new DecompressionStream('deflate-raw')))
-  } catch {
-    return null
-  }
-}
+const shareUrl = async (): Promise<string> => `${location.origin}${location.pathname}${await programHash(source.value)}`
 
 async function init(): Promise<void> {
-  let text = await sourceFromUrl()
-  // Drop the fragment so that later edits are not lost to it on reload.
-  if (text !== null) history.replaceState(null, '', location.pathname + location.search)
-  if (text === null) try { text = localStorage.getItem(STORAGE_KEY) } catch { /* storage may be blocked */ }
+  const linked = await programFromHash(location.hash)
+  if (linked !== null) {
+    // Leave the visitor's own saved program alone until they edit this one.
+    show(linked, true)
+    return
+  }
+  let text: string | null = null
+  try { text = localStorage.getItem(STORAGE_KEY) } catch { /* storage may be blocked */ }
   setSource(text ?? examples[0].source, true)
 }
 

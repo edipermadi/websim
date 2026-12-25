@@ -67,7 +67,7 @@ const LAYOUTS = `
 11110i10o100iiii0iiiddddiiiiiiii
 11110i10o0o0nnnn0iiiddddiiiiiiii
 111100110110nnnn0bbbddddbb0eeeee
-111100111o00nnnn0bbbddddbb0wwwww
+111100111100nnnn0bbbddddbb0wwwww
 111100110100nnnn0bbbddddbb0wwwww
 11110011o0y0nnnn0iiiddddii0fffff
 1111001110101111100000001111iiii
@@ -78,6 +78,7 @@ const LAYOUTS = `
 11110011111011111000ddddxxxxxxxx
 111101111111iiii1010iiiiiiiiiiii
 11110siiiiiiiiii11j1jiiiiiiiiiii
+11110siiiiiiiiii11j0jiiiiiiiiiii
 11110siiiiiiiiii10j1jiiiiiiiiiii
 11110scccciiiiii10j0jiiiiiiiiiii
 1111100oUoo11111ttttiiiiiiiiiiii

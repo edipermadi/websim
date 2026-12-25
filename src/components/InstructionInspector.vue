@@ -5,6 +5,7 @@ import { COND_NAMES, hex } from '../core/bits'
 import { disassemble } from '../core/disasm'
 import { fieldsOf } from '../core/fields'
 import { describeOp } from '../reference'
+import { articleFor } from '../thumb2/names'
 
 const { machine, tick, program } = useSimulator()
 
@@ -28,7 +29,7 @@ const info = computed(() => {
   }))
   const halves = i.size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields]
   return {
-    pc, text, halves, form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op),
+    pc, text, halves, form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op), article: i.arm ? null : articleFor(text.mnemonic),
     cond: cond === 14 ? null : { name: COND_NAMES[cond], pass: machine.passed(cond) },
   }
 })
@@ -43,6 +44,7 @@ const info = computed(() => {
       </div>
       <p class="ins-about">
         {{ info.about }}.
+        <a v-if="info.article" :href="`./thumb-2/#${info.article}`" target="_blank">Read more</a>
         <span v-if="info.cond" :class="info.cond.pass ? 'pass' : 'skip'">Condition {{ info.cond.name }} is {{ info.cond.pass ? 'true' : 'false, so it does nothing' }}.</span>
       </p>
       <div class="bits">

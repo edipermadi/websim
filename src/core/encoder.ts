@@ -458,6 +458,7 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
       }
       if (popcount(list) === 1) {
         const rt = 31 - Math.clz32(list)
+        if (rt === 13 || (rt === 15 && base === 'push')) fail(`${rt === 13 ? 'sp' : 'pc'} cannot be in the list of "${base}"`)
         return base === 'push' ? wide(0xf84d, (rt << 12) | 0xd04) : wide(0xf85d, (rt << 12) | 0xb04)
       }
       return multiple(base === 'pop', base === 'push', true, 13, list)
