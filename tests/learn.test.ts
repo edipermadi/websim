@@ -121,7 +121,7 @@ describe('course', () => {
   })
   it('bug hunts fail in a way that can be stepped through', () => {
     const hunts = EXERCISES.filter((x) => x.id.startsWith('hunt-'))
-    expect(hunts).toHaveLength(7)
+    expect(hunts).toHaveLength(9)
     for (const x of hunts) for (const r of check(x, x.starter).results) expect(!!r.program, `${x.id}: ${r.text}`).toBe(!r.ok)
     // These are said to work for some inputs, and to run forever.
     const starts = (id: string) => check(exercise(id), exercise(id).starter).results

@@ -7,6 +7,7 @@ export type Word = number | { to: number }
 
 /** What a function must do with some arguments. */
 export interface Case {
+  /** The first four go in r0-r3, and numbers after that on the stack. */
   args: Arg[]
   /** The result in r0. */
   result?: number

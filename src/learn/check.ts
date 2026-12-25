@@ -4,7 +4,7 @@ import { Machine, RAM_BASE } from '../core/machine'
 import { ARM } from '../arm/book'
 import type { Book } from '../thumb2/book'
 import { THUMB } from '../thumb2/names'
-import { junk, reproduceCase, reproduceTrial } from './reproduce'
+import { junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
 import type { Arg, Case, Exercise, Trial } from './types'
 
 export interface Result { ok: boolean; text: string; /** For a failure: a program that shows it in the simulator. */ program?: string }
@@ -47,9 +47,13 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   m.load(program)
   // Registers that are not arguments hold junk, as they would in a real program.
   for (let k = 0; k < 13; k++) m.r[k] = junk(k)
+  const onStack = c.args.slice(4) as number[]
+  m.r[13] -= stackSpace(onStack.length)
+  const stack = new DataView(m.ram.buffer, m.r[13] - RAM_BASE)
+  onStack.forEach((v, k) => stack.setInt32(4 * k, v, true))
   let at = ARGUMENTS
   const places: number[] = []
-  c.args.forEach((a, k) => {
+  c.args.slice(0, 4).forEach((a, k) => {
     if (typeof a === 'number') { m.r[k] = a; places.push(0); return }
     if (typeof a === 'object' && 'label' in a) { m.r[k] = addressOf(program, a.label) | (isArm(program, a.label) ? 0 : 1); places.push(0); return }
     const bytes = bytesOf(a, at)
