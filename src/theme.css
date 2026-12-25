@@ -20,6 +20,10 @@
   --mono: 'IBM Plex Mono', ui-monospace, monospace;
   --sans: 'IBM Plex Sans Condensed', system-ui, sans-serif;
 }
+/* A theme chosen on the page; see theme.ts. These must be rules, not a style set by script: for older browsers
+   the build replaces light-dark() with variables that it sets wherever the CSS sets color-scheme. */
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--ink); font: 15px/1.4 var(--sans); }

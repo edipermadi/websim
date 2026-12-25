@@ -147,5 +147,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
   .lanes { gap: 0 2px; }
   .fregs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); }
   button, select, input { min-height: 38px; }
+  .controls.end { width: 100%; flex-wrap: nowrap; }
+  .controls.end select { flex: 1 1 0; min-width: 0; }
+  .controls.end button { flex: none; }
   .controls button { padding: 4px 9px; }
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { programHash } from '../share'
+import ThemeSelect from '../components/ThemeSelect.vue'
 import BitDiagram from './BitDiagram.vue'
 import { ARTICLES, AVAILABILITY, CHAPTERS, SECTIONS, anchor, encodingOf, exampleSource, lookup, nameOf, runExample, search } from './index'
 import { Code, RichText } from './RichText'
@@ -72,6 +73,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
     <a class="home" href="#">Thumb-2 reference</a>
     <input ref="searchBox" v-model="query" type="search" aria-label="Search the reference" placeholder="Search (press /)" @keydown.enter="openFirst" />
     <a class="sim" href="../">ARM v7 simulator</a>
+    <ThemeSelect />
   </header>
   <div class="layout" :class="{ searching: query.trim() }">
     <nav aria-label="Contents">

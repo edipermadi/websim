@@ -7,6 +7,7 @@ import MemoryView from './components/MemoryView.vue'
 import ReferenceView from './components/ReferenceView.vue'
 import RegisterPanel from './components/RegisterPanel.vue'
 import StackView from './components/StackView.vue'
+import ThemeSelect from './components/ThemeSelect.vue'
 import { SPEEDS, useSimulator } from './composables/useSimulator'
 import { examples } from './examples'
 
@@ -90,6 +91,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <option v-for="e in examples" :key="e.id" :value="e.id">{{ e.title }}</option>
       </select>
       <button type="button" @click="share">{{ shareLabel }}</button>
+      <ThemeSelect />
     </div>
   </header>
 

@@ -1,5 +1,6 @@
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
+import { EARLY_SCRIPT } from './src/theme'
 
 export default defineConfig({
   // Relative asset paths work under any GitHub Pages project path.
@@ -7,5 +8,9 @@ export default defineConfig({
   // Each simulator is its own page; the root page lists them.
   appType: 'mpa',
   build: { rolldownOptions: { input: ['index.html', 'arm-v7/index.html', 'arm-v7/thumb-2/index.html'] } },
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    // Applies a saved theme before the first paint, so that pages do not flash in the wrong colours.
+    { name: 'early-theme', transformIndexHtml: () => [{ tag: 'script', children: EARLY_SCRIPT, injectTo: 'head-prepend' }] },
+  ],
 })
