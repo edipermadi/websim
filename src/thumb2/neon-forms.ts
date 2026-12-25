@@ -31,20 +31,21 @@ export function neonForms(name: string): Form[] {
   })
 }
 
-/** The fields of a NEON instruction in Thumb state. */
-export function neonFields(raw: number): Field[] | null {
+/** The fields of a NEON instruction. */
+export function neonFields(raw: number, arm = false): Field[] | null {
   const top = raw >>> 24
-  const memory = top === 0xf9
+  const memory = top === (arm ? 0xf4 : 0xf9)
   const core = top === 0xee
-  if (!memory && !core && (top & 0xef) !== 0xef) return null
+  if (!memory && !core && (arm ? (top & 0xfe) !== 0xf2 : (top & 0xef) !== 0xef)) return null
   // The table uses the ARM-state layout, which has U in bit 24 instead of 28.
-  const word = memory ? raw : (0xf2000000 | (raw & 0x10000000) >>> 4 | raw & 0xffffff) >>> 0
+  const word = memory || arm ? raw : (0xf2000000 | (raw & 0x10000000) >>> 4 | raw & 0xffffff) >>> 0
   const names: string[] = Array(32).fill('')
   const put = (name: string, high: number, low = high) => { for (let k = low; k <= high; k++) names[k] = name }
   if (core) {
     // Transfers between a core register and one lane, or every lane.
     const every = (raw & 0x900000) === 0x800000
     const read = (raw & 0x100000) !== 0
+    if (arm) put('cond', 31, 28)
     put('Rt', 15, 12)
     put(read ? 'Vn' : 'Vd', 19, 16)
     put(read ? 'N' : 'D', 7)
@@ -86,7 +87,7 @@ export function neonFields(raw: number): Field[] | null {
     if (e.form === 'S') put('Q', 24)
     else if (!e.dOnly && OPERANDS[e.form][0] === 'V') put('Q', 6)
   }
-  if (!memory && !core) { names[28] = names[24]; names[24] = '' }
+  if (!memory && !core && !arm) { names[28] = names[24]; names[24] = '' }
   const fields: Field[] = []
   for (let k = 31; k >= 0; k--) {
     const bit = String((raw >>> k) & 1)

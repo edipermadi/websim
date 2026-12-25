@@ -3,20 +3,16 @@ import { hex } from '../core/bits'
 import { fieldsOf } from '../core/fields'
 import { Machine } from '../core/machine'
 import { formatFloat } from '../core/vfp'
-import { CHAPTERS } from './chapters'
 import { neonFields } from './neon-forms'
-import { SECTIONS } from './names'
-import { HEADERS, type Article, type Availability, type Chapter, type Form, type Section } from './types'
+import { ARM_HEADER, HEADERS, type Article, type Availability, type Form } from './types'
 
-export { CHAPTERS }
-export * from './names'
 export const AVAILABILITY: Record<Availability, string> = {
   base: 'All ARMv7 CPUs', dsp: 'ARMv7E-M (Cortex-M4, M7) and ARMv7-A', fp: 'CPUs with an FPU (Cortex-M4, M7, A15)',
   fpv5: 'CPUs with FPv5 (Cortex-M7)', m: 'ARMv7-M (Cortex-M3, M4, M7) in this simulator', a: 'ARMv7-A', neon: 'ARMv7-A CPUs with NEON (Cortex-A15)',
 }
 
 export interface BitField { text: string; /** Bits wide. */ width: number; fixed: boolean; name: string }
-export interface Encoding { size: 2 | 4; halves: BitField[][]; error?: string }
+export interface Encoding { size: 2 | 4; /** In ARM state: whether the instruction can have a condition. */ conditional: boolean; halves: BitField[][]; error?: string }
 
 /** Fields whose value is part of the opcode, so the diagram shows their bits instead of a name. */
 const OPCODE_FIELDS = new Set(['', 'op', 'o', 'L', 'B', 'z', 'sz', 'P'])
@@ -29,7 +25,7 @@ function labelFor(name: string, bits: string, [syntax, , , rename]: Form): strin
   if (name === 'S') return /\{s\}/.test(syntax) ? name : ''
   if (name === 'W') return operands.includes('{!}') ? name : ''
   if (name === 'U') return /±|label/.test(operands) ? name : ''
-  if (name === 'shift') return operands.includes('shift #') ? name : ''
+  if (name === 'shift') return /shift (#|Rs)/.test(operands) ? name : ''
   if (name === 'imm') return /[#=]|label|option/.test(operands) ? name : ''
   if (/^R[dnmatsD]/.test(name)) {
     const both = /\bR(dn|dm)\b/.exec(operands)
@@ -40,19 +36,24 @@ function labelFor(name: string, bits: string, [syntax, , , rename]: Form): strin
   return name
 }
 
-export function encodingOf(x: Article, form: Form): Encoding {
+/** The lines that select the CPU for an article's code. */
+const headerOf = (x: Article, arm: boolean) => (!arm ? HEADERS[x.on] : x.on === 'fp' || x.on === 'neon' ? HEADERS.neon.replace('.thumb\n', '') : ARM_HEADER)
+
+export function encodingOf(x: Article, form: Form, arm = false): Encoding {
   const sample = form[1]
-  let r = assemble(`${HEADERS[x.on]}${sample}\n`)
-  if (r.errors.length && x.on === 'base') r = assemble(`${HEADERS.a}${sample}\n`)
-  if (r.errors.length && x.on === 'fp') r = assemble(`${HEADERS.fpv5}${sample}\n`)
-  if (!r.program) return { size: 2, halves: [], error: r.errors[0]?.message }
+  let r = assemble(`${headerOf(x, arm)}${sample}\n`)
+  if (arm) { /* there is only one encoding */ } else if (r.errors.length && x.on === 'base') r = assemble(`${HEADERS.a}${sample}\n`)
+  if (!arm && r.errors.length && x.on === 'fp') r = assemble(`${HEADERS.fpv5}${sample}\n`)
+  if (!r.program) return { size: 2, halves: [], conditional: false, error: r.errors[0]?.message }
   const c = r.program.code
   const first = c[0] | (c[1] << 8)
-  const size = first >>> 11 >= 0x1d ? 4 : 2
-  const raw = size === 4 ? first * 65536 + (c[2] | (c[3] << 8)) : first
-  const vector = x.on === 'neon' ? neonFields(raw) : null
-  const fields = (vector ?? fieldsOf(raw, size) ?? []).map((f) => {
-    const name = vector ? (form[3]?.[f.name] ?? f.name) : labelFor(f.name, f.bits, form)
+  const size = arm || first >>> 11 >= 0x1d ? 4 : 2
+  const second = c[2] | (c[3] << 8)
+  const raw = arm ? second * 65536 + first : size === 4 ? first * 65536 + second : first
+  const vector = x.on === 'neon' ? neonFields(raw, arm) : null
+  const fields = (vector ?? fieldsOf(raw, size, arm) ?? []).map((f) => {
+    // The value 1111 is not a condition but part of the opcode.
+    const name = f.name === 'cond' && f.bits === '1111' ? '' : vector ? (form[3]?.[f.name] ?? f.name) : labelFor(f.name, f.bits, form)
     return { text: name || f.bits, width: f.bits.length, fixed: !name, name, high: f.high }
   }).reduce<(BitField & { high: number })[]>((all, f) => {
     // Join neighbouring fixed bits, but not across the two halfwords.
@@ -60,14 +61,14 @@ export function encodingOf(x: Article, form: Form): Encoding {
     if (last?.fixed && f.fixed && f.high !== 15) { last.text += f.text; last.width += f.width } else all.push(f)
     return all
   }, [])
-  return { size, halves: size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields] }
+  return { size, conditional: fields[0]?.name === 'cond', halves: size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields] }
 }
 
 /** The example as a complete program. */
-export function exampleSource(x: Article): string {
+export function exampleSource(x: Article, arm = false): string {
   const lines = x.example.split('\n').map((l) => (/^(\w+:|\.|@)/.test(l) ? l : `        ${l}`))
   const exit = /svc +#0\b/.test(x.example) ? '' : '        svc #0\n'
-  return `${x.example.startsWith('.cpu') ? '' : HEADERS[x.on]}${lines.join('\n')}\n${exit}`
+  return `${x.example.startsWith('.cpu') ? '' : headerOf(x, arm)}${lines.join('\n')}\n${exit}`
 }
 
 export interface Outcome { registers: [string, string][]; flags: string; output: string; message: string; ok: boolean }
@@ -106,15 +107,4 @@ export function runExample(source: string, show = ''): Outcome {
   const ge = (m.apsr >>> 16) & 15
   const flags = `N=${bit(31)} Z=${bit(30)} C=${bit(29)} V=${bit(28)}${bit(27) ? ' Q=1' : ''}${ge ? ` GE=${ge.toString(2).padStart(4, '0')}` : ''}`
   return { registers, flags, output: m.output, message: m.stopped?.message ?? '', ok: m.stopped?.kind === 'exit' }
-}
-
-export function search(query: string): { chapters: Chapter[]; sections: Section[] } {
-  const q = query.trim().toLowerCase()
-  if (!q) return { chapters: CHAPTERS, sections: SECTIONS }
-  const named = SECTIONS.map((s) => ({ title: s.title, articles: s.articles.filter((x) => x.names.some((n) => n.includes(q)) || x.title.toLowerCase().includes(q)) })).filter((s) => s.articles.length)
-  // A directive such as .word is found through the tables that list it.
-  const lists = (c: Chapter) => q.length > 1 && c.blocks.some((b) => typeof b === 'object' && 'table' in b && b.table.some((r) => (r[0].match(/\.\w+/g) ?? []).some((d) => d.startsWith(q[0] === '.' ? q : `.${q}`))))
-  const chapters = CHAPTERS.filter((c) => c.title.toLowerCase().includes(q) || c.id.includes(q) || lists(c))
-  if (named.length || chapters.length) return { chapters, sections: named }
-  return { chapters, sections: SECTIONS.map((s) => ({ title: s.title, articles: s.articles.filter((x) => x.about.toLowerCase().includes(q)) })).filter((s) => s.articles.length) }
 }

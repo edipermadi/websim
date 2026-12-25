@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { programHash } from '../share'
 import ThemeSelect from '../components/ThemeSelect.vue'
 import BitDiagram from './BitDiagram.vue'
-import { ARTICLES, AVAILABILITY, CHAPTERS, SECTIONS, anchor, encodingOf, exampleSource, lookup, nameOf, runExample, search } from './index'
+import { AVAILABILITY, encodingOf, exampleSource, runExample } from './index'
+import { BOOK, nameOf } from './book'
 import { Code, RichText } from './RichText'
 
+const book = inject(BOOK)!
+const { anchor, lookup, search } = book
+const other = book.arm ? { name: 'Thumb-2', path: 'thumb-2' } : { name: 'ARM', path: 'arm' }
 const query = ref('')
 const current = ref('')
 const heading = ref<HTMLElement>()
@@ -14,11 +18,11 @@ const found = computed(() => search(query.value))
 const page = computed(() => (current.value ? lookup(current.value) : undefined))
 const article = computed(() => (page.value && 'forms' in page.value ? page.value : null))
 const chapter = computed(() => (page.value && 'blocks' in page.value ? page.value : null))
-const encodings = computed(() => article.value?.forms.map((f) => ({ syntax: f[0], limits: f[2], ...encodingOf(article.value!, f) })) ?? [])
+const encodings = computed(() => article.value?.forms.map((f) => ({ syntax: f[0], limits: f[2], ...encodingOf(article.value!, f, book.arm) })) ?? [])
 const syntax = computed(() => [...new Set(encodings.value.map((e) => e.syntax))].join('\n'))
 const example = computed(() => {
   if (!article.value?.example) return null
-  const source = exampleSource(article.value)
+  const source = exampleSource(article.value, book.arm)
   return { source, ...runExample(source, article.value.show) }
 })
 const link = ref('')
@@ -37,7 +41,7 @@ watch(chapter, async (c) => {
   if (chapter.value === c) programs.value = links
 }, { immediate: true })
 /** Neighbours in reading order. */
-const order = [...CHAPTERS.map((c) => c.id), ...ARTICLES.map((x) => x.id)]
+const order = [...book.chapters.map((c) => c.id), ...book.articles.map((x) => x.id)]
 const beside = computed(() => {
   const at = page.value ? order.indexOf(page.value.id) : -1
   const entry = (id: string | undefined) => { const p = id && lookup(id); return p ? { id: p.id, label: 'names' in p ? nameOf(p) : p.title } : null }
@@ -46,7 +50,7 @@ const beside = computed(() => {
 
 function route() {
   current.value = decodeURIComponent(location.hash.slice(1))
-  document.title = `${article.value ? `${nameOf(article.value)}: ${article.value.title}` : chapter.value ? chapter.value.title : 'Thumb-2 instruction reference'}${page.value ? ' | Thumb-2 reference' : ''}`
+  document.title = `${article.value ? `${nameOf(article.value)}: ${article.value.title}` : chapter.value ? chapter.value.title : `${book.name} instruction reference`}${page.value ? ` | ${book.name} reference` : ''}`
 }
 function navigate() {
   query.value = ''
@@ -70,7 +74,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
 
 <template>
   <header>
-    <a class="home" href="#">Thumb-2 reference</a>
+    <a class="home" href="#">{{ book.name }} reference</a>
     <input ref="searchBox" v-model="query" type="search" aria-label="Search the reference" placeholder="Search (press /)" @keydown.enter="openFirst" />
     <a class="sim" href="../">ARM v7 simulator</a>
     <ThemeSelect />
@@ -91,7 +95,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
     <main>
       <article v-if="article" :key="article.id">
         <h1 ref="heading" tabindex="-1"><code v-for="n in article.names" :key="n" :class="{ chosen: article.names.length > 1 && n === current.toLowerCase() }">{{ n }}</code></h1>
-        <p class="title">{{ article.title }}<span>{{ AVAILABILITY[article.on] }}</span></p>
+        <p class="title">{{ article.title }}<span>{{ article.since ?? AVAILABILITY[article.on] }}</span></p>
         <p class="about"><RichText :text="article.about" /></p>
 
         <h2>Syntax</h2>
@@ -123,7 +127,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
 
         <h2>Encodings</h2>
         <section v-for="(e, k) in encodings" :key="k" class="encoding">
-          <p class="syntax"><code>{{ e.syntax }}</code><span>{{ e.size * 8 }}-bit</span></p>
+          <p class="syntax"><code>{{ e.syntax }}</code><span>{{ !book.arm ? `${e.size * 8}-bit` : e.conditional ? 'Can be conditional' : 'Always runs' }}</span></p>
           <p v-if="e.limits" class="limits"><RichText :text="e.limits" /></p>
           <BitDiagram :halves="e.halves" />
         </section>
@@ -151,12 +155,13 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
       </article>
 
       <article v-else>
-        <h1 ref="heading" tabindex="-1">Thumb-2 instruction reference</h1>
+        <h1 ref="heading" tabindex="-1">{{ book.name }} instruction reference</h1>
         <p v-if="current" class="none">There is no article called “{{ current }}”.</p>
-        <p>Every core, DSP, floating-point and NEON instruction, with its encodings and, for nearly all, an example you can run. The bit diagrams and results come from the simulator itself.</p>
+        <p>{{ book.about }}</p>
+        <p>For the other instruction set, see the <a :href="`../${other.path}/`">{{ other.name }} reference</a>.</p>
         <h2>Concepts</h2>
-        <ul class="index"><li v-for="c in CHAPTERS" :key="c.id"><a :href="`#${c.id}`">{{ c.title }}</a></li></ul>
-        <template v-for="s in SECTIONS" :key="s.title">
+        <ul class="index"><li v-for="c in book.chapters" :key="c.id"><a :href="`#${c.id}`">{{ c.title }}</a></li></ul>
+        <template v-for="s in book.sections" :key="s.title">
           <h2>{{ s.title }}</h2>
           <dl class="listing"><template v-for="x in s.articles" :key="x.id"><dt><a v-for="n in x.names" :key="n" :href="`#${anchor(x, n)}`"><code>{{ n }}</code></a></dt><dd>{{ x.title }}</dd></template></dl>
         </template>

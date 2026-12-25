@@ -1,9 +1,10 @@
-import { h, type FunctionalComponent, type VNodeChild } from 'vue'
-import { lookup, nameOf } from './names'
+import { h, inject, type FunctionalComponent, type VNodeChild } from 'vue'
+import { BOOK, nameOf } from './book'
 
 /** Renders the article markup: `code`, **strong**, [[name]] and [[name|text]]. */
-export const RichText: FunctionalComponent<{ text: string }> = ({ text }) =>
-  text.split(/(`[^`]*`|\*\*[^*]+\*\*|\[\[[^\]]+\]\])/).map((part): VNodeChild => {
+export const RichText: FunctionalComponent<{ text: string }> = ({ text }) => {
+  const { lookup } = inject(BOOK)!
+  return text.split(/(`[^`]*`|\*\*[^*]+\*\*|\[\[[^\]]+\]\])/).map((part): VNodeChild => {
     if (part[0] === '`') return h('code', part.slice(1, -1))
     if (part.startsWith('**')) return h('strong', part.slice(2, -2))
     const link = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(part)
@@ -13,6 +14,7 @@ export const RichText: FunctionalComponent<{ text: string }> = ({ text }) =>
     const label = link[2] ?? (!target ? link[1] : 'blocks' in target ? target.title : target.id === link[1] ? nameOf(target) : link[1])
     return h('a', { href: `#${link[1]}` }, chapter || link[2] ? label : h('code', label))
   })
+}
 RichText.props = ['text']
 
 /** Assembly source with comments and mnemonics marked. */

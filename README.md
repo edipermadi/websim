@@ -9,7 +9,7 @@ Built with TypeScript and Vue 3, and deployed as a static site on GitHub Pages.
 
 This is the first of several planned simulators, one per architecture. `index.html` is the page that lists them, and this one is served from `arm-v7/`.
 
-A Thumb-2 instruction reference is served from `arm-v7/thumb-2/`: one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; encodings and example results are computed by the simulator core.
+Two instruction references come with it: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
 ## Features
 

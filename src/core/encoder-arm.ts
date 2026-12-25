@@ -198,6 +198,8 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
       count(store ? 3 : 2)
       const a = address(store ? 2 : 1)
       if (a.literal || a.wback || a.rm >= 0 || a.offset) fail(`"${base}" takes [Rn] with no offset in ARM state`)
+      noPC(reg(0), a.rn)
+      if (store) noPC(reg(1))
       const size = base.endsWith('b') ? 0x00400000 : base.endsWith('h') ? 0x00600000 : 0
       if (!store) return out(0x01900f9f | size | (a.rn << 16) | (reg(0) << 12))
       if (reg(0) === reg(1) || reg(0) === a.rn) fail('The status register must differ from the other registers')
@@ -206,6 +208,7 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     case 'ldrexd': case 'strexd': {
       const { rt, rt2, rn, status } = exclusivePair(base, ops, env)
       if (rt % 2 || rt >= 14 || rt2 !== rt + 1) fail(`"${base}" needs an even register and the one after it in ARM state`)
+      noPC(rn, status)
       return out(base === 'ldrexd' ? 0x01b00f9f | (rn << 16) | (rt << 12) : 0x01a00f90 | (rn << 16) | (status << 12) | rt)
     }
     case 'swp': case 'swpb': {
@@ -292,6 +295,7 @@ export function encodeArm(m: Mnemonic, ops: string[], env: EncodeEnv): number[] 
     const name = user ? base.slice(0, -1) : base
     const load = name[0] === 'l'
     const rt = reg(0)
+    if (name.endsWith('b') || base === 'ldrt') noPC(rt)
     const op = 0x04000000 | (name.endsWith('b') ? 1 << 22 : 0) | (load ? 1 << 20 : 0) | (rt << 12)
     if (ops[1]?.[0] === '=') {
       if (base !== 'ldr') fail('Only ldr supports "=value"')

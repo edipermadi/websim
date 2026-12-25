@@ -9,9 +9,11 @@ import { fieldsOf } from '../src/core/fields'
 import { SYSREGS } from '../src/core/sysregs'
 import { CFSR, EXCEPTION_NAMES } from '../src/core/system'
 import { ENTRIES } from '../src/core/neon-table'
-import { ARTICLES, CHAPTERS, anchor, articleFor, encodingOf, exampleSource, lookup, runExample, search } from '../src/thumb2'
+import { encodingOf, exampleSource, runExample } from '../src/thumb2'
+import { THUMB } from '../src/thumb2/names'
 import { HEADERS, type Block } from '../src/thumb2/types'
 
+const { articles: ARTICLES, chapters: CHAPTERS, anchor, articleFor, lookup, search } = THUMB
 const text = (b: Block): string => (typeof b === 'string' ? b : 'table' in b ? b.table.flat().join(' ') : 'list' in b ? b.list.join(' ') : '')
 const accepts = (cpu: string, sample: string) => !assemble(`${cpu}${sample}\n`).errors.length
 

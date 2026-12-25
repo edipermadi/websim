@@ -9,4 +9,5 @@ li > a { display: block; padding: 14px 16px; background: var(--panel); border: 1
 li > a:hover { border-color: var(--green); }
 li strong { font-size: 18px; font-weight: 600; color: var(--green); }
 .more { padding-left: 16px; }
+.more { display: flex; flex-wrap: wrap; gap: 4px 20px; }
 .more a { color: var(--green); }

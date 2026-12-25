@@ -21,6 +21,8 @@ export interface Article {
   see: string[]
   /** NEON registers to list in the result, such as `q0.s16`; an x type is hexadecimal. */
   show: string
+  /** Which CPUs have it, if `on` does not say enough. */
+  since?: string
 }
 export interface Section { title: string; articles: Article[] }
 
@@ -32,7 +34,10 @@ export const HEADERS: Record<Availability, string> = {
   fp: '.cpu cortex-m4\n.fpu fpv4-sp-d16\n', fpv5: '.cpu cortex-m7\n.fpu fpv5-d16\n', a: '.cpu cortex-a15\n.thumb\n', neon: '.cpu cortex-a15\n.fpu neon-vfpv4\n.thumb\n',
 }
 
-type Extra = Partial<Pick<Article, 'flags' | 'notes' | 'see' | 'on' | 'id' | 'show'>>
+/** Selects ARM state, which only Cortex-A CPUs have here. */
+export const ARM_HEADER = '.cpu cortex-a15\n'
+
+export type Extra = Partial<Pick<Article, 'flags' | 'notes' | 'see' | 'on' | 'id' | 'show' | 'since'>>
 /** `names` is space-separated; the first one is the article's id, unless `extra` gives one. */
 export function article(names: string, title: string, about: string, forms: Form[], operation: string, example: string, extra: Extra = {}): Article {
   const list = names.split(' ')
