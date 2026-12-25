@@ -4,6 +4,8 @@ import { expandImm, signExtend } from './bits'
 export interface Instr {
   op: string
   size: 2 | 4
+  /** ARM-state encoding, as opposed to Thumb. */
+  arm: boolean
   /** Updates the flags. */
   s: boolean
   /** 16-bit data-processing form: updates the flags only outside an IT block. */
@@ -16,6 +18,8 @@ export interface Instr {
   rm: number
   /** Accumulator, Rt2, RdHi, or the status register of STREX. */
   ra: number
+  /** Register holding the shift amount (ARM state only). */
+  rs: number
   /** Second operand is `imm` rather than `rm`. */
   useImm: boolean
   imm: number
@@ -34,8 +38,8 @@ export interface Instr {
   list: number
 }
 
-const make = (op: string, size: 2 | 4, f: Partial<Instr> = {}): Instr => ({
-  op, size, s: false, sOutsideIT: false, cond: 14, rd: -1, rn: -1, rm: -1, ra: -1,
+export const make = (op: string, size: 2 | 4, f: Partial<Instr> = {}): Instr => ({
+  op, size, arm: false, s: false, sOutsideIT: false, cond: 14, rd: -1, rn: -1, rm: -1, ra: -1, rs: -1,
   useImm: false, imm: 0, immCarry: -1, shift: 0, shiftAmount: 0, lsb: 0, width: 0,
   add: true, index: true, wback: false, list: 0, ...f,
 })
@@ -46,7 +50,7 @@ export const isWide = (hw1: number): boolean => hw1 >>> 11 >= 0x1d
 
 export const decode = (hw1: number, hw2: number): Instr => (isWide(hw1) ? decode32(hw1, hw2) : decode16(hw1))
 
-const immShift = (type: number, n: number): { shift: number; shiftAmount: number } => {
+export const immShift = (type: number, n: number): { shift: number; shiftAmount: number } => {
   if (type === 0) return { shift: 0, shiftAmount: n }
   if (type === 3) return n === 0 ? { shift: 4, shiftAmount: 1 } : { shift: 3, shiftAmount: n }
   return { shift: type, shiftAmount: n || 32 }
@@ -347,7 +351,12 @@ function decodeBranchMisc(h1: number, h2: number): Instr {
     const raw = (s << 23) | (i1 << 22) | (i2 << 21) | ((h1 & 0x3ff) << 11) | imm11
     return make(h2 & 0x4000 ? 'bl' : 'b', 4, { imm: signExtend(raw, 24) * 2 })
   }
-  if (h2 & 0x4000) return undef(4)
+  if (h2 & 0x4000) {
+    // BLX to ARM code; the machine rejects it on ARMv7-M.
+    if (h2 & 1) return undef(4)
+    const raw = (s << 23) | ((1 ^ j1 ^ s) << 22) | ((1 ^ j2 ^ s) << 21) | ((h1 & 0x3ff) << 11) | imm11
+    return make('blx', 4, { useImm: true, imm: signExtend(raw, 24) * 2 })
+  }
   const cond = (h1 >>> 6) & 15
   if (cond < 14) {
     const raw = (s << 19) | (j2 << 18) | (j1 << 17) | ((h1 & 0x3f) << 11) | imm11

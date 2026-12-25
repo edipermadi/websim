@@ -59,6 +59,49 @@ describe('stopping', () => {
   })
 })
 
+describe('instruction set selection', () => {
+  const target = (src: string) => { const p = assemble(src).program!; return [p.profile, p.entryThumb] }
+  it.each([
+    ['nop', ['m', true]],
+    ['.cpu cortex-m4\nnop', ['m', true]],
+    ['.arm\nnop', ['a', false]],
+    ['.cpu cortex-a7\nnop', ['a', false]],
+    ['.arch armv7-a\n.thumb\nnop', ['a', true]],
+    ['.arm\nf: bx lr\n.thumb\n_start: nop', ['a', true]],
+    ['.code 32\nnop', ['a', false]],
+  ])('%j', (src, want) => { expect(target(src)).toEqual(want) })
+
+  it('returns to the reset LR from ARM state', () => { expect(run('.arm\nmov r0, #42\nbx lr').stopped?.message).toBe('Program returned. r0 = 42') })
+  it('rejects a misaligned ARM target', () => { expect(run('.arm\nldr r0, =0x8002\nbx r0').stopped?.message).toMatch(/not a valid ARM address/) })
+  it('does not set bit 0 on ARM functions', () => {
+    expect(run('.arm\nldr r1, =f\nbx lr\n.type f, %function\nf: nop').r[1] & 1).toBe(0)
+  })
+  it('undoes a state change', () => {
+    const m = load('.arm\nblx f\n.thumb\nf: nop')
+    m.step()
+    expect(m.thumb).toBe(1)
+    m.undo()
+    expect(m.thumb).toBe(0)
+  })
+  it.each([
+    ['.cpu cortex-m3\n.arm\nnop', 2, /only run Thumb/],
+    ['.cpu z80\nnop', 1, /Unknown cpu/],
+    ['.arm\nbl f\n.thumb\nf: nop', 2, /"f" is Thumb code; use blx f/],
+    ['.arm\nblx f\nf: nop', 2, /already ARM code; use bl/],
+    ['blx f\nf: nop', 1, /already Thumb code/],
+    ['.arm\ncbz r0, x\nx: nop', 2, /not available in ARM state/],
+    ['rsc r0, r1, r2', 1, /only available in ARM state/],
+    ['.arm\nadd r0, r1, #0x101', 2, /cannot be encoded/],
+    ['.arm\nldrd r1, r2, [r3]', 2, /even first register/],
+    ['.arm\nldrh r0, [r1, #300]', 2, /-255 to 255/],
+    ['.arm\nmovs pc, lr', 2, /exception return/],
+  ])('reports %j', (src, line, message) => {
+    const e = firstError(src)
+    expect(e.message).toMatch(message)
+    expect(e.line).toBe(line)
+  })
+})
+
 describe('undo', () => {
   it('rewinds to the exact initial state', () => {
     const state = (m: Machine) => JSON.stringify([[...m.r], m.apsr, m.it, m.output, Buffer.from(m.ram).toString('base64')])

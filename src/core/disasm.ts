@@ -42,7 +42,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
   const s = i.sOutsideIT ? !inIT : i.s
   const cond = i.cond !== 14 ? i.cond : inIT ? (ctx.itCond ?? 14) : 14
   const cc = cond === 14 ? '' : COND_NAMES[cond]
-  const wide = i.size === 4
+  const wide = i.size === 4 && !i.arm
   const name = (base: string, flag = s) => base + (flag ? 's' : '') + cc + (wide && HAS_NARROW.has(base) ? '.w' : '')
   const out = (mnemonic: string, ...ops: string[]) => ({ mnemonic, operands: ops.join(', ') })
   const target = (addr: number) => {
@@ -50,12 +50,16 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
     const sym = ctx.symbol?.(a)
     return `0x${hex(a, 1)}${sym ? ` <${sym}>` : ''}`
   }
-  const pcRel = (ctx.address + 4) & ~3
-  const shifted = () => (i.shift === 4 ? ['rrx'] : i.shiftAmount ? [`${SHIFT_NAMES[i.shift]} #${i.shiftAmount}`] : [])
+  const ahead = ctx.address + (i.arm ? 8 : 4)
+  const pcRel = ahead & ~3
+  const shifted = () => (i.rs >= 0 ? [`${SHIFT_NAMES[i.shift]} ${R(i.rs)}`] : i.shift === 4 ? ['rrx'] : i.shiftAmount ? [`${SHIFT_NAMES[i.shift]} #${i.shiftAmount}`] : [])
   const op2 = () => (i.useImm ? [num(i.imm)] : [R(i.rm), ...shifted()])
 
   const mem = (): string => {
-    if (!i.useImm && i.rm >= 0) return `[${R(i.rn)}, ${R(i.rm)}${i.shiftAmount ? `, lsl #${i.shiftAmount}` : ''}]`
+    if (!i.useImm && i.rm >= 0) {
+      const index = [`${i.add ? '' : '-'}${R(i.rm)}`, ...shifted()].join(', ')
+      return i.index ? `[${R(i.rn)}, ${index}]${i.wback ? '!' : ''}` : `[${R(i.rn)}], ${index}`
+    }
     const off = `#${i.add ? '' : '-'}${i.imm}`
     if (!i.index) return `[${R(i.rn)}], ${off}`
     return (i.imm || !i.add || i.wback ? `[${R(i.rn)}, ${off}]` : `[${R(i.rn)}]`) + (i.wback ? '!' : '')
@@ -64,6 +68,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
   switch (i.op) {
     case 'undefined': return out('<undefined>')
     case 'mov':
+      if (i.rs >= 0) return out(name(SHIFT_NAMES[i.shift]), R(i.rd), R(i.rm), R(i.rs))
       if (!i.useImm && (i.shift || i.shiftAmount)) {
         return i.shift === 4 ? out(name('rrx'), R(i.rd), R(i.rm)) : out(name(SHIFT_NAMES[i.shift]), R(i.rd), R(i.rm), `#${i.shiftAmount}`)
       }
@@ -71,7 +76,7 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
     case 'mvn': return out(name('mvn'), R(i.rd), ...op2())
     case 'tst': case 'teq': case 'cmp': case 'cmn':
       return out(name(i.op, false), R(i.rn), ...op2())
-    case 'and': case 'bic': case 'orr': case 'orn': case 'eor': case 'add': case 'adc': case 'sbc': case 'sub': case 'rsb':
+    case 'and': case 'bic': case 'orr': case 'orn': case 'eor': case 'add': case 'adc': case 'sbc': case 'sub': case 'rsb': case 'rsc':
       return out(name(i.op), R(i.rd), R(i.rn), ...op2())
     case 'lsl': case 'lsr': case 'asr': case 'ror': case 'mul':
       return out(name(i.op), R(i.rd), R(i.rn), R(i.rm))
@@ -90,20 +95,20 @@ export function disassemble(i: Instr, ctx: DisasmContext): { mnemonic: string; o
     case 'ldrd': case 'strd': return out(name(i.op), R(i.rd), R(i.ra), mem())
     case 'strex': case 'strexb': case 'strexh': return out(name(i.op), R(i.ra), R(i.rd), mem())
     case 'pld': case 'pli': return out(name(i.op), i.rn === 15 ? target(pcRel + (i.add ? i.imm : -i.imm)) : mem())
-    case 'ldm': case 'stm': case 'ldmdb': case 'stmdb': return out(name(i.op), R(i.rn) + (i.wback ? '!' : ''), regList(i.list))
+    case 'ldm': case 'stm': case 'ldmdb': case 'stmdb': case 'ldmib': case 'stmib': case 'ldmda': case 'stmda': return out(name(i.op), R(i.rn) + (i.wback ? '!' : ''), regList(i.list))
     case 'push': case 'pop': return out(name(i.op), regList(i.list))
-    case 'b': case 'bl': return out(name(i.op), target(ctx.address + 4 + i.imm))
+    case 'b': case 'bl': return out(name(i.op), target(ahead + i.imm))
     case 'cbz': case 'cbnz': return out(i.op, R(i.rn), target(ctx.address + 4 + i.imm))
-    case 'bx': case 'blx': return out(name(i.op), R(i.rm))
+    case 'bx': case 'blx': if (i.useImm) return out('blx', target(pcRel + i.imm)); return out(name(i.op), R(i.rm))
     case 'tbb': return out(name('tbb'), `[${R(i.rn)}, ${R(i.rm)}]`)
     case 'tbh': return out(name('tbh'), `[${R(i.rn)}, ${R(i.rm)}, lsl #1]`)
     case 'it': { const it = itMnemonic(i.imm); return out(it.name, it.cond) }
-    case 'svc': return out(name('svc'), `#${i.imm}`)
+    case 'svc': return out(name('svc'), num(i.imm))
     case 'udf': return out(name('udf'), `#${i.imm}`)
-    case 'bkpt': return out('bkpt', `0x${hex(i.imm, 2)}`)
+    case 'bkpt': return out('bkpt', `#0x${hex(i.imm, 2)}`)
     case 'cpsid': case 'cpsie': return out(i.op, (i.imm & 2 ? 'i' : '') + (i.imm & 1 ? 'f' : ''))
     case 'mrs': return out(name('mrs'), R(i.rd), SYSREG_NAMES[i.imm] ?? `#${i.imm}`)
-    case 'msr': { const n = SYSREG_NAMES[i.imm] ?? `#${i.imm}`; return out(name('msr'), i.imm < 4 ? `${n}_nzcvq` : n, R(i.rn)) }
+    case 'msr': { const n = i.arm ? 'apsr' : SYSREG_NAMES[i.imm] ?? `#${i.imm}`; return out(name('msr'), i.arm || i.imm < 4 ? `${n}_nzcvq` : n, i.useImm ? num(i.imm) : R(i.rn)) }
     case 'dmb': case 'dsb': case 'isb': return out(name(i.op), i.imm === 15 ? 'sy' : `#${i.imm}`)
     case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'clrex': return out(name(i.op))
     default:

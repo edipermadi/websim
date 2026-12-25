@@ -16,19 +16,19 @@ const info = computed(() => {
   const i = machine.instructionAt(pc)
   if (!i) return null
   const half = (a: number) => machine.peek(a)! | (machine.peek(a + 1)! << 8)
-  const raw = i.size === 4 ? half(pc) * 65536 + half(pc + 2) : half(pc)
+  const raw = i.arm ? half(pc) + half(pc + 2) * 65536 : i.size === 4 ? half(pc) * 65536 + half(pc + 2) : half(pc)
   const inIT = machine.it !== 0
   const symbol = (a: number) => { for (const [n, v] of p.symbols) if (v === a) return n }
   const text = disassemble(i, { address: pc, inIT, itCond: machine.it >> 4, symbol })
   const cond = inIT ? machine.it >> 4 : i.cond
-  const fields = (fieldsOf(raw, i.size) ?? [{ name: '', bits: raw.toString(2).padStart(i.size * 8, '0'), high: i.size * 8 - 1 }]).map((f) => ({
+  const fields = (fieldsOf(raw, i.size, i.arm) ?? [{ name: '', bits: raw.toString(2).padStart(i.size * 8, '0'), high: i.size * 8 - 1 }]).map((f) => ({
     ...f,
     value: parseInt(f.bits, 2),
-    kind: !f.name ? 'fixed' : /^R/.test(f.name) ? 'reg' : /imm|shift|width|lsb|msb|sat|rot|list|sign|J/.test(f.name) ? 'imm' : 'ctl',
+    kind: !f.name ? 'fixed' : /^R/.test(f.name) ? 'reg' : /imm|rot|shift|width|lsb|msb|sat|rot|list|sign|J/.test(f.name) ? 'imm' : 'ctl',
   }))
   const halves = i.size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields]
   return {
-    pc, text, halves, size: i.size, about: describeOp(i.op),
+    pc, text, halves, form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op),
     cond: cond === 14 ? null : { name: COND_NAMES[cond], pass: machine.passed(cond) },
   }
 })
@@ -39,7 +39,7 @@ const info = computed(() => {
     <template v-if="info">
       <div class="ins-head">
         <code class="ins-text"><b>{{ info.text.mnemonic }}</b> {{ info.text.operands }}</code>
-        <span class="ins-addr">{{ hex(info.pc) }}, {{ info.size * 8 }}-bit</span>
+        <span class="ins-addr">{{ hex(info.pc) }}, {{ info.form }}</span>
       </div>
       <p class="ins-about">
         {{ info.about }}.

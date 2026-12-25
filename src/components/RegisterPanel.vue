@@ -16,6 +16,10 @@ const flags = computed(() => {
   const apsr = machine.apsr
   return FLAGS.map(([name, bit, title]) => ({ name, title, on: (apsr >>> bit) & 1, changed: ((apsr ^ previous.value[16]) >>> bit) & 1 }))
 })
+const state = computed(() => {
+  void tick.value
+  return `${machine.profile === 'a' ? 'ARMv7-A' : 'ARMv7-M'}, ${machine.thumb ? 'Thumb' : 'ARM'} state`
+})
 const it = computed(() => {
   void tick.value
   return machine.it ? `IT block: ${COND_NAMES[machine.it >> 4]}` : ''
@@ -34,6 +38,7 @@ const it = computed(() => {
     <div class="flags">
       <span v-for="f in flags" :key="f.name" class="flag" :class="{ on: f.on, changed: f.changed }" :title="f.title">{{ f.name }}<b>{{ f.on }}</b></span>
       <span class="it">{{ it }}</span>
+      <span class="state">{{ state }}</span>
     </div>
   </section>
 </template>

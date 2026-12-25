@@ -1,6 +1,7 @@
 import { COND_NAMES, SHIFT_NAMES, encodeImm, hex } from './bits'
-import { AsmError, evaluate, type ExprEnv } from './expr'
+import { AsmError, evaluate } from './expr'
 import { popcount } from './machine'
+import { operandReader, regNumber, type EncodeEnv, type Shift } from './operands'
 import { SYSREGS } from './sysregs'
 
 export interface Mnemonic {
@@ -10,12 +11,12 @@ export interface Mnemonic {
   width: '' | 'n' | 'w'
 }
 
-const S_BASES = 'and eor lsl lsr asr ror rrx adc sbc rsb neg orr orn bic mvn mul add sub mov'.split(' ')
-const PLAIN_BASES = ('tst teq cmp cmn addw subw movw movt adr mla mls umull smull umlal smlal udiv sdiv ' +
+const S_BASES = 'and eor lsl lsr asr ror rrx adc sbc rsb rsc neg orr orn bic mvn mul mla umull smull umlal smlal add sub mov'.split(' ')
+const PLAIN_BASES = ('tst teq cmp cmn addw subw movw movt adr mls udiv sdiv ' +
   'sbfx ubfx bfi bfc ssat usat sxtb sxth uxtb uxth clz rbit rev rev16 revsh ' +
   'ldr ldrb ldrh ldrsb ldrsh str strb strh ldrt ldrbt ldrht ldrsbt ldrsht strt strbt strht ldrd strd ' +
   'ldrex ldrexb ldrexh strex strexb strexh clrex pld pli ' +
-  'ldm ldmia ldmfd ldmdb ldmea stm stmia stmea stmdb stmfd push pop ' +
+  'ldm ldmia ldmfd ldmdb ldmea ldmib ldmed ldmda ldmfa stm stmia stmea stmdb stmfd stmib stmfa stmda stmed push pop ' +
   'b bl bx blx cbz cbnz tbb tbh svc bkpt udf nop yield wfe wfi sev dmb dsb isb mrs msr cpsid cpsie').split(' ')
 export const ALL_BASES = [...S_BASES, ...PLAIN_BASES]
 const S_SET = new Set(S_BASES)
@@ -51,18 +52,6 @@ function split(text: string): Mnemonic | null {
   return null
 }
 
-const REGS: Record<string, number> = { sp: 13, lr: 14, pc: 15, ip: 12, fp: 11, sl: 10, sb: 9 }
-for (let i = 0; i < 16; i++) REGS[`r${i}`] = i
-export const regNumber = (t: string): number => REGS[t.trim().toLowerCase()] ?? -1
-
-export interface EncodeEnv extends ExprEnv {
-  inIT: boolean
-  /** Address of the literal-pool slot for `ldr rd, =expr`. */
-  literal(expr: string): number
-}
-
-type Shift = { type: number; amount: number; reg: number }
-
 /** Encodes one instruction to halfwords. Picks the 16-bit form when one exists and `width` allows it. */
 export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: boolean): number[] {
   const { base, s, inIT, width } = { ...m, inIT: env.inIT }
@@ -80,38 +69,7 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     return [h1 & 0xffff, h2 & 0xffff]
   }
 
-  // ---- operand helpers ----
-  const count = (...n: number[]) => { if (!n.includes(ops.length)) fail(`"${base}" takes ${n.join(' or ')} operand${n.at(-1) === 1 ? '' : 's'}, got ${ops.length}`) }
-  const reg = (k: number): number => {
-    const t = ops[k]
-    if (t === undefined) return fail(`"${base}" is missing operand ${k + 1}`)
-    const n = regNumber(t)
-    return n >= 0 ? n : fail(`Expected a register, got "${t}"`)
-  }
-  const isReg = (k: number) => ops[k] !== undefined && regNumber(ops[k]) >= 0
-  const value = (t: string): number => evaluate(t.replace(/^\s*#/, ''), env)
-  const isImm = (k: number) => ops[k] !== undefined && ops[k][0] === '#'
-  const imm = (k: number, min: number, max: number, what = 'Immediate'): number => {
-    if (ops[k] === undefined) fail(`"${base}" is missing operand ${k + 1}`)
-    const v = value(ops[k])
-    if (v < min || v > max) fail(`${what} ${v} is out of range (${min} to ${max})`)
-    return v
-  }
-  const imm32 = (k: number): number => imm(k, -0x80000000, 0xffffffff)
-  const shiftOf = (t: string | undefined): Shift => {
-    if (t === undefined) return { type: 0, amount: 0, reg: -1 }
-    const sm = /^(lsl|asl|lsr|asr|ror|rrx)\b\s*(.*)$/i.exec(t)
-    if (!sm) return fail(`Expected a shift, got "${t}"`)
-    const name = sm[1].toLowerCase()
-    if (name === 'rrx') return { type: 3, amount: 0, reg: -1 }
-    const type = name === 'asl' ? 0 : SHIFT_NAMES.indexOf(name as 'lsl')
-    const r = regNumber(sm[2])
-    if (r >= 0) return { type, amount: 0, reg: r }
-    const amount = value(sm[2])
-    const max = type === 1 || type === 2 ? 32 : 31
-    if (amount < 0 || amount > max) fail(`Shift amount ${amount} is out of range (0 to ${max})`)
-    return amount === 0 ? { type: 0, amount: 0, reg: -1 } : { type, amount: amount & 31, reg: -1 }
-  }
+  const { count, reg, isReg, value, isImm, imm, imm32, shiftOf, regMask, address: parseAddress } = operandReader(base, ops, env)
   const constShift = (t: string | undefined): Shift => {
     const sh = shiftOf(t)
     if (sh.reg >= 0) fail('Thumb-2 has no register-shifted operand here; shift in a separate instruction')
@@ -345,11 +303,13 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     }
     case 'mla': case 'mls': {
       count(4)
+      if (s) fail('mlas is only available in ARM state')
       noSPPC(reg(0), reg(1), reg(2), reg(3))
       return wide(0xfb00 | reg(1), (reg(3) << 12) | (reg(0) << 8) | (base === 'mls' ? 0x10 : 0) | reg(2))
     }
     case 'umull': case 'smull': case 'umlal': case 'smlal': {
       count(4)
+      if (s) fail(`${base}s is only available in ARM state`)
       noSPPC(reg(0), reg(1), reg(2), reg(3))
       if (reg(0) === reg(1)) fail('RdLo and RdHi must be different registers')
       return wide({ smull: 0xfb80, umull: 0xfba0, smlal: 0xfbc0, umlal: 0xfbe0 }[base] | reg(2), (reg(0) << 12) | (reg(1) << 8) | reg(3))
@@ -490,7 +450,12 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     case 'bx': count(1); return narrow(0x4700 | (reg(0) << 3))
     case 'blx':
       count(1)
-      if (!isReg(0)) fail('blx needs a register on Cortex-M; use bl for a label')
+      if (!isReg(0)) {
+        if (env.profile === 'm') fail('blx needs a register on Cortex-M; use bl for a label')
+        const d = value(ops[0]) - pcAligned
+        if (d % 4) fail('blx target must be word aligned ARM code')
+        return longBranch(d, 0xc000)
+      }
       return narrow(0x4780 | (reg(0) << 3))
     case 'cbz': case 'cbnz': {
       count(2)
@@ -532,11 +497,13 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
       const f = ops[0].toLowerCase()
       return narrow(0xb660 | (base === 'cpsid' ? 0x10 : 0) | (f.includes('i') ? 2 : 0) | (f.includes('f') ? 1 : 0))
     }
-    default: return fail(`Unknown instruction "${base}"`)
+    default: return fail(`"${base}" is only available in ARM state (after .arm)`)
   }
 
   function sysreg(t: string): number {
-    const n = SYSREGS[t.toLowerCase().replace(/_nzcvq$/, '')]
+    const name = t.toLowerCase().replace(/_nzcvq$/, '')
+    if (env.profile === 'a') return /^(apsr|cpsr(_f)?)$/.test(name) ? 0 : fail(`Only apsr is available here, not "${t}"`)
+    const n = SYSREGS[name]
     return n === undefined ? fail(`Unknown special register "${t}"`) : n
   }
 
@@ -565,54 +532,14 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
     return wide((db ? 0xe900 : 0xe880) | (wback ? 0x20 : 0) | (load ? 0x10 : 0) | rn, list)
   }
 
-  function regMask(t: string): number {
-    const lm = /^\{(.*)\}$/.exec(t)
-    if (!lm) return fail(`Expected a register list like {r4-r7, lr}, got "${t}"`)
-    let mask = 0
-    for (const part of lm[1].split(',')) {
-      const [a, b] = part.split('-').map(regNumber)
-      const end = part.includes('-') ? b : a
-      if (a < 0 || end === undefined || end < a) fail(`Bad register list entry "${part.trim()}"`)
-      for (let r = a; r <= end; r++) mask |= 1 << r
-    }
-    return mask
-  }
-
   function address(k: number) {
-    const t = ops[k]
-    if (t === undefined) return fail(`"${base}" is missing its address`)
-    const out = { rn: -1, rm: -1, lsl: 0, offset: 0, negative: false, index: true, wback: false, literal: false, target: 0 }
-    const offset = (text: string) => {
-      const x = text.replace(/^#/, '').trim()
-      out.offset = value(x)
-      out.negative = out.offset < 0 || /^-\s*0+$/.test(x)
+    const a = parseAddress(k)
+    if (a.rm >= 0) {
+      if (!a.index) fail('Thumb-2 has no register post-index; add the register separately')
+      if (a.negative) fail('Thumb-2 cannot subtract an index register')
+      if (a.shift.type !== 0 || a.shift.amount > 3) fail('An index register can only be shifted by lsl #0 to #3')
     }
-    if (t[0] !== '[') { out.literal = true; out.target = value(t); return out }
-    const am = /^\[([^\]]*)\]\s*(!?)$/.exec(t)
-    if (!am) return fail(`Cannot parse address "${t}"`)
-    const parts = am[1].split(',').map((x) => x.trim())
-    out.rn = regNumber(parts[0])
-    if (out.rn < 0) fail(`Expected a base register, got "${parts[0]}"`)
-    out.wback = am[2] === '!'
-    if (parts.length > 1) {
-      const rm = regNumber(parts[1].replace(/^\+/, ''))
-      if (rm >= 0) {
-        out.rm = rm
-        if (parts[2] !== undefined) {
-          const sh = /^lsl\s*#?(.+)$/i.exec(parts[2])
-          out.lsl = sh ? value(sh[1]) : -1
-          if (out.lsl < 0 || out.lsl > 3) fail('An index register can only be shifted by lsl #0 to #3')
-        }
-      } else offset(parts[1])
-    }
-    if (ops[k + 1] !== undefined) {
-      if (parts.length > 1 || out.wback) fail('Pre- and post-indexing cannot be combined')
-      if (isReg(k + 1)) fail('Thumb-2 has no register post-index; add the register separately')
-      out.index = false
-      out.wback = true
-      offset(ops[k + 1])
-    }
-    return out
+    return a
   }
 
   function lsOpcode(name: string): number {
@@ -656,11 +583,11 @@ export function encode(m: Mnemonic, ops: string[], env: EncodeEnv, forceWide: bo
       if (a.wback) fail('Thumb-2 has no writeback with a register offset')
       if (rn === 15) fail('pc cannot be the base with a register offset')
       noSPPC(rm)
-      if (canNarrow && !hint && low(rt, rn, rm) && a.lsl === 0) {
+      if (canNarrow && !hint && low(rt, rn, rm) && a.shift.amount === 0) {
         const n = ['str', 'strh', 'strb', 'ldrsb', 'ldr', 'ldrh', 'ldrb', 'ldrsh'].indexOf(base)
         return narrow(0x5000 | (n << 9) | (rm << 6) | (rn << 3) | rt)
       }
-      return wide(op | rn, (rt << 12) | (a.lsl << 4) | rm)
+      return wide(op | rn, (rt << 12) | (a.shift.amount << 4) | rm)
     }
     if (rn === 15) {
       if (!load || a.wback) fail('pc-relative addressing only works for plain loads')

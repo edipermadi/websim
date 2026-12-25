@@ -10,7 +10,7 @@ export interface Field {
 
 const NAMES: Record<string, string> = {
   d: 'Rd', D: 'Rd', n: 'Rn', m: 'Rm', t: 'Rt', u: 'Rt2', a: 'Ra', l: 'RdLo', h: 'RdHi', i: 'imm', o: 'op', c: 'cond', S: 'S',
-  y: 'shift', r: 'list', k: 'mask', P: 'P', U: 'U', W: 'W', L: 'L', j: 'J', s: 'sign', w: 'width-1', e: 'msb', f: 'sat', b: 'lsb', v: 'rot', x: 'SYSm', q: 'mask',
+  y: 'shift', r: 'list', k: 'mask', P: 'P', U: 'U', W: 'W', L: 'L', j: 'J', s: 'sign', w: 'width-1', e: 'msb', f: 'sat', b: 'lsb', v: 'rot', g: 'Rs', B: 'B', z: 'H', x: 'SYSm', q: 'mask',
 }
 
 /** First match wins, so special cases come before general ones. */
@@ -83,9 +83,56 @@ const LAYOUTS = `
 111110110000nnnnaaaadddd000ommmm
 1111101110o1nnnn1111dddd1111mmmm
 111110111oo0nnnnllllhhhh0000mmmm
-`.trim().split('\n')
+`
 
-const compiled = LAYOUTS.map((text) => {
+const ARM_LAYOUTS = `
+1111101ziiiiiiiiiiiiiiiiiiiiiiii
+111101010111111111110000ooooiiii
+1111010oU101nnnn1111iiiiiiiiiiii
+1111011oU101nnnn1111iiiiiyy0mmmm
+cccc000100101111111111110oo1mmmm
+cccc000101101111dddd11110001mmmm
+cccc000100001111dddd000000000000
+cccc00010010100011110000 0000mmmm
+cccc00010010iiiiiiiiiiii0111iiii
+cccc0000000Sdddd0000mmmm1001nnnn
+cccc0000001Sddddaaaammmm1001nnnn
+cccc00000110ddddaaaammmm1001nnnn
+cccc00001ooShhhhllllmmmm1001nnnn
+cccc00011oo1nnnntttt111110011111
+cccc00011oo0nnnndddd11111001tttt
+cccc000PU1WLnnnnttttiiii1oo1iiii
+cccc000PU0WLnnnntttt00001oo1mmmm
+cccc00110010000011110000oooooooo
+cccc00110o00iiiiddddiiiiiiiiiiii
+cccc0011001010001111vvvviiiiiiii
+cccc00010oo1nnnn0000gggg0yy1mmmm
+cccc00010oo1nnnn0000iiiiiyy0mmmm
+cccc00110oo1nnnn0000vvvviiiiiiii
+cccc0001101S0000ddddgggg0yy1mmmm
+cccc0001111S0000ddddgggg0yy1mmmm
+cccc0001101S0000ddddiiiiiyy0mmmm
+cccc0001111S0000ddddiiiiiyy0mmmm
+cccc0011101S0000ddddvvvviiiiiiii
+cccc0011111S0000ddddvvvviiiiiiii
+cccc000ooooSnnnnddddgggg0yy1mmmm
+cccc000ooooSnnnnddddiiiiiyy0mmmm
+cccc001ooooSnnnnddddvvvviiiiiiii
+cccc010PUBWLnnnnttttiiiiiiiiiiii
+cccc011PUBWLnnnnttttiiiiiyy0mmmm
+cccc011100o1dddd1111mmmm0001nnnn
+cccc01111o1wwwwwddddbbbbb101nnnn
+cccc0111110eeeeeddddbbbbb001nnnn
+cccc01101o1fffffddddiiiiiy01nnnn
+cccc01101o1o1111ddddvv000111mmmm
+cccc01101o1o1111dddd1111o011mmmm
+111001111111iiiiiiiiiiii1111iiii
+cccc100PU0WLnnnnrrrrrrrrrrrrrrrr
+cccc101Liiiiiiiiiiiiiiiiiiiiiiii
+cccc1111iiiiiiiiiiiiiiiiiiiiiiii
+`
+
+const compile = (layouts: string) => layouts.trim().split('\n').map((l) => l.replaceAll(' ', '')).map((text) => {
   let mask = 0
   let bits = 0
   for (const ch of text) {
@@ -95,9 +142,12 @@ const compiled = LAYOUTS.map((text) => {
   return { text, mask: mask >>> 0, bits: bits >>> 0 }
 })
 
-export function fieldsOf(raw: number, size: 2 | 4): Field[] | null {
+const THUMB = compile(LAYOUTS)
+const ARM = compile(ARM_LAYOUTS)
+
+export function fieldsOf(raw: number, size: 2 | 4, arm = false): Field[] | null {
   const width = size * 8
-  const hit = compiled.find((l) => l.text.length === width && ((raw & l.mask) >>> 0) === l.bits)
+  const hit = (arm ? ARM : THUMB).find((l) => l.text.length === width && ((raw & l.mask) >>> 0) === l.bits)
   if (!hit) return null
   const binary = (raw >>> 0).toString(2).padStart(width, '0')
   const fields: Field[] = []
@@ -105,7 +155,7 @@ export function fieldsOf(raw: number, size: 2 | 4): Field[] | null {
     const ch = hit.text[k]
     const name = ch === '0' || ch === '1' ? '' : (NAMES[ch] ?? ch)
     const last = fields.at(-1)
-    // Fields never span the halfword boundary of a 32-bit instruction.
+    // Split at the middle so that a 32-bit instruction can be drawn as two rows.
     if (last && last.name === name && k !== 16) last.bits += binary[k]
     else fields.push({ name, bits: binary[k], high: width - 1 - k })
   }

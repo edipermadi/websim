@@ -1,7 +1,9 @@
 import { COND_NAMES } from './bits'
-import { ALL_BASES, condIndex, encode, parseMnemonic, regNumber, type Mnemonic } from './encoder'
+import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './encoder'
+import { regNumber, type EncodeEnv } from './operands'
+import { encodeArm } from './encoder-arm'
 import { AsmError, evaluate, parseString, splitOperands, type ExprEnv } from './expr'
-import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
+import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image, type Profile } from './machine'
 
 export interface Diagnostic { line: number; message: string }
 
@@ -10,6 +12,8 @@ export interface ListingEntry {
   size: number
   line: number
   kind: 'code' | 'data'
+  /** Encoded for ARM state rather than Thumb. */
+  arm: boolean
 }
 
 export interface Program extends Image {
@@ -34,12 +38,13 @@ interface Statement {
   args: string
   /** Size only grows between passes, which guarantees that layout converges. */
   size: number
+  arm: boolean
   mnemonic?: Mnemonic
   operands?: string[]
 }
 
-const IGNORED = new Set(('.syntax .cpu .arch .thumb .global .globl .extern .type .size .func .endfunc .file .ident .fpu ' +
-  '.eabi_attribute .code .weak .fnstart .fnend .cantunwind .loc .arch_extension').split(' '))
+const IGNORED = new Set(('.syntax .cpu .arch .global .globl .extern .type .size .func .endfunc .file .ident .fpu ' +
+  '.eabi_attribute .weak .fnstart .fnend .cantunwind .loc .arch_extension').split(' '))
 
 /** Removes comments while keeping line structure, and splits on `;`. */
 function parseSource(source: string, errors: Diagnostic[]): Statement[] {
@@ -82,7 +87,7 @@ function parseSource(source: string, errors: Diagnostic[]): Statement[] {
       if (eq) rest = `.set ${eq[1]}, ${eq[2]}`
       const om = /^(\S+)\s*(.*)$/s.exec(rest)
       if (!labels.length && !om) continue
-      out.push({ line, labels, op: om ? om[1].toLowerCase() : '', args: om ? om[2].trim() : '', size: 0 })
+      out.push({ line, labels, op: om ? om[1].toLowerCase() : '', args: om ? om[2].trim() : '', size: 0, arm: false })
     }
   })
   if (block) errors.push({ line: source.split('\n').length, message: 'Unterminated /* comment' })
@@ -104,6 +109,27 @@ function distance(a: string, b: string): number {
   return row[b.length]
 }
 
+function stateAfter(st: Statement, arm: boolean): boolean {
+  if (st.op === '.arm') return true
+  if (st.op === '.thumb' || st.op === '.thumb_func') return false
+  return st.op === '.code' ? st.args.trim() === '32' : arm
+}
+
+/** Cortex-M unless the source names an A-profile CPU or contains ARM-state code. */
+function chooseProfile(statements: Statement[], errors: Diagnostic[]): Profile {
+  let named: Profile | null = null
+  for (const st of statements) {
+    if (st.op !== '.cpu' && st.op !== '.arch') continue
+    const name = st.args.toLowerCase()
+    if (/^(cortex-m|armv[678]e?s?-?m)/.test(name)) named = 'm'
+    else if (/^(cortex-a|cortex-r|arm\d|armv\d)/.test(name)) named = 'a'
+    else errors.push({ line: st.line, message: `Unknown ${st.op.slice(1)} "${st.args}" (for example cortex-m3 or cortex-a15)` })
+  }
+  const armCode = statements.find((st) => stateAfter(st, false))
+  if (named === 'm' && armCode) errors.push({ line: armCode.line, message: 'Cortex-M cores only run Thumb code; use .cpu cortex-a15 for ARM instructions' })
+  return named ?? (armCode ? 'a' : 'm')
+}
+
 export function assemble(source: string): AssembleResult {
   const errors: Diagnostic[] = []
   const statements = parseSource(source, errors)
@@ -111,11 +137,20 @@ export function assemble(source: string): AssembleResult {
   const functions = new Set<string>()
   const defined = new Map<string, number>()
 
+  const profile = chooseProfile(statements, errors)
+  /** Which labels name ARM code, to catch calls that would need a state change. */
+  const armLabels = new Map<string, boolean>()
+  // Like GNU as, an ARMv7-A target starts in ARM state when the source names its CPU.
+  let arm = profile === 'a' && statements.some((st) => st.op === '.cpu' || st.op === '.arch')
+
   // Static facts that do not depend on layout.
   let pendingFunc = false
   for (const st of statements) {
+    arm = stateAfter(st, arm)
+    st.arm = arm
     for (const l of st.labels) {
       if (/^\d+$/.test(l)) continue
+      armLabels.set(l, arm)
       if (defined.has(l)) errors.push({ line: st.line, message: `Label "${l}" is already defined on line ${defined.get(l)}` })
       else defined.set(l, st.line)
       if (regNumber(l) >= 0) errors.push({ line: st.line, message: `"${l}" is a register name and cannot be a label` })
@@ -155,6 +190,7 @@ export function assemble(source: string): AssembleResult {
     const lineOf = new Map<number, number>()
     let section: Section = 'text'
     let itConds: number[] = []
+    let armState = false
     let poolId = 0
     let pool: string[] = []
 
@@ -175,7 +211,7 @@ export function assemble(source: string): AssembleResult {
         return evaluate(equ.expr, { here: here(), lookup: (n) => resolve(n, thumbBit, inner) })
       }
       const v = symbols.get(name)
-      if (v !== undefined) return v + (thumbBit && functions.has(name) ? 1 : 0)
+      if (v !== undefined) return v + (thumbBit && functions.has(name) && !armLabels.get(name) ? 1 : 0)
       // Unknown on early passes only: anything nearby will do until layout settles.
       return !final && defined.has(name) ? here() + 4 : undefined
     }
@@ -197,8 +233,8 @@ export function assemble(source: string): AssembleResult {
         // Pad code with nops, as GNU as does, so that falling through is harmless.
         if (section === 'text' && fill === undefined && here() % 2 === 0 && here() % n <= n - 2) {
           const size = here() % 4 ? 2 : 4
-          listing.push({ address: here(), size, line: 0, kind: 'code' })
-          emit(size === 2 ? 0xbf00 : 0x8000f3af, size)
+          listing.push({ address: here(), size, line: 0, kind: armState && size === 2 ? 'data' : 'code', arm: armState })
+          emit(armState ? (size === 2 ? 0 : 0xe320f000) : size === 2 ? 0xbf00 : 0x8000f3af, size)
         } else emit(fill ?? 0, 1)
       }
     }
@@ -207,7 +243,7 @@ export function assemble(source: string): AssembleResult {
       while (here() % 4) emit(0, 1)
       for (const expr of pool) {
         newSlots.set(`${poolId}:${expr}`, here())
-        listing.push({ address: here(), size: 4, line: 0, kind: 'data' })
+        listing.push({ address: here(), size: 4, line: 0, kind: 'data', arm: false })
         let v = 0
         try { v = evaluate(expr, env(true)) } catch { /* reported at the instruction that uses it */ }
         emit(v < 0 ? v >>> 0 : v, 4)
@@ -264,20 +300,38 @@ export function assemble(source: string): AssembleResult {
         case '.balign': align(num(0), args[1] ? num(1) : undefined); return
         case '.even': align(2); return
         case '.ltorg': case '.pool': flushPool(); return
-        case '.arm': throw new AsmError('Cortex-M cores only run Thumb code; .arm is not available')
+        case '.arm': if (section === 'text') while (here() % 4) emit(0, 1); return
+        case '.thumb': return
+        case '.code': if (args[0] === '32' && section === 'text') while (here() % 4) emit(0, 1); return
         default:
           if (!IGNORED.has(st.op)) throw new AsmError(`Unknown directive "${st.op}"`)
       }
     }
 
+    /** bl and b keep the instruction set, blx to a label switches it. */
+    const checkState = (st: Statement, m: Mnemonic) => {
+      const target = st.operands![0]
+      const to = armLabels.get(target)
+      if (to === undefined || !['b', 'bl', 'blx'].includes(m.base) || equs.has(target)) return
+      const names = to ? 'ARM' : 'Thumb'
+      if (m.base === 'blx') {
+        if (to === st.arm) throw new AsmError(`"${target}" is already ${names} code; use bl, because blx to a label switches instruction set`)
+      } else if (to !== st.arm) {
+        throw new AsmError(`"${target}" is ${names} code; use ${m.base === 'bl' ? `blx ${target}` : `ldr rX, =${target} and bx rX`} to switch instruction set`)
+      }
+    }
+
     const instruction = (st: Statement): void => {
       if (section !== 'text') throw new AsmError('Instructions must be in the .text section')
+      if (st.arm && here() % 4) throw new AsmError('ARM instruction is not word aligned; add .align after the data above')
       if (here() % 2) throw new AsmError('Instruction is not halfword aligned; add .align after the data above')
       let halves: number[]
       const itm = /^i(t[te]{0,3})$/.exec(st.op)
       if (itm) {
         if (itConds.length) throw new AsmError('IT blocks cannot be nested')
         const cond = condIndex(st.args.toLowerCase())
+        // ARM instructions carry their own condition, so IT emits nothing there.
+        if (st.arm && cond >= 0) return
         if (cond < 0) throw new AsmError(`Expected a condition such as eq or gt, got "${st.args}"`)
         const pattern = itm[1]
         if (cond === 14 && pattern.includes('e')) throw new AsmError('An "al" IT block cannot have an else slot')
@@ -288,34 +342,38 @@ export function assemble(source: string): AssembleResult {
       } else {
         const m = st.mnemonic!
         const inIT = itConds.length > 0
+        checkState(st, m)
         if (inIT) {
           const want = itConds.shift()!
           if (m.cond !== want) throw new AsmError(`This slot of the IT block needs the condition "${COND_NAMES[want]}"`)
           if (itConds.length && (['b', 'bl', 'bx', 'blx', 'tbb', 'tbh'].includes(m.base) || (m.base === 'pop' && /\bpc\b/i.test(st.args)))) {
             throw new AsmError('A branch must be the last instruction in an IT block')
           }
-        } else if (m.cond !== 14 && m.base !== 'b') {
+        } else if (!st.arm && m.cond !== 14 && m.base !== 'b') {
           throw new AsmError(`"${st.op}" is conditional and needs an IT block, for example "it ${COND_NAMES[m.cond]}" on the line before`)
         }
-        halves = encode(m, st.operands!, {
+        const encodeEnv: EncodeEnv = {
           ...env(),
           inIT,
+          profile,
           literal: (expr) => {
             evaluate(expr, env(true))
             if (!pool.includes(expr)) pool.push(expr)
-            return poolSlots.get(`${poolId}:${expr}`) ?? ((here() + 4) & ~3)
+            return poolSlots.get(`${poolId}:${expr}`) ?? ((here() + (st.arm ? 8 : 4)) & ~3)
           },
-        }, st.size === 4)
+        }
+        halves = st.arm ? encodeArm(m, st.operands!, encodeEnv) : encode(m, st.operands!, encodeEnv, st.size === 4)
       }
       const size = halves.length * 2
       if (size > st.size) { st.size = size; changed = true }
-      listing.push({ address: here(), size, line: st.line, kind: 'code' })
+      listing.push({ address: here(), size, line: st.line, kind: 'code', arm: st.arm })
       lineOf.set(here(), st.line)
       for (const h of halves) emit(h, 2)
     }
 
     for (const st of statements) {
       if (st.op === '.end') break
+      armState = st.arm
       const isCode = st.op !== '' && st.op[0] !== '.'
       for (const l of st.labels) {
         if (/^\d+$/.test(l)) newLocals.set(l, [...(newLocals.get(l) ?? []), here()])
@@ -335,10 +393,10 @@ export function assemble(source: string): AssembleResult {
         if (!(e instanceof AsmError)) throw e
         if (final) errors.push({ line: st.line, message: e.message })
         // Keep later addresses sensible while layout is still settling.
-        if (isCode && section === 'text') { st.size ||= 2; for (let k = 0; k < st.size; k++) emit(0, 1) }
+        if (isCode && section === 'text') { st.size ||= st.arm ? 4 : 2; for (let k = 0; k < st.size; k++) emit(0, 1) }
       }
       if (!isCode && before === 'text' && section === 'text' && listing.length === listed && here() > start) {
-        listing.push({ address: start, size: here() - start, line: st.line, kind: 'data' })
+        listing.push({ address: start, size: here() - start, line: st.line, kind: 'data', arm: false })
       }
     }
     if (final && itConds.length) errors.push({ line: statements.at(-1)?.line ?? 1, message: 'IT block is not complete at the end of the program' })
@@ -364,9 +422,11 @@ export function assemble(source: string): AssembleResult {
   if (errors.length) return { program: null, errors: errors.sort((a, b) => a.line - b.line) }
 
   symbols.delete('\0bss')
-  const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
+  const entryName = ['_start', 'main'].find((n) => symbols.has(n))
+  const entry = entryName ? symbols.get(entryName)! : CODE_BASE
+  const entryThumb = !(entryName ? armLabels.get(entryName) : statements.find((st) => st.mnemonic)?.arm)
   return {
-    program: { code: Uint8Array.from(text), data: Uint8Array.from([...data]), entry, symbols, listing: result.listing, lineOf: result.lineOf },
+    program: { code: Uint8Array.from(text), data: Uint8Array.from([...data]), entry, profile, entryThumb, symbols, listing: result.listing, lineOf: result.lineOf },
     errors: [],
   }
 }

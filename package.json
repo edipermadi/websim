@@ -2,7 +2,7 @@
   "name": "websim",
   "private": true,
   "version": "0.1.0",
-  "description": "ARM Thumb-2 (ARMv7-M) instruction set simulator that runs in the browser",
+  "description": "ARM and Thumb-2 (ARMv7) instruction set simulator that runs in the browser",
   "license": "MIT",
   "type": "module",
   "scripts": {

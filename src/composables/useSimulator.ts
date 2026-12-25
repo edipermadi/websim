@@ -3,7 +3,8 @@ import { assemble, type Diagnostic, type Program } from '../core/assembler'
 import { hex } from '../core/bits'
 import { disassemble } from '../core/disasm'
 import { CODE_BASE, Machine, RAM_BASE } from '../core/machine'
-import { decode, isWide } from '../core/decoder'
+import { decode } from '../core/decoder'
+import { decodeArm } from '../core/decoder-arm'
 import { examples } from '../examples'
 
 const STORAGE_KEY = 'websim.source'
@@ -205,11 +206,11 @@ const rows = computed<Row[]>(() => {
       }
     }
     const h1 = half(e.address)
-    const h2 = isWide(h1) ? half(e.address + 2) : 0
-    const i = decode(h1, h2)
+    const h2 = e.size === 4 ? half(e.address + 2) : 0
+    const i = e.arm ? decodeArm(h1 + h2 * 65536) : decode(h1, h2)
     const d = disassemble(i, { address: e.address, inIT: it !== 0, itCond: it >> 4, symbol: (a) => names.get(a) })
     it = i.op === 'it' ? i.imm : it & 7 ? (it & 0xe0) | ((it << 1) & 0x1f) : 0
-    return { address: e.address, line: e.line, label, data: false, bytes: hex(h1, 4) + (i.size === 4 ? ` ${hex(h2, 4)}` : ''), ...d }
+    return { address: e.address, line: e.line, label, data: false, bytes: e.arm ? hex(h1 + h2 * 65536) : hex(h1, 4) + (i.size === 4 ? ` ${hex(h2, 4)}` : ''), ...d }
   })
 })
 

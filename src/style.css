@@ -77,6 +77,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .flag.on { background: var(--green-bg); color: var(--green); border-color: currentColor; }
 .flag.changed { box-shadow: 0 2px var(--copper); }
 .it { color: var(--copper); margin-left: 6px; }
+.state { margin-left: auto; color: var(--muted); font-family: var(--sans); font-size: 14px; }
 
 .inspector { padding: 10px 12px; min-height: 148px; }
 .ins-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
@@ -148,6 +149,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
   h1 span { display: none; }
   .regs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }
   .bits { grid-template-columns: minmax(0, 1fr); }
+  .flags { flex-wrap: wrap; }
   button, select, input { min-height: 38px; }
   .controls button { padding: 4px 9px; }
 }

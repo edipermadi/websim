@@ -75,7 +75,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <template>
   <header>
-    <h1>websim <span>ARM Thumb-2 simulator</span></h1>
+    <h1>websim <span>ARM and Thumb-2 simulator</span></h1>
     <div class="controls">
       <button type="button" class="primary" :disabled="!program" title="F8" @click="sim.run">{{ running ? 'Pause' : 'Run' }}</button>
       <button type="button" :disabled="!canStep" title="F9" @click="sim.step">Step</button>

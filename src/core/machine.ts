@@ -1,5 +1,6 @@
 import { hex, ror32 } from './bits'
 import { decode, isWide, type Instr } from './decoder'
+import { decodeArm } from './decoder-arm'
 
 export const CODE_BASE = 0x00008000
 export const CODE_SIZE = 0x00020000
@@ -9,8 +10,11 @@ export const STACK_TOP = RAM_BASE + RAM_SIZE
 /** LR at reset. Returning to it ends the program. */
 export const RETURN_ADDRESS = 0xffffffff
 
+/** ARMv7-M (Cortex-M3, Thumb only) or ARMv7-A user mode (ARM and Thumb). */
+export type Profile = 'm' | 'a'
+
 const HISTORY = 20000
-/** r0-r15, packed flags + ITSTATE, exclusive monitor address. */
+/** r0-r15, packed flags + T + ITSTATE, exclusive monitor address. */
 const SNAP = 18
 
 export class SimFault extends Error {}
@@ -25,6 +29,9 @@ export interface Image {
   code: Uint8Array
   data: Uint8Array
   entry: number
+  profile: Profile
+  /** Instruction set at the entry point. */
+  entryThumb: boolean
 }
 
 export interface MemWrite { address: number; old: Uint8Array }
@@ -34,6 +41,9 @@ export class Machine {
   n = 0; z = 0; c = 0; v = 0; q = 0
   /** ITSTATE: condition in bits 7:4, remaining mask in bits 3:0. */
   it = 0
+  profile: Profile = 'm'
+  /** 1 in Thumb state, 0 in ARM state. */
+  thumb: 0 | 1 = 1
   /** PSP, PRIMASK, BASEPRI, FAULTMASK, CONTROL: stored, but with no effect on execution. */
   readonly special = new Uint32Array(32)
   readonly code = new Uint8Array(CODE_SIZE)
@@ -47,7 +57,8 @@ export class Machine {
 
   private exclusive = 0
   private next = 0
-  private cache: (Instr | undefined)[] = []
+  /** Decoded code memory, separately for ARM and Thumb state. */
+  private cache: [(Instr | undefined)[], (Instr | undefined)[]] = [[], []]
   private readonly snaps = new Uint32Array(HISTORY * SNAP)
   private readonly undoInfo: { writes: MemWrite[]; outLen: number; special: Uint32Array | null }[] = new Array(HISTORY)
   private depth = 0
@@ -60,7 +71,9 @@ export class Machine {
     this.codeLength = image.code.length
     this.ram.fill(0)
     this.ram.set(image.data)
-    this.cache = []
+    this.cache = [[], []]
+    this.profile = image.profile
+    this.thumb = image.entryThumb ? 1 : 0
     this.r.fill(0)
     this.r[13] = STACK_TOP
     this.r[14] = RETURN_ADDRESS
@@ -102,7 +115,7 @@ export class Machine {
       const itBefore = this.it
       const cond = itBefore ? itBefore >>> 4 : i.cond
       if (this.passed(cond)) {
-        this.r[15] = pc + 4
+        this.r[15] = pc + (i.arm ? 8 : 4)
         this.exec(i, pc, itBefore !== 0)
       }
       if (itBefore && i.op !== 'it') this.it = itBefore & 7 ? (itBefore & 0xe0) | ((itBefore << 1) & 0x1f) : 0
@@ -140,7 +153,7 @@ export class Machine {
   private save(): void {
     const o = (this.executed % HISTORY) * SNAP
     this.snaps.set(this.r, o)
-    this.snaps[o + 16] = this.apsr | this.it
+    this.snaps[o + 16] = this.apsr | (this.thumb << 8) | this.it
     this.snaps[o + 17] = this.exclusive
   }
 
@@ -149,6 +162,7 @@ export class Machine {
     this.r.set(this.snaps.subarray(o, o + 16))
     this.apsr = this.snaps[o + 16]
     this.it = this.snaps[o + 16] & 0xff
+    this.thumb = ((this.snaps[o + 16] >>> 8) & 1) as 0 | 1
     this.exclusive = this.snaps[o + 17]
     for (let k = info.writes.length - 1; k >= 0; k--) this.ram.set(info.writes[k].old, info.writes[k].address - RAM_BASE)
     if (info.special) this.special.set(info.special)
@@ -198,15 +212,18 @@ export class Machine {
   private fetch(pc: number): Instr {
     const o = pc - CODE_BASE
     if (o >= 0 && o < CODE_SIZE) {
-      const cached = this.cache[o >>> 1]
+      const cached = this.cache[this.thumb][o >>> 1]
       if (cached) return cached
       if (o >= this.codeLength) throw new SimFault('Execution ran past the end of the program. End with `bx lr`, `svc #0` or `b .`')
     } else if (pc < RAM_BASE || pc >= STACK_TOP) {
       throw new SimFault(`Bus fault: instruction fetch from unmapped address 0x${hex(pc)}`)
     }
-    const h1 = this.read(pc, 2)
-    const i = decode(h1, isWide(h1) ? this.read(pc + 2, 2) : 0)
-    if (o >= 0 && o < CODE_SIZE) this.cache[o >>> 1] = i
+    let i: Instr
+    if (this.thumb) {
+      const h1 = this.read(pc, 2)
+      i = decode(h1, isWide(h1) ? this.read(pc + 2, 2) : 0)
+    } else i = decodeArm(this.read(pc, 4))
+    if (o >= 0 && o < CODE_SIZE) this.cache[this.thumb][o >>> 1] = i
     return i
   }
 
@@ -277,27 +294,42 @@ export class Machine {
   }
 
   private setReg(n: number, value: number): void {
-    if (n === 15) this.next = (value & ~1) >>> 0
-    else this.r[n] = n === 13 ? value & ~3 : value
+    if (n !== 15) this.r[n] = n === 13 && this.profile === 'm' ? value & ~3 : value
+    // ARM-state data processing can switch to Thumb; Thumb-state cannot switch to ARM.
+    else if (this.thumb) this.next = (value & ~1) >>> 0
+    else this.branchExchange(value >>> 0)
   }
 
   /** Interworking branch: bit 0 selects the instruction set and must be 1. */
   private branchExchange(target: number): void {
+    if (this.profile === 'a') {
+      if ((target & 3) === 2) throw new SimFault(`Prefetch abort: 0x${hex(target)} is not a valid ARM address. Thumb targets need bit 0 set`)
+      this.thumb = (target & 1) as 0 | 1
+      this.next = (target & ~1) >>> 0
+      return
+    }
     if (!(target & 1)) {
       throw new SimFault(`Usage fault: branch to 0x${hex(target)} with bit 0 clear would leave Thumb state. Mark the target with .thumb_func, or set bit 0`)
     }
     this.next = (target & ~1) >>> 0
   }
 
+  /** The shifted-register second operand; leaves the shifter carry in `carryOut`. */
+  private operand(i: Instr): number {
+    return i.rs >= 0 ? this.shift(this.r[i.rm], i.shift, this.r[i.rs] & 0xff) : this.shift(this.r[i.rm], i.shift, i.shiftAmount)
+  }
+
   private exec(i: Instr, pc: number, inIT: boolean): void {
     const r = this.r
+    /** The value instructions see in pc: two instructions ahead. */
+    const pcv = r[15]
     const s = i.sOutsideIT ? !inIT : i.s
 
     switch (i.op) {
       case 'and': case 'bic': case 'orr': case 'orn': case 'eor': case 'mov': case 'mvn': case 'tst': case 'teq': {
         let b: number
         if (i.useImm) { b = i.imm; this.carryOut = i.immCarry < 0 ? this.c : i.immCarry }
-        else b = this.shift(r[i.rm], i.shift, i.shiftAmount)
+        else b = this.operand(i)
         const a = i.rn >= 0 ? r[i.rn] : 0
         let res: number
         switch (i.op) {
@@ -314,8 +346,8 @@ export class Machine {
         if (s) { this.nz(res); this.c = this.carryOut }
         return
       }
-      case 'add': case 'adc': case 'sub': case 'sbc': case 'rsb': case 'cmp': case 'cmn': {
-        const b = i.useImm ? i.imm : this.shift(r[i.rm], i.shift, i.shiftAmount)
+      case 'add': case 'adc': case 'sub': case 'sbc': case 'rsb': case 'rsc': case 'cmp': case 'cmn': {
+        const b = i.useImm ? i.imm : this.operand(i)
         const a = r[i.rn]
         let res: number
         switch (i.op) {
@@ -323,6 +355,7 @@ export class Machine {
           case 'adc': res = this.addCarry(a, b, this.c, s); break
           case 'sbc': res = this.addCarry(a, ~b >>> 0, this.c, s); break
           case 'rsb': res = this.addCarry(~a >>> 0, b, 1, s); break
+          case 'rsc': res = this.addCarry(~a >>> 0, b, this.c, s); break
           default: res = this.addCarry(a, ~b >>> 0, 1, s)
         }
         if (i.rd >= 0) this.setReg(i.rd, res)
@@ -330,7 +363,7 @@ export class Machine {
       }
       case 'addw': this.setReg(i.rd, r[i.rn] + i.imm); return
       case 'subw': this.setReg(i.rd, r[i.rn] - i.imm); return
-      case 'adr': r[i.rd] = ((pc + 4) & ~3) + i.imm; return
+      case 'adr': r[i.rd] = (pcv & ~3) + i.imm; return
       case 'movw': r[i.rd] = i.imm; return
       case 'movt': r[i.rd] = (r[i.rd] & 0xffff) | (i.imm << 16); return
       case 'lsl': case 'lsr': case 'asr': case 'ror': {
@@ -342,7 +375,7 @@ export class Machine {
       }
 
       case 'mul': { const res = Math.imul(r[i.rn], r[i.rm]) >>> 0; r[i.rd] = res; if (s) this.nz(res); return }
-      case 'mla': r[i.rd] = r[i.ra] + Math.imul(r[i.rn], r[i.rm]); return
+      case 'mla': { const res = (r[i.ra] + Math.imul(r[i.rn], r[i.rm])) >>> 0; r[i.rd] = res; if (s) this.nz(res); return }
       case 'mls': r[i.rd] = r[i.ra] - Math.imul(r[i.rn], r[i.rm]); return
       case 'umull': case 'umlal': case 'smull': case 'smlal': {
         const signed = i.op[0] === 's'
@@ -350,6 +383,7 @@ export class Machine {
         if (i.op.endsWith('lal')) p += (BigInt(r[i.ra]) << 32n) | BigInt(r[i.rd])
         r[i.rd] = Number(p & 0xffffffffn)
         r[i.ra] = Number((p >> 32n) & 0xffffffffn)
+        if (s) { this.n = r[i.ra] >>> 31; this.z = (r[i.ra] | r[i.rd]) === 0 ? 1 : 0 }
         return
       }
       case 'udiv': r[i.rd] = r[i.rm] === 0 ? 0 : Math.floor(r[i.rn] / r[i.rm]); return
@@ -389,13 +423,27 @@ export class Machine {
       case 'rev16': { const x = r[i.rm]; r[i.rd] = ((x & 0x00ff00ff) << 8) | ((x >>> 8) & 0x00ff00ff); return }
       case 'revsh': { const x = r[i.rm]; r[i.rd] = ((x << 24) >> 16) | ((x >>> 8) & 0xff); return }
 
-      case 'ldm': case 'pop': case 'stm': this.multiple(i, r[i.rn]); return
-      case 'ldmdb': case 'stmdb': case 'push': this.multiple(i, r[i.rn] - 4 * popcount(i.list)); return
+      case 'ldm': case 'pop': case 'stm': this.multiple(i, r[i.rn], 1); return
+      case 'ldmib': case 'stmib': this.multiple(i, r[i.rn] + 4, 1); return
+      case 'ldmdb': case 'stmdb': case 'push': this.multiple(i, r[i.rn] - 4 * popcount(i.list), -1); return
+      case 'ldmda': case 'stmda': this.multiple(i, r[i.rn] - 4 * popcount(i.list) + 4, -1); return
 
-      case 'b': this.next = (pc + 4 + i.imm) >>> 0; return
-      case 'bl': r[14] = (pc + 4) | 1; this.next = (pc + 4 + i.imm) >>> 0; return
+      case 'b': this.next = (pcv + i.imm) >>> 0; return
+      case 'bl': r[14] = (pc + 4) | this.thumb; this.next = (pcv + i.imm) >>> 0; return
       case 'bx': this.branchExchange(r[i.rm]); return
-      case 'blx': { const t = r[i.rm]; r[14] = (pc + 2) | 1; this.branchExchange(t); return }
+      case 'blx': {
+        if (i.useImm) {
+          if (this.profile === 'm') throw new SimFault('Usage fault: blx to a label needs ARM state, which Cortex-M does not have')
+          r[14] = (pc + 4) | this.thumb
+          this.next = ((pcv & ~3) + i.imm) >>> 0
+          this.thumb = this.thumb ? 0 : 1
+          return
+        }
+        const t = r[i.rm]
+        r[14] = (pc + i.size) | this.thumb
+        this.branchExchange(t)
+        return
+      }
       case 'cbz': if (r[i.rn] === 0) this.next = pc + 4 + i.imm; return
       case 'cbnz': if (r[i.rn] !== 0) this.next = pc + 4 + i.imm; return
       case 'tbb': this.next = (pc + 4 + 2 * this.read(r[i.rn] + r[i.rm], 1)) >>> 0; return
@@ -406,7 +454,7 @@ export class Machine {
       case 'clrex': this.exclusive = 0; return
 
       case 'mrs': r[i.rd] = this.readSpecial(i.imm); return
-      case 'msr': this.writeSpecial(i.imm, r[i.rn]); return
+      case 'msr': if (i.arm) this.apsr = i.useImm ? i.imm : r[i.rn]; else this.writeSpecial(i.imm, r[i.rn]); return
       case 'cpsid': case 'cpsie': {
         const v = i.op === 'cpsid' ? 1 : 0
         if (i.imm & 2) this.writeSpecial(16, v)
@@ -415,21 +463,24 @@ export class Machine {
       }
       case 'nop': case 'yield': case 'wfe': case 'wfi': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pli': return
 
-      case 'svc': this.supervisorCall(i.imm); return
+      case 'svc':
+        if (this.profile === 'a' && i.imm === (i.arm ? 0x123456 : 0xab)) this.semihost()
+        else this.supervisorCall(i.imm)
+        return
       case 'bkpt':
-        if (i.imm === 0xab) this.semihost()
+        if (i.imm === 0xab && this.profile === 'm') this.semihost()
         else this.stopped = { kind: 'breakpoint', message: `Hit bkpt #${i.imm}.` }
         return
       case 'udf': throw new SimFault(`Usage fault: permanently undefined instruction (udf #${i.imm})`)
       case 'undefined': throw new SimFault('Usage fault: undefined or unsupported instruction')
-      default: this.loadStore(i, pc)
+      default: this.loadStore(i, pcv)
     }
   }
 
-  private loadStore(i: Instr, pc: number): void {
+  private loadStore(i: Instr, pcv: number): void {
     const r = this.r
-    const base = i.rn === 15 ? (pc + 4) & ~3 : r[i.rn]
-    const delta = i.useImm ? i.imm : r[i.rm] << i.shiftAmount
+    const base = i.rn === 15 ? (pcv & ~3) >>> 0 : r[i.rn]
+    const delta = i.useImm ? i.imm : this.shift(r[i.rm], i.shift, i.shiftAmount)
     const moved = (i.add ? base + delta : base - delta) >>> 0
     const address = i.index ? moved : base
 
@@ -469,13 +520,13 @@ export class Machine {
     else this.setReg(i.rd, value)
   }
 
-  private multiple(i: Instr, start: number): void {
+  /** Transfers registers upwards from `start`; the base moves in `direction` when written back. */
+  private multiple(i: Instr, start: number, direction: 1 | -1): void {
     const r = this.r
     const load = i.op[0] === 'l' || i.op === 'pop'
-    const down = i.op.endsWith('db') || i.op === 'push'
     let a = start >>> 0
     this.aligned(a, 4, i.op)
-    const end = down ? a : a + 4 * popcount(i.list)
+    const end = (r[i.rn] + direction * 4 * popcount(i.list)) >>> 0
     if (load) {
       const values: [number, number][] = []
       for (let k = 0; k < 16; k++) if (i.list & (1 << k)) { values.push([k, this.read(a, 4)]); a += 4 }
@@ -504,6 +555,7 @@ export class Machine {
   }
 
   private readSpecial(n: number): number {
+    if (this.profile === 'a') return (this.apsr | (this.thumb << 5) | 0x10) >>> 0
     if (n < 4) return this.apsr
     if (n < 8) return 0
     if (n === 8) return this.r[13]

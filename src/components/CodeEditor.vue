@@ -7,7 +7,8 @@ import { Decoration, EditorView, GutterMarker, drawSelection, gutter, keymap, li
 import { tags } from '@lezer/highlight'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
-import { parseMnemonic, regNumber } from '../core/encoder'
+import { parseMnemonic } from '../core/encoder'
+import { regNumber } from '../core/operands'
 
 const sim = useSimulator()
 const host = ref<HTMLElement>()

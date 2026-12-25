@@ -1,41 +1,45 @@
 import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/core/assembler'
 import { decode, isWide } from '../src/core/decoder'
+import { decodeArm } from '../src/core/decoder-arm'
 import { disassemble } from '../src/core/disasm'
 import { fieldsOf } from '../src/core/fields'
 import { CODE_BASE } from '../src/core/machine'
-import cases from './fixtures/encodings.json'
+import armFixtures from './fixtures/encodings-arm.json'
+import thumbFixtures from './fixtures/encodings.json'
 
 const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('').replace(/(00){64,}/g, (z) => `<${z.length / 2}>`)
-const build = (src: string) => {
-  const { program, errors } = assemble(src.replaceAll('; ', '\n'))
+const build = (src: string, header: string) => {
+  const { program, errors } = assemble(header + src.replaceAll('; ', '\n'))
   return program ? toHex(program.code) : `error: ${errors[0].message}`
 }
-const accepted = cases.filter(([, h]) => !h.startsWith('error'))
+const half = (bytes: string, k: number) => parseInt(bytes.slice(k + 2, k + 4) + bytes.slice(k, k + 2), 16)
 
-describe('assembler matches GNU as', () => {
-  it.each(accepted)('%s', (src, expected) => {
+describe.each([
+  ['Thumb', '', thumbFixtures],
+  ['ARM', '.cpu cortex-a15\n', armFixtures],
+])('%s', (state, header, cases) => {
+  const arm = state === 'ARM'
+  const accepted = cases.filter(([, h]) => !h.startsWith('error'))
+  const single = accepted.filter(([s, h]) => !s.includes(';') && !s.includes('=') && h.length <= 8)
+
+  it.each(accepted)('assembles like GNU as: %s', (src, expected) => {
     // GNU as also pads the end of an aligned section with a nop, which has no effect on the program.
-    const want = /align/.test(src) ? expected.replace(/(00bf)00bf$/, '$1') : expected
-    expect(build(src)).toBe(want)
+    const want = /align/.test(src) && !arm ? expected.replace(/(00bf)00bf$/, '$1') : expected
+    expect(build(src, header)).toBe(want)
   })
-})
 
-describe('disassembly reassembles to the same bytes', () => {
-  it.each(accepted.filter(([s, h]) => !s.includes(';') && !s.includes('=') && h.length <= 8))('%s', (_src, bytes) => {
-    const half = (k: number) => parseInt(bytes.slice(k + 2, k + 4) + bytes.slice(k, k + 2), 16)
-    const h1 = half(0)
-    const i = decode(h1, isWide(h1) ? half(4) : 0)
+  it.each(single)('disassembly reassembles to the same bytes: %s', (_src, bytes) => {
+    const h1 = half(bytes, 0)
+    const h2 = half(bytes, 4)
+    const i = arm ? decodeArm(h1 + h2 * 65536) : decode(h1, isWide(h1) ? h2 : 0)
     const d = disassemble(i, { address: CODE_BASE })
-    expect(build(`${d.mnemonic} ${d.operands}`)).toBe(bytes)
+    expect(build(`${d.mnemonic} ${d.operands}`, header)).toBe(bytes)
   })
-})
 
-describe('field layouts', () => {
-  it.each(accepted.filter(([s, h]) => !s.includes(';') && h.length <= 8))('%s', (_src, bytes) => {
-    const half = (k: number) => parseInt(bytes.slice(k + 2, k + 4) + bytes.slice(k, k + 2), 16)
-    const raw = bytes.length === 8 ? half(0) * 65536 + half(4) : half(0)
-    const layout = fieldsOf(raw, bytes.length === 8 ? 4 : 2)
+  it.each(single)('has a complete field layout: %s', (_src, bytes) => {
+    const raw = arm ? half(bytes, 0) + half(bytes, 4) * 65536 : bytes.length === 8 ? half(bytes, 0) * 65536 + half(bytes, 4) : half(bytes, 0)
+    const layout = fieldsOf(raw, bytes.length === 8 ? 4 : 2, arm)
     expect(layout).not.toBeNull()
     expect(layout!.reduce((n, f) => n + f.bits.length, 0)).toBe(bytes.length * 4)
   })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { GROUPS, SERVICES } from '../reference'
+import { GROUPS, SERVICES, TARGETS } from '../reference'
 
 const filter = ref('')
 const groups = computed(() => {
@@ -16,6 +16,8 @@ const groups = computed(() => {
       <template v-if="!filter.trim()">
         <h3>Simulator services</h3>
         <dl><template v-for="[n, d] in SERVICES" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+        <h3>ARM and Thumb</h3>
+        <dl><template v-for="[n, d] in TARGETS" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
         <h3>Memory map</h3>
         <dl>
           <dt>00008000</dt><dd>Code and .rodata, 128 KB, read-only</dd>

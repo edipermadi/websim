@@ -306,5 +306,85 @@ finish:
 text:   .asciz  "123456789"
 `,
   },
+  {
+    id: 'arm', title: 'ARM: conditional execution',
+    output: 'gcd = 21\n10 * 45 = 450\n',
+    source: `@ 32-bit ARM code. Every instruction can be conditional, with no IT block,
+@ and operand 2 can be shifted for free, even by a register.
+        .cpu    cortex-a15
+        .arm
+
+_start:
+        ldr     r0, =s_gcd
+        svc     #3
+        ldr     r0, =1071
+        ldr     r1, =462
+gcd:
+        cmp     r0, r1
+        subgt   r0, r0, r1
+        sublt   r1, r1, r0
+        bne     gcd
+        svc     #2
+
+        ldr     r0, =s_mul
+        svc     #3
+        mov     r4, #10
+        add     r4, r4, r4, lsl #2      @ r4 *= 5
+        mov     r5, #3
+        rsb     r0, r4, r4, lsl r5      @ r0 = (r4 << 3) - r4
+        add     r0, r0, r4, lsl #1      @ r0 += 2 * r4
+        svc     #2
+        mov     r0, #'\\n'
+        svc     #1
+        mov     r0, #0
+        svc     #0
+
+        .section .rodata
+s_gcd:  .asciz  "gcd = "
+s_mul:  .asciz  "\\n10 * 45 = "
+`,
+  },
+  {
+    id: 'interwork', title: 'ARM: calling Thumb code',
+    output: 'ARM > Thumb > ARM\n',
+    source: `@ Switches instruction set on calls and returns. Watch the state
+@ next to the flags, and bit 0 of lr, while stepping.
+        .cpu    cortex-a15
+
+        .arm
+_start:
+        ldr     r0, =s_arm
+        svc     #3
+        blx     thumb_part      @ blx to a label switches state
+        ldr     r0, =s_arm
+        svc     #3
+        mov     r0, #'\\n'
+        svc     #1
+        mov     r0, #0
+        svc     #0
+
+        .thumb
+        .thumb_func
+thumb_part:
+        push    {r4, lr}
+        ldr     r0, =s_mid
+        svc     #3
+        blx     arm_leaf
+        ldr     r0, =s_mid
+        svc     #3
+        pop     {r4, pc}        @ bit 0 of the saved lr is 0: back to ARM
+
+        .arm
+arm_leaf:
+        ldr     r0, =s_thumb
+        svc     #3
+        bx      lr              @ bit 0 of lr is 1: back to Thumb
+
+        .section .rodata
+s_arm:   .asciz "ARM"
+s_thumb: .asciz "Thumb"
+s_mid:   .asciz " > "
+`,
+  },
 ]
 export const examples = list

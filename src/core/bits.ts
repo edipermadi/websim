@@ -41,3 +41,12 @@ export function encodeImm(value: number): number | null {
   }
   return null
 }
+
+/** ARM-state constant: an 8-bit value rotated right by an even amount. Null when there is no encoding. */
+export function encodeArmImm(value: number): number | null {
+  for (let rot = 0; rot < 16; rot++) {
+    const x = ror32(value >>> 0, (32 - 2 * rot) & 31)
+    if (x <= 0xff) return (rot << 8) | x
+  }
+  return null
+}
