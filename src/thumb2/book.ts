@@ -6,9 +6,12 @@ import type { Article, Chapter, Section } from './types'
 export interface Book {
   /** The instruction set, such as "Thumb-2". */
   name: string
-  /** Its folder under arm-v7/. */
+  /** Its folder below the simulator's. */
   path: string
-  arm: boolean
+  /** What starts a comment; `@` if not given. */
+  comment?: '#'
+  /** For ARM state rather than Thumb. */
+  arm?: boolean
   about: string
   chapters: Chapter[]
   sections: Section[]
@@ -22,12 +25,29 @@ export interface Book {
   search(query: string): { chapters: Chapter[]; sections: Section[] }
 }
 export const BOOK: InjectionKey<Book> = Symbol('book')
+
+export interface BitField { text: string; /** Bits wide. */ width: number; fixed: boolean; name: string; /** What fixed bits are called, such as funct3. */ role?: string }
+/** How to write an instruction, and the machine code this gives: more than one instruction for some pseudo-instructions. */
+export interface Drawing { syntax: string; limits?: string; label: string; parts: { /** The real instruction, if the syntax is not one. */ code?: string; rows: BitField[][] }[] }
+export interface Outcome { registers: [string, string][]; /** '' if the CPU has none. */ flags: string; output: string; message: string; ok: boolean }
+/** What the reference page needs from an instruction set: its assembler and its CPU. */
+export interface Kit {
+  simulator: string
+  /** Sentences with a link, for the front page. */
+  more: { text: string; href: string; label: string }[]
+  availability(x: Article): string
+  drawings(x: Article): Drawing[]
+  /** The example as a complete program. */
+  source(x: Article): string
+  run(source: string, show: string): Outcome
+}
+export const KIT: InjectionKey<Kit> = Symbol('kit')
 /** Where the book is, for pages that link to it from elsewhere. */
 export const BOOK_URL: InjectionKey<string> = Symbol('book url')
 
 export const nameOf = (x: Article): string => (x.id === x.names[0] ? x.id : `${x.names[0]} (NEON)`)
 
-export function createBook(info: Pick<Book, 'name' | 'path' | 'arm' | 'about' | 'chapters' | 'sections'>): Book {
+export function createBook(info: Pick<Book, 'name' | 'path' | 'comment' | 'arm' | 'about' | 'chapters' | 'sections'>): Book {
   const { chapters, sections } = info
   const articles = sections.flatMap((s) => s.articles)
   const byName = new Map<string, Article | Chapter>([...chapters, ...articles].map((x) => [x.id, x]))

@@ -7,15 +7,17 @@ Instruction set simulators for 32-bit ARM (ARM and Thumb-2) and RISC-V (RV32IM) 
 
 **Try it online: <https://edipermadi.github.io/websim/>**
 
-[ARM simulator](https://edipermadi.github.io/websim/arm-v7/) · [RISC-V simulator](https://edipermadi.github.io/websim/rv32/) · [Course](https://edipermadi.github.io/websim/arm-v7/learn/) · [Thumb-2 reference](https://edipermadi.github.io/websim/arm-v7/thumb-2/) · [ARM reference](https://edipermadi.github.io/websim/arm-v7/arm/)
+[ARM simulator](https://edipermadi.github.io/websim/arm-v7/) · [RISC-V simulator](https://edipermadi.github.io/websim/rv32/) · [Course](https://edipermadi.github.io/websim/arm-v7/learn/) · [Thumb-2 reference](https://edipermadi.github.io/websim/arm-v7/thumb-2/) · [ARM reference](https://edipermadi.github.io/websim/arm-v7/arm/) · [RV32 reference](https://edipermadi.github.io/websim/rv32/reference/)
 
 Built with TypeScript and Vue 3, and deployed as a static site on GitHub Pages.
 
-There is one simulator per architecture, and more are planned. `index.html` is the page that lists them; ARM v7 is served from `arm-v7/` and RV32 from `rv32/`. The course and the instruction references are for ARM so far.
+There is one simulator per architecture, and more are planned. `index.html` is the page that lists them; ARM v7 is served from `arm-v7/` and RV32 from `rv32/`. Both have instruction references; the course is for ARM so far.
 
 A course for beginners is at `arm-v7/learn/`: 86 lessons in three levels, from beginner to advanced, that cover every instruction of both references: Thumb-2, ARM state, DSP, floating point and NEON. They come with exercises that are checked in the page, including bug hunts in broken code. Lessons and exercises are data in `src/learn/lessons.ts` and the `*-lessons.ts` files beside it, and the tests check that no instruction is left out and that the values in the comments are right. `check.ts` runs a learner's code on the simulator core. For a failed check, `reproduce.ts` builds a program that repeats it in the simulator, and a button there brings the fixed code back to the exercise. Progress stays in the browser. `src/learn/qemu` holds the files that the course offers for running a program with newlib's `printf` in QEMU and debugging it with GDB.
 
-Two instruction references come with it: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
+Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
+
+The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction, and chapters on topics such as the calling convention, instruction formats and working without flags. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
 
 ## Features
 

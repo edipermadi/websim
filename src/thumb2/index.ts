@@ -4,6 +4,7 @@ import { fieldsOf } from '../core/fields'
 import { Machine } from '../core/machine'
 import { formatFloat } from '../core/vfp'
 import { neonFields } from './neon-forms'
+import type { BitField, Book, Kit, Outcome } from './book'
 import { ARM_HEADER, HEADERS, type Article, type Availability, type Form } from './types'
 
 export const AVAILABILITY: Record<Availability, string> = {
@@ -11,7 +12,6 @@ export const AVAILABILITY: Record<Availability, string> = {
   fpv5: 'CPUs with FPv5 (Cortex-M7)', m: 'ARMv7-M (Cortex-M3, M4, M7) in this simulator', a: 'ARMv7-A', neon: 'ARMv7-A CPUs with NEON (Cortex-A15)',
 }
 
-export interface BitField { text: string; /** Bits wide. */ width: number; fixed: boolean; name: string }
 export interface Encoding { size: 2 | 4; /** In ARM state: whether the instruction can have a condition. */ conditional: boolean; halves: BitField[][]; error?: string }
 
 /** Fields whose value is part of the opcode, so the diagram shows their bits instead of a name. */
@@ -71,8 +71,6 @@ export function exampleSource(x: Article, arm = false): string {
   return `${x.example.startsWith('.cpu') ? '' : headerOf(x, arm)}${lines.join('\n')}\n${exit}`
 }
 
-export interface Outcome { registers: [string, string][]; flags: string; output: string; message: string; ok: boolean }
-
 /** The lanes of a NEON register, lane 0 first. `what` is like `q0.s16`. */
 function lanes(m: Machine, what: string): string {
   const [, bank, number, kind, size] = /^([dq])(\d+)\.([usxf])(\d+)$/.exec(what)!
@@ -107,4 +105,22 @@ export function runExample(source: string, show = ''): Outcome {
   const ge = (m.apsr >>> 16) & 15
   const flags = `N=${bit(31)} Z=${bit(30)} C=${bit(29)} V=${bit(28)}${bit(27) ? ' Q=1' : ''}${ge ? ` GE=${ge.toString(2).padStart(4, '0')}` : ''}`
   return { registers, flags, output: m.output, message: m.stopped?.message ?? '', ok: m.stopped?.kind === 'exit' }
+}
+
+/** What the reference page needs, for either state of an ARM CPU. */
+export function armKit({ arm = false }: Book): Kit {
+  return {
+    simulator: 'ARM v7 simulator',
+    more: [
+      { text: 'New to assembly? Start with the', href: '../learn/', label: 'course' },
+      { text: 'For the other instruction set, see the', ...(arm ? { href: '../thumb-2/', label: 'Thumb-2 reference' } : { href: '../arm/', label: 'ARM reference' }) },
+    ],
+    availability: (x) => AVAILABILITY[x.on],
+    drawings: (x) => x.forms.map((form) => {
+      const e = encodingOf(x, form, arm)
+      return { syntax: form[0], limits: form[2], label: !arm ? `${e.size * 8}-bit` : e.conditional ? 'Can be conditional' : 'Always runs', parts: [{ rows: e.halves }] }
+    }),
+    source: (x) => exampleSource(x, arm),
+    run: runExample,
+  }
 }

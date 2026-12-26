@@ -19,10 +19,12 @@ export const RichText: FunctionalComponent<{ text: string }> = ({ text }) => {
 RichText.props = ['text']
 
 /** Assembly source with comments and mnemonics marked. */
-export const Code: FunctionalComponent<{ source: string }> = ({ source }) =>
-  h('pre', { class: 'code', tabindex: 0 }, source.replace(/\n$/, '').split('\n').flatMap((line, k): VNodeChild[] => {
-    const [, body, comment] = /^([^@]*)(@.*)?$/.exec(line)!
+export const Code: FunctionalComponent<{ source: string }> = ({ source }) => {
+  const parts = inject(BOOK, undefined)?.comment === '#' ? /^([^#]*)(#.*)?$/ : /^([^@]*)(@.*)?$/
+  return h('pre', { class: 'code', tabindex: 0 }, source.replace(/\n$/, '').split('\n').flatMap((line, k): VNodeChild[] => {
+    const [, body, comment] = parts.exec(line)!
     const m = /^(\s*(?:[\w.$]+:)?\s*)([.\w]+)?(.*)$/.exec(body)!
     return [k ? '\n' : '', m[1], m[2] ? h(m[2][0] === '.' ? 'i' : 'b', m[2]) : '', m[3], comment ? h('span', { class: 'comment' }, comment) : '']
   }))
+}
 Code.props = ['source']

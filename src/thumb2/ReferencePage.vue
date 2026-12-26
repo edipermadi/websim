@@ -4,13 +4,12 @@ import { programHash } from '../share'
 import ThemeSelect from '../components/ThemeSelect.vue'
 import BitDiagram from './BitDiagram.vue'
 import TextBlocks from './TextBlocks.vue'
-import { AVAILABILITY, encodingOf, exampleSource, runExample } from './index'
-import { BOOK, nameOf } from './book'
+import { BOOK, KIT, nameOf } from './book'
 import { Code, RichText } from './RichText'
 
 const book = inject(BOOK)!
+const kit = inject(KIT)!
 const { anchor, lookup, search } = book
-const other = book.arm ? { name: 'Thumb-2', path: 'thumb-2' } : { name: 'ARM', path: 'arm' }
 const query = ref('')
 const current = ref('')
 const heading = ref<HTMLElement>()
@@ -19,12 +18,12 @@ const found = computed(() => search(query.value))
 const page = computed(() => (current.value ? lookup(current.value) : undefined))
 const article = computed(() => (page.value && 'forms' in page.value ? page.value : null))
 const chapter = computed(() => (page.value && 'blocks' in page.value ? page.value : null))
-const encodings = computed(() => article.value?.forms.map((f) => ({ syntax: f[0], limits: f[2], ...encodingOf(article.value!, f, book.arm) })) ?? [])
+const encodings = computed(() => (article.value ? kit.drawings(article.value) : []))
 const syntax = computed(() => [...new Set(encodings.value.map((e) => e.syntax))].join('\n'))
 const example = computed(() => {
   if (!article.value?.example) return null
-  const source = exampleSource(article.value, book.arm)
-  return { source, ...runExample(source, article.value.show) }
+  const source = kit.source(article.value)
+  return { source, ...kit.run(source, article.value.show) }
 })
 const link = ref('')
 watch(example, async (e) => {
@@ -69,7 +68,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
   <header>
     <a class="home" href="#">{{ book.name }} reference</a>
     <input ref="searchBox" v-model="query" type="search" aria-label="Search the reference" placeholder="Search (press /)" @keydown.enter="openFirst" />
-    <a class="sim" href="../">ARM v7 simulator</a>
+    <a class="sim" href="../">{{ kit.simulator }}</a>
     <ThemeSelect />
   </header>
   <div class="layout" :class="{ searching: query.trim() }">
@@ -88,7 +87,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
     <main>
       <article v-if="article" :key="article.id">
         <h1 ref="heading" tabindex="-1"><code v-for="n in article.names" :key="n" :class="{ chosen: article.names.length > 1 && n === current.toLowerCase() }">{{ n }}</code></h1>
-        <p class="title">{{ article.title }}<span>{{ article.since ?? AVAILABILITY[article.on] }}</span></p>
+        <p class="title">{{ article.title }}<span>{{ article.since ?? kit.availability(article) }}</span></p>
         <p class="about"><RichText :text="article.about" /></p>
 
         <h2>Syntax</h2>
@@ -97,8 +96,10 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
         <h2>Operation</h2>
         <pre class="code" tabindex="0">{{ article.operation }}</pre>
 
-        <h2>Flags</h2>
-        <p><RichText :text="article.flags" /></p>
+        <template v-if="article.flags">
+          <h2>Flags</h2>
+          <p><RichText :text="article.flags" /></p>
+        </template>
 
         <template v-if="article.notes.length">
           <h2>Notes</h2>
@@ -111,7 +112,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
           <div class="result">
             <h3>Result</h3>
             <dl v-if="example.registers.length"><div v-for="[n, v] in example.registers" :key="n"><dt>{{ n }}</dt><dd>{{ v }}</dd></div></dl>
-            <p><code>{{ example.flags }}</code></p>
+            <p v-if="example.flags"><code>{{ example.flags }}</code></p>
             <p v-if="example.output">Prints <code>{{ example.output }}</code></p>
             <p v-if="!example.ok">Stops with: {{ example.message }}</p>
           </div>
@@ -120,9 +121,12 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
 
         <h2>Encodings</h2>
         <section v-for="(e, k) in encodings" :key="k" class="encoding">
-          <p class="syntax"><code>{{ e.syntax }}</code><span>{{ !book.arm ? `${e.size * 8}-bit` : e.conditional ? 'Can be conditional' : 'Always runs' }}</span></p>
+          <p class="syntax"><code>{{ e.syntax }}</code><span>{{ e.label }}</span></p>
           <p v-if="e.limits" class="limits"><RichText :text="e.limits" /></p>
-          <BitDiagram :halves="e.halves" />
+          <template v-for="(p, n) in e.parts" :key="n">
+            <p v-if="p.code" class="expansion"><code>{{ p.code }}</code></p>
+            <BitDiagram :rows="p.rows" />
+          </template>
         </section>
 
         <template v-if="article.see.length">
@@ -140,8 +144,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
         <h1 ref="heading" tabindex="-1">{{ book.name }} instruction reference</h1>
         <p v-if="current" class="none">There is no article called “{{ current }}”.</p>
         <p>{{ book.about }}</p>
-        <p>New to assembly? Start with the <a href="../learn/">course</a>.</p>
-        <p>For the other instruction set, see the <a :href="`../${other.path}/`">{{ other.name }} reference</a>.</p>
+        <p v-for="m in kit.more" :key="m.href">{{ m.text }} <a :href="m.href">{{ m.label }}</a>.</p>
         <h2>Concepts</h2>
         <ul class="index"><li v-for="c in book.chapters" :key="c.id"><a :href="`#${c.id}`">{{ c.title }}</a></li></ul>
         <template v-for="s in book.sections" :key="s.title">

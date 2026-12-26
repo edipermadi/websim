@@ -17,7 +17,7 @@ const info = computed(() => {
   const i = machine.instructionAt(pc)
   if (!i) return null
   return {
-    pc, text: disassemble(i, pc, (a) => [...p.symbols].find(([, v]) => v === a)?.[0]), form: FORMATS[i.format] ?? `${i.format}-type`, about: describeOp(i.op),
+    pc, text: disassemble(i, pc, (a) => [...p.symbols].find(([, v]) => v === a)?.[0]), form: FORMATS[i.format] ?? `${i.format}-type`, about: describeOp(i.op), article: i.format === 'illegal' ? '' : `./reference/#${i.op}`,
     fields: fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) })),
     branch: i.format === 'B' ? { taken: machine.taken(i) } : null,
   }
@@ -33,6 +33,7 @@ const info = computed(() => {
       </div>
       <p class="ins-about">
         {{ info.about }}.
+        <a v-if="info.article" :href="info.article" target="_blank">Read more</a>
         <span v-if="info.branch" :class="info.branch.taken ? 'pass' : 'skip'">{{ info.branch.taken ? 'The condition is true, so it jumps.' : 'The condition is false, so it goes on.' }}</span>
       </p>
       <div class="bits whole">
