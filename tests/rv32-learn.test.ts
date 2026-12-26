@@ -1,0 +1,185 @@
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { handoffKey, sendToExercise } from '../src/learn/handoff'
+import type { Lesson } from '../src/learn/types'
+import { RV32 } from '../src/rv32/arch'
+import { assemble } from '../src/rv32/assembler'
+import { RV32_BOOK } from '../src/rv32/book'
+import { regNumber } from '../src/rv32/isa'
+import { check } from '../src/rv32/learn/check'
+import { RV32_COURSE, UNITS } from '../src/rv32/learn/course'
+import { layout } from '../src/rv32/learn/frame'
+import { RV32_KEY } from '../src/rv32/learn/key'
+import { junk, restore } from '../src/rv32/learn/reproduce'
+import { Machine } from '../src/rv32/machine'
+import type { Block } from '../src/thumb2/types'
+
+const { lessons: LESSONS, exercises: EXERCISES, progress, receive, received } = RV32_COURSE
+const strings = (b: Block): string[] => (typeof b === 'string' ? [b] : 'table' in b ? b.table.flat() : 'list' in b ? b.list : [])
+const blocksOf = (l: Lesson) => [...l.blocks, ...(l.uses ?? [])]
+const programs = (l: Lesson) => blocksOf(l).flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : []))
+const exercise = (id: string) => EXERCISES.find((x) => x.id === id)!
+const failure = (r: ReturnType<typeof check>) => r.results.find((x) => !x.ok)?.text ?? ''
+/** The solution of an exercise with a part replaced. */
+const altered = (id: string, from: string | RegExp, to: string) => {
+  const x = exercise(id)
+  const s = x.solution.replace(from, to)
+  expect(s).not.toBe(x.solution)
+  return failure(check(x, s))
+}
+const m = new Machine()
+/** Runs a program, and calls `each` after every instruction with its line. */
+function run(source: string, each?: (line: number) => void): string {
+  const { program, errors } = assemble(source)
+  expect(errors, source).toEqual([])
+  m.load(program!)
+  for (let n = 0; n < 20000 && !m.stopped; n++) {
+    const line = program!.lineOf.get(m.pc)!
+    m.step()
+    // A line such as `sext.b a0, t0` has two instructions, and is done after the second.
+    if (program!.lineOf.get(m.pc) !== line) each?.(line)
+  }
+  expect(m.stopped, `${source}\n${m.stopped?.message}`).toMatchObject({ kind: 'exit' })
+  return m.output
+}
+
+describe('RV32 course', () => {
+  it('has unique names and working links', () => {
+    for (const ids of [LESSONS.map((l) => l.id), EXERCISES.map((x) => x.id), [...LESSONS, ...EXERCISES].map((x) => x.id)]) expect(ids.filter((x, k) => ids.indexOf(x) !== k)).toEqual([])
+    for (const l of LESSONS) {
+      for (const t of [l.goal, ...blocksOf(l).flatMap(strings), ...l.quiz.flat(), ...l.exercises.flatMap((x) => [x.task, x.hint])]) {
+        expect(t.split('`').length % 2, `backticks in ${l.id}: ${t}`).toBe(1)
+        expect(t, 'code inside bold text').not.toMatch(/\*\*[^*]*`[^*]*\*\*(?=[ .,]|$)/)
+        for (const x of t.matchAll(/\[\[([^\]|]+)/g)) expect(RV32_BOOK.lookup(x[1]), `${l.id} links to ${x[1]}`).toBeDefined()
+      }
+    }
+  })
+  it('has all levels in order, and a use case and a quiz in every lesson', () => {
+    expect([...new Set(UNITS.map((u) => u.level))]).toEqual(['Beginner', 'Intermediate', 'Advanced', undefined])
+    const lessons = UNITS.filter((u) => u.level).flatMap((u) => u.lessons)
+    expect(lessons.filter((l) => !l.exercises.length || !l.uses?.length || !l.quiz.length).map((l) => l.id)).toEqual([])
+  })
+  it('teaches every instruction of the reference', () => {
+    // These have no effect that a program here could show.
+    const onlyExplained = ['ebreak', 'fence', 'unimp', 'nop']
+    const used = new Set<string>()
+    const named = new Set<string>()
+    for (const l of LESSONS) {
+      for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) for (const line of source.split('\n')) { const w = /^\s+([a-z][\w.]*)/.exec(line); if (w) { used.add(RV32_BOOK.lookup(w[1])?.id ?? ''); named.add(w[1]) } }
+      for (const t of blocksOf(l).flatMap(strings)) for (const x of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (x[1] ?? x[2]).match(/[a-z][a-z0-9.]*/g) ?? []) named.add(w)
+    }
+    expect(RV32_BOOK.articles.map((x) => x.id).filter((id) => !used.has(id) && !onlyExplained.includes(id))).toEqual([])
+    expect(RV32_BOOK.articles.flatMap((x) => x.names).filter((n) => !named.has(n))).toEqual([])
+  })
+  it.each(LESSONS.map((l) => [l.id, l] as const))('programs in %s print what they say, and their comments are right', (_id, l) => {
+    for (const b of blocksOf(l)) {
+      if (typeof b !== 'object' || !('code' in b)) continue
+      if (!b.plain) for (const line of b.code.split('\n')) expect(line.length, line).toBeLessThan(80)
+      if (!b.run) { expect(b.code).not.toMatch(/\becall\b/); continue }
+      const says = [...b.code.matchAll(/# print (\S+)$/gm)].map((x) => x[1]).join('')
+      expect(run(b.code).replaceAll(' ', ''), b.code).toBe(says)
+    }
+    for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) {
+      const lines = source.split('\n')
+      const claims = lines.map((t) => /^[^#]*\S *# ([ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+))$/.exec(t))
+      if (!claims.some(Boolean)) continue
+      const seen = new Set<number>()
+      run(source, (line) => {
+        const c = claims[line - 1]
+        if (!c || seen.has(line)) return
+        seen.add(line)
+        const v = c[2].startsWith('-') ? -c[2].slice(1) : +c[2]
+        expect(m.r[regNumber(c[1])], lines[line - 1].trim()).toBe(v >>> 0)
+      })
+      claims.forEach((c, k) => { if (c) expect(seen.has(k + 1), `never checked: ${lines[k].trim()}`).toBe(true) })
+    }
+  })
+  it.each(EXERCISES.map((x) => [x.id, x] as const))('%s: the solution passes and the starter does not', (_id, x) => {
+    const solved = check(x, x.solution)
+    expect(solved.errors).toEqual([])
+    expect(solved.results.filter((r) => !r.ok)).toEqual([])
+    expect(solved.results.length).toBeGreaterThan(0)
+    const begun = check(x, x.starter)
+    expect(begun.errors).toEqual([])
+    expect(begun.ok).toBe(false)
+    for (const s of [x.starter, x.solution]) for (const line of s.split('\n')) expect(line.length, line).toBeLessThan(80)
+    const output = run(x.solution)
+    const should = /# should print (\S+)/.exec(x.solution)
+    if (should) expect(output).toBe(should[1])
+  })
+  it.each(EXERCISES.filter((x) => x.call).map((x) => [x.id, x] as const))('%s: a failed case can be repeated in the simulator', (_id, x) => {
+    // Returning at once fails with the registers as they came in, so every case can be compared with what the check set up.
+    const wrong = x.solution.replace(new RegExp(`^${x.call}:\n`, 'm'), `${x.call}:\n        ebreak\n`)
+    const failed = check(x, wrong).results.filter((r) => !r.ok && r.program)
+    expect(failed.length).toBe(x.cases!.length)
+    failed.forEach((r, n) => {
+      const c = x.cases![n]
+      expect(r.program!.startsWith(wrong.trimEnd())).toBe(true)
+      expect(restore(r.program!, x)).toBe(wrong)
+      const { program } = assemble(r.program!)
+      m.load(program!)
+      const stops: number[][] = []
+      for (let k = 0; k < 1000 && stops.length < 2 && m.stopped?.kind !== 'exit'; k++) { m.step(); if (m.stopped?.kind === 'breakpoint') { stops.push([...m.r]); m.stopped = null } }
+      expect(stops.length, 'stops before the call and in the function').toBe(2)
+      const r1 = stops[1]
+      c.args.slice(0, 8).forEach((a, k) => { if (typeof a === 'number') expect(r1[10 + k]).toBe(a >>> 0) })
+      const memory = new DataView(m.ram.buffer)
+      c.args.slice(8).forEach((a, k) => expect(memory.getInt32(r1[2] - 0x20000000 + 4 * k, true)).toBe(a))
+      for (let k = 3; k < 32; k++) if (k < 10 || k >= 10 + Math.min(8, c.args.length) && k !== 1) expect(r1[k], `x${k}`).toBe(junk(k))
+    })
+  })
+  it('explains what is wrong', () => {
+    expect(altered('negate', 'addi    a0, a0, 1', 'addi    a0, a0, 2')).toMatch(/should return -9, but returned -8/)
+    expect(altered('sum-to', 'li      t0, 0', 'li      s0, 0\n        li      t0, 0')).toMatch(/s0 was changed/)
+    expect(altered('sum-of-squares', /addi {4}sp, sp, 16/, 'nop')).toMatch(/sp moved by -16 bytes/)
+    expect(altered('sum-to', 'addi    a0, a0, -1', 'nop')).toMatch(/still running/)
+    expect(altered('sum-array', 'addi    a0, a0, 4', 'addi    a0, a0, 2')).toMatch(/misaligned/)
+    expect(altered('swap', 'sw      t1, 0(a0)', 'nop')).toMatch(/memory should hold/)
+    expect(altered('write-text', 'ecall\n        ret', 'ret')).toMatch(/should print "Done\."/)
+    expect(altered('times-ten', 'slli    t1, a0, 1', 'li      t1, 2\n        mul     t1, a0, t1')).toMatch(/without mul/)
+    expect(altered('sum-to', 'mv      a0, t0\n        ret', 'li      a7, 10\n        ecall')).toMatch(/ended inside the function/)
+    expect(altered('total', 'sw      a0, 0(t0)', 'nop')).toMatch(/total should be 84, but is 1/)
+    expect(failure(check(exercise('same-secret'), exercise('same-secret').starter))).toMatch(/time depends on the data/)
+    expect(failure(check(exercise('fast-sum'), exercise('fast-sum').starter))).toMatch(/the goal is 90 or fewer/)
+  })
+  it('hands code over between the simulator and the exercise, apart from the other course', () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) })
+    expect(RV32.course).toBe(RV32_KEY)
+    const x = exercise('negate')
+    const r = check(x, x.starter).results.find((y) => y.program)!
+    expect(sendToExercise(x.id, r.program!.replace('# your code here', 'neg a0, a0'), RV32.course)).toBe(true)
+    expect([...store.keys()]).toEqual([handoffKey(RV32_KEY)])
+    expect(receive()).toBe('negate')
+    expect(received.value).toBe('negate')
+    expect(progress.code.negate).toBe(x.starter.replace('# your code here', 'neg a0, a0'))
+    expect(receive()).toBe('')
+    expect([...store.keys()]).toEqual([RV32_KEY])
+    vi.unstubAllGlobals()
+  })
+  it('puts back the values that a trial changed', () => {
+    const x = exercise('total')
+    const wrong = x.solution.replace('mul ', 'add ')
+    const programs = check(x, wrong).results.filter((r) => !r.ok).map((r) => r.program!)
+    expect(programs.length).toBe(3)
+    expect(programs[1]).toContain('.word 250')
+    for (const p of programs) expect(restore(p, x)).toBe(wrong)
+  })
+  it('lines up code', () => { expect(layout('li a0, 1 # one\nx:\nret  # back\n.data\n# note')).toBe('        li      a0, 1           # one\nx:\n        ret                     # back\n.data\n# note') })
+
+  const hasTools = ['make', 'riscv64-unknown-elf-gcc', 'qemu-system-riscv32'].every((t) => spawnSync(t, ['--version']).status === 0)
+  it.skipIf(!hasTools)('the files of the last unit build and run', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rv32-course-'))
+    try {
+      for (const b of LESSONS.find((l) => l.id === 'tools')!.blocks) if (typeof b === 'object' && 'code' in b && b.file) writeFileSync(join(dir, b.file), b.code)
+      const r = spawnSync('make', ['run'], { cwd: dir, encoding: 'utf8', timeout: 20000, input: '' })
+      if (process.env.KEEP) cpSync(dir, process.env.KEEP, { recursive: true })
+      expect(r.stdout + r.stderr).toMatch(/The sum is 100\r?\n/)
+      expect(r.status, r.stderr).toBe(0)
+      expect(r.stderr).not.toMatch(/warning/i)
+    } finally { rmSync(dir, { recursive: true }) }
+  }, 30000)
+})

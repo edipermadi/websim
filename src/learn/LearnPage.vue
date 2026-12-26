@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ThemeSelect from '../components/ThemeSelect.vue'
 import LessonBody from './LessonBody.vue'
-import { HANDOFF_KEY } from './handoff'
-import { EXERCISES, LESSONS, UNITS } from './lessons'
-import { progress } from './progress'
-import { receive } from './receive'
+import { COURSE } from './course'
+import { handoffKey } from './handoff'
 import type { Lesson } from './types'
+
+/** The texts that differ between courses are slots. */
+const course = inject(COURSE)!
+const { title, units: UNITS, lessons: LESSONS, exercises: EXERCISES, progress, receive } = course
 
 const current = ref('')
 const heading = ref<HTMLElement>()
@@ -31,7 +33,7 @@ const next = computed(() => LESSONS.find((l) => !finished(l))!)
 function route() {
   const name = decodeURIComponent(location.hash.slice(1))
   current.value = LESSONS.find((l) => l.id === name || l.exercises.some((x) => x.id === name))?.id ?? name
-  document.title = lesson.value ? `${lesson.value.title} | Learn ARM assembly` : 'Learn ARM assembly'
+  document.title = lesson.value ? `${lesson.value.title} | ${title}` : title
 }
 /** The list of lessons can be taller than the window. */
 const showInList = () => document.querySelector('nav [aria-current]')?.scrollIntoView({ block: 'nearest' })
@@ -64,7 +66,7 @@ function navigate() {
 }
 /** The simulator, in another tab, has left code for an exercise. */
 function onStorage(e: StorageEvent) {
-  if (e.key !== HANDOFF_KEY || !e.newValue) return
+  if (e.key !== handoffKey(course.key) || !e.newValue) return
   const id = receive()
   if (id && !lesson.value?.exercises.some((x) => x.id === id)) location.hash = id
 }
@@ -76,9 +78,9 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
 
 <template>
   <header>
-    <a class="home" href="#">Learn ARM assembly</a>
+    <a class="home" href="#">{{ title }}</a>
     <button v-if="lesson" ref="menu" type="button" class="menu" :aria-expanded="listing" aria-controls="lessons" @click="listing ? closeList() : openList()">Lessons</button>
-    <a class="sim" href="../">ARM v7 simulator</a>
+    <a class="sim" href="../">{{ course.simulator }}</a>
     <ThemeSelect />
   </header>
   <div class="layout" :class="{ searching: listing }">
@@ -99,17 +101,15 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
       </article>
 
       <article v-else>
-        <h1 ref="heading" tabindex="-1">Learn ARM assembly</h1>
+        <h1 ref="heading" tabindex="-1">{{ title }}</h1>
         <p v-if="current" class="none">There is no lesson called “{{ current }}”.</p>
-        <p>A course for learning on your own, from the first instruction to the last. It teaches Thumb-2, the instruction set of Cortex-M microcontrollers, with its DSP and floating-point extensions, and then the ARM instruction set of larger processors with NEON. Everything runs in this browser. You need no experience with assembly. Having written a few small programs in any language helps.</p>
+        <slot name="about" />
         <p>Each lesson explains an idea, shows programs to run and step through, gives a use case from real programs, and ends with exercises. Write your solution in the page and press Check: it runs your code with different inputs and says what went wrong. If a check fails, “Step through this case” opens the simulator with exactly that input. Fix your code there, and “Use in the exercise” brings it back.</p>
         <p>{{ total ? `You have solved ${total} of ${EXERCISES.length} exercises.` : `There are ${LESSONS.length} lessons and ${EXERCISES.length} exercises.` }} Your progress and code are saved in this browser only.</p>
         <p><a class="button" :href="`#${next.id}`">{{ total ? `Continue with “${next.title}”` : 'Start with the first lesson' }}</a></p>
         <h2>Choose your level</h2>
         <ul>
-          <li><strong>Beginner:</strong> the first five units, in order. They teach you to write programs. Then skip to <a :href="`#${afterSkip.id}`">{{ afterSkip.title }}</a>. You need nothing from the other units.</li>
-          <li><strong>Intermediate:</strong> well-known algorithms, the rest of the instructions, interrupts and floating point. If you already know the basics of ARM, start here.</li>
-          <li><strong>Advanced:</strong> vectors with NEON, fast code, and the parts of an operating system: memory, tasks, system calls and crash reports.</li>
+          <slot name="levels" :after="afterSkip" />
         </ul>
         <template v-for="u in UNITS" :key="u.title">
           <h2>{{ u.title }}<span v-if="u.level" class="level">{{ u.level }}</span></h2>
@@ -122,7 +122,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
           </ol>
         </template>
         <h2>While you learn</h2>
-        <p>Links in the lessons lead to the <a href="../thumb-2/">Thumb-2 reference</a> and the <a href="../arm/">ARM reference</a>, which explain every instruction in detail. Use them as dictionaries, not as books to read through.</p>
+        <slot name="references" />
       </article>
 
       <footer v-if="lesson">

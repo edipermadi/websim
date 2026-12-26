@@ -60,23 +60,27 @@ export function reproduceCase(source: string, x: Exercise, c: Case, arm: boolean
 }
 
 /** The first word at a label in .data, as written in the source. */
-const wordLine = (label: string) => new RegExp(`^(\\s*${label}:\\s*\\.word\\s+)([^\\s,@]+)`, 'm')
+const wordLine = (label: string) => new RegExp(`^(\\s*${label}:\\s*\\.word\\s+)([^\\s,@#]+)`, 'm')
 const wordAt = (source: string, label: string) => wordLine(label).exec(source)?.[2]
 const setWord = (source: string, label: string, value: string) => source.replace(wordLine(label), (_, before) => before + value)
 
 /** The learner's program with the values of one trial in .data. */
-export function reproduceTrial(source: string, t: Trial): string | undefined {
+export function setTrial(source: string, t: Trial): string | undefined {
   let text = source
   for (const [label, v] of Object.entries(t.set ?? {})) {
     if (wordAt(text, label) === undefined) return undefined
     text = setWord(text, label, String(v))
   }
-  return usable(text)
+  return text
+}
+export function reproduceTrial(source: string, t: Trial): string | undefined {
+  const text = setTrial(source, t)
+  return text === undefined ? undefined : usable(text)
 }
 
 /** The learner's program again, without what was added or changed to show a failure. */
-export function restore(source: string, x: Exercise): string {
-  const added = source.indexOf(MARKER)
+export function restore(source: string, x: Exercise, marker = MARKER): string {
+  const added = source.indexOf(marker)
   let text = added < 0 ? source : `${source.slice(0, added).trimEnd()}\n`
   const trial = x.trials?.find((t) => t.set && Object.entries(t.set).every(([label, v]) => wordAt(text, label) === String(v)))
   for (const label of Object.keys(trial?.set ?? {})) text = setWord(text, label, wordAt(x.starter, label)!)

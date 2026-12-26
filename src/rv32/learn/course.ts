@@ -1,0 +1,14 @@
+import { createCourse } from '../../learn/course'
+import type { Unit } from '../../learn/types'
+import { RV32_BOOK } from '../book'
+import { riscv } from '../language'
+import { ADVANCED } from './advanced'
+import { BEGINNER } from './beginner'
+import { check } from './check'
+import { INTERMEDIATE } from './intermediate'
+import { RV32_KEY } from './key'
+import { restore } from './reproduce'
+
+/** The levels come in this order, so that beginners can leave out the rest. Every program and solution is run by the tests. */
+export const UNITS: Unit[] = [...BEGINNER, ...INTERMEDIATE, ...ADVANCED]
+export const RV32_COURSE = createCourse({ title: 'Learn RISC-V assembly', simulator: 'RV32 simulator', key: RV32_KEY, units: UNITS, language: riscv, book: () => RV32_BOOK, check, restore })

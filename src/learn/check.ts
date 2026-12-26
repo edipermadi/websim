@@ -1,4 +1,4 @@
-import { assemble, type Diagnostic, type Program } from '../core/assembler'
+import { assemble, type Program } from '../core/assembler'
 import { hex } from '../core/bits'
 import { Machine, RAM_BASE } from '../core/machine'
 import { ARM } from '../arm/book'
@@ -6,10 +6,8 @@ import type { Book } from '../thumb2/book'
 import { THUMB } from '../thumb2/names'
 import { JUNK_FLOAT, junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
 import { formatFloat } from '../core/vfp'
-import type { Arg, Case, Elements, Exercise, Trial } from './types'
-
-export interface Result { ok: boolean; text: string; /** For a failure: a program that shows it in the simulator. */ program?: string }
-export interface Report { ok: boolean; errors: Diagnostic[]; results: Result[] }
+import type { Case, Exercise, Report, Result, Trial } from './types'
+import { bytesOf, describe, list, quote, unpack } from './values'
 
 const MAX_STEPS = 200_000
 /** Arguments go in the upper half of RAM, away from .data and the stack. */
@@ -20,24 +18,6 @@ const machine = new Machine()
 const addressOf = (p: Program, label: string) => (p.symbols.get(label) ?? 0) & ~1
 /** Whether the code at a label is for ARM state. */
 const isArm = (p: Program, label: string) => { const at = addressOf(p, label); return !!p.listing.find((e) => e.address === at && e.kind === 'code')?.arm }
-
-const quote = (s: string) => JSON.stringify(s)
-/** An array of elements as it lies in memory. */
-const packed = (a: Elements) => ('bytes' in a ? Int8Array.from(a.bytes) : 'halves' in a ? Int16Array.from(a.halves) : Float32Array.from(a.floats))
-const list = (a: Elements): string => ('bytes' in a ? `bytes [${a.bytes.join(', ')}]` : 'halves' in a ? `halfwords [${a.halves.join(', ')}]` : `floats [${a.floats.map((v) => formatFloat(Math.fround(v), true)).join(', ')}]`)
-/** Bytes read back as elements of the same kind. */
-const unpack = (a: Elements, b: Uint8Array): Elements => ('bytes' in a ? { bytes: [...(a.bytes.some((v) => v < 0) ? new Int8Array(b.buffer) : b)] } : 'halves' in a ? { halves: [...(a.halves.some((v) => v > 32767) ? new Uint16Array(b.buffer) : new Int16Array(b.buffer))] } : { floats: [...new Float32Array(b.buffer)] })
-const bytesOf = (a: Arg, at: number): number[] => {
-  if (typeof a === 'string') return [...new TextEncoder().encode(a), 0]
-  if (Array.isArray(a)) return a.flatMap((w) => { const v = typeof w === 'number' ? w : at + 4 * w.to; return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24] })
-  return typeof a === 'object' && !('label' in a) ? [...new Uint8Array(packed(a).buffer)] : []
-}
-function describe(a: Arg, asHex: boolean): string {
-  if (typeof a === 'number') return asHex ? `0x${(a >>> 0).toString(16)}` : String(a)
-  if (typeof a === 'string') return quote(a)
-  if (Array.isArray(a)) return `[${a.map((w) => (typeof w === 'number' ? w : `address of word ${w.to}`)).join(', ')}]`
-  return 'label' in a ? a.label : list(a)
-}
 
 /** Runs until the machine stops. Returns what went wrong, or '' if it ended normally. */
 let executed = 0

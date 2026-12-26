@@ -63,7 +63,7 @@ export function runExample(source: string): Outcome {
 
 export const KIT: Kit = {
   simulator: 'RV32 simulator',
-  more: [{ text: 'To write and run programs, open the', href: '../', label: 'simulator' }],
+  more: [{ text: 'New to assembly? Start with the', href: '../learn/', label: 'course' }, { text: 'To write and run programs, open the', href: '../', label: 'simulator' }],
   availability: () => '',
   drawings: (x) => x.forms.map(([syntax, sample, limits]) => {
     const real = EXPANSIONS.get(syntax)

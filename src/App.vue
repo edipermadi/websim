@@ -59,7 +59,7 @@ async function share() {
 }
 
 function useInExercise() {
-  if (!sendToExercise(exercise.value, source.value)) {
+  if (!sendToExercise(exercise.value, source.value, arch.course)) {
     exerciseLabel.value = 'The browser blocks saving'
     return
   }

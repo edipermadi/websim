@@ -1,9 +1,5 @@
-import '@fontsource/ibm-plex-mono/latin-400.css'
-import '@fontsource/ibm-plex-mono/latin-600.css'
-import { createApp } from 'vue'
-import LearnPage from './LearnPage.vue'
-import '../thumb2/thumb2.css'
-import '../editor.css'
-import './learn.css'
+import { ARM_COURSE } from './arm-course'
+import ArmLearnPage from './ArmLearnPage.vue'
+import { mountCourse } from './mount'
 
-createApp(LearnPage).mount('#app')
+mountCourse(ArmLearnPage, ARM_COURSE)

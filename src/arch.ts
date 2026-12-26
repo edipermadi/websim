@@ -51,6 +51,8 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   title: string
   subtitle: string
   storageKey: string
+  /** The name under which the browser keeps the work in its course; ARM's if not given. */
+  course?: string
   examples: Example[]
   language: Extension
   codeBase: number

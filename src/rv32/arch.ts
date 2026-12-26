@@ -6,6 +6,7 @@ import InstructionInspector from './InstructionInspector.vue'
 import { decode, disassemble } from './isa'
 import { riscv } from './language'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './machine'
+import { RV32_KEY } from './learn/key'
 import ReferenceView from './ReferenceView.vue'
 import RegisterPanel from './RegisterPanel.vue'
 
@@ -31,6 +32,7 @@ export const RV32: Arch<Machine, Program> = {
   title: 'RV32 simulator',
   subtitle: 'RISC-V, RV32IM',
   storageKey: 'websim.rv32.source',
+  course: RV32_KEY,
   examples,
   language: riscv,
   codeBase: CODE_BASE,

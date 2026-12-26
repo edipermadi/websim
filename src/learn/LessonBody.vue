@@ -1,16 +1,15 @@
 <script setup lang="ts">
-import { provide } from 'vue'
-import { ARM } from '../arm/book'
+import { inject, provide } from 'vue'
 import { BOOK, BOOK_URL } from '../thumb2/book'
-import { THUMB } from '../thumb2/names'
 import { RichText } from '../thumb2/RichText'
 import TextBlocks from '../thumb2/TextBlocks.vue'
+import { COURSE } from './course'
 import ExerciseCard from './ExerciseCard.vue'
 import type { Lesson } from './types'
 
 /** The page makes a new one for every lesson, so the reference that links lead to is fixed. */
 const { lesson } = defineProps<{ lesson: Lesson }>()
-const book = lesson.arm ? ARM : THUMB
+const book = inject(COURSE)!.book(lesson)
 provide(BOOK, book)
 provide(BOOK_URL, `../${book.path}/`)
 </script>

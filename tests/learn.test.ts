@@ -5,9 +5,8 @@ import { isAbsolute, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { check } from '../src/learn/check'
 import { layout } from '../src/learn/frame'
-import { HANDOFF_KEY, sendToExercise } from '../src/learn/handoff'
-import { progress } from '../src/learn/progress'
-import { receive, received } from '../src/learn/receive'
+import { ARM_COURSE } from '../src/learn/arm-course'
+import { ARM_KEY, handoffKey, sendToExercise } from '../src/learn/handoff'
 import { junk, restore } from '../src/learn/reproduce'
 import { exerciseFromHash, programFromHash, programHash, withExercise } from '../src/share'
 import { EXERCISES, LESSONS, UNITS } from '../src/learn/lessons'
@@ -21,6 +20,7 @@ import type { Lesson } from '../src/learn/types'
 import { USES } from '../src/learn/uses'
 import type { Block } from '../src/thumb2/types'
 
+const { progress, receive, received } = ARM_COURSE
 const strings = (b: Block): string[] => (typeof b === 'string' ? [b] : 'table' in b ? b.table.flat() : 'list' in b ? b.list : [])
 const blocksOf = (l: Lesson) => [...l.blocks, ...(l.uses ?? [])]
 const exercise = (id: string) => EXERCISES.find((x) => x.id === id)!
@@ -233,7 +233,7 @@ describe('course', () => {
       expect(receive()).toBe('')
       sendToExercise('no-such-exercise', 'x')
       expect(receive()).toBe('')
-      store.set(HANDOFF_KEY, '{broken')
+      store.set(handoffKey(ARM_KEY), '{broken')
       expect(receive()).toBe('')
       expect(Object.keys(progress.code)).toEqual(['smaller'])
     } finally { vi.unstubAllGlobals(); delete progress.code.smaller; received.value = '' }
