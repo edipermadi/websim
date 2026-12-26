@@ -7,7 +7,7 @@ export default defineConfig({
   base: './',
   // Each simulator is its own page; the root page lists them.
   appType: 'mpa',
-  build: { rolldownOptions: { input: ['index.html', 'arm-v7/index.html', 'arm-v7/learn/index.html', 'arm-v7/arm/index.html', 'arm-v7/thumb-2/index.html', 'arm-v8/index.html', 'arm-v8/reference/index.html', 'rv32/index.html', 'rv32/learn/index.html', 'rv32/reference/index.html'] } },
+  build: { rolldownOptions: { input: ['index.html', 'arm-v7/index.html', 'arm-v7/learn/index.html', 'arm-v7/arm/index.html', 'arm-v7/thumb-2/index.html', 'arm-v8/index.html', 'arm-v8/learn/index.html', 'arm-v8/reference/index.html', 'rv32/index.html', 'rv32/learn/index.html', 'rv32/reference/index.html'] } },
   plugins: [
     vue(),
     // Applies a saved theme before the first paint, so that pages do not flash in the wrong colours.

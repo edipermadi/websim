@@ -65,7 +65,7 @@ export function runExample(source: string): Outcome {
 
 export const KIT: Kit = {
   simulator: 'ARM v8 simulator',
-  more: [{ text: 'To write and run programs, open the', href: '../', label: 'simulator' }, { text: 'For 32-bit ARM, see the', href: '../../arm-v7/arm/', label: 'ARM v7 reference' }],
+  more: [{ text: 'New to assembly? Start with the', href: '../learn/', label: 'course' }, { text: 'To write and run programs, open the', href: '../', label: 'simulator' }, { text: 'For 32-bit ARM, see the', href: '../../arm-v7/arm/', label: 'ARM v7 reference' }],
   availability: (x) => (x.on === 'neon' ? [x.names.some((n) => /^f|cvtf$/.test(n)) || /^(ld|st)[urnp]/.test(x.names[0]) ? 'Floating point' : '', x.forms.some(([s, , limits]) => /V\w+\.|\bQt/.test(s + limits)) ? 'NEON' : ''].filter(Boolean).join(' and ') : x.forms.every(([s]) => ALIASES.has(s)) ? 'Alias' : 'A64 base'),
   drawings: (x) => x.forms.map(draw),
   source: exampleSource,

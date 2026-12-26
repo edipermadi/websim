@@ -59,8 +59,8 @@ export function reproduceCase(source: string, x: Exercise, c: Case, arm: boolean
   ].join('\n'))}\n`)
 }
 
-/** The first word at a label in .data, as written in the source. */
-const wordLine = (label: string) => new RegExp(`^(\\s*${label}:\\s*\\.word\\s+)([^\\s,@#]+)`, 'm')
+/** The first word, or doubleword, at a label in .data, as written in the source. */
+const wordLine = (label: string) => new RegExp(`^(\\s*${label}:\\s*\\.x?word\\s+)([^\\s,@#]+)`, 'm')
 const wordAt = (source: string, label: string) => wordLine(label).exec(source)?.[2]
 const setWord = (source: string, label: string, value: string) => source.replace(wordLine(label), (_, before) => before + value)
 

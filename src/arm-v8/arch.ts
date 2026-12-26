@@ -6,6 +6,7 @@ import InstructionInspector from './InstructionInspector.vue'
 import { decode, disassemble } from './isa'
 import { a64 } from './language'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './machine'
+import { A64_KEY } from './learn/key'
 import ReferenceView from './ReferenceView.vue'
 import RegisterPanel from './RegisterPanel.vue'
 
@@ -31,6 +32,7 @@ export const A64: Arch<Machine, Program> = {
   title: 'ARM v8 simulator',
   subtitle: 'A64, the 64-bit instruction set',
   storageKey: 'websim.arm-v8.source',
+  course: A64_KEY,
   examples,
   language: a64,
   codeBase: CODE_BASE,

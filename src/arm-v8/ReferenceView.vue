@@ -11,7 +11,7 @@ const groups = computed(() => {
 
 <template>
   <div class="mem">
-    <div class="mem-bar"><input v-model="filter" type="search" aria-label="Search instructions" placeholder="Search instructions" /><a href="./reference/" target="_blank">A64 reference</a></div>
+    <div class="mem-bar"><input v-model="filter" type="search" aria-label="Search instructions" placeholder="Search instructions" /><a href="./learn/" target="_blank">Course</a><a href="./reference/" target="_blank">A64 reference</a></div>
     <div class="scroll reference">
       <template v-if="!filter.trim()">
         <h3>Simulator services</h3>

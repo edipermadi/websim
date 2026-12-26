@@ -24,6 +24,27 @@ export interface Case {
   after?: Record<number, string | number[] | Elements>
   output?: string
 }
+/** An argument for a 64-bit CPU. A plain array holds doublewords; `to` is the address of another one, by index. `w` leaves junk in the upper half. */
+export type Arg64 = number | bigint | string | (number | bigint | { to: number })[] | Elements64 | { label: string } | { w: number }
+export type Elements64 = { bytes: number[] } | { halves: number[] } | { words: number[] } | { floats: number[] } | { doubles: number[] }
+/** What a function must do on a 64-bit CPU. The first eight arguments go in x0-x7, and numbers after that on the stack. */
+export interface Case64 {
+  args: Arg64[]
+  /** Numbers for d0, d1 and so on, or for s0, s1 and so on. */
+  doubles?: number[]
+  singles?: number[]
+  /** The result in x0. */
+  result?: number | bigint
+  /** The result in w0; the upper half of x0 may be anything. */
+  w?: number
+  /** The result in x1, for 128-bit values. */
+  high?: number | bigint
+  /** The result in d0 or s0, which may differ by a rounding error. */
+  double?: number
+  single?: number
+  after?: Record<number, Exclude<Arg64, number | bigint | { label: string } | { w: number }>>
+  output?: string
+}
 /** What a whole program must do, optionally after changing the words at some labels. */
 export interface Trial { set?: Record<string, number>; output?: string; words?: Record<string, number> }
 
@@ -39,6 +60,8 @@ export interface Exercise {
   /** The function to call; without one, the whole program runs. */
   call?: string
   cases?: Case[]
+  /** The same for a 64-bit CPU. */
+  cases64?: Case64[]
   trials?: Trial[]
   /** Show results in hexadecimal. */
   hex?: boolean
