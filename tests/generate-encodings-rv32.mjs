@@ -24,7 +24,7 @@ add('nop', 'ret', 'ecall', 'ebreak', 'unimp', 'fence', 'fence rw, w', 'fence ior
   'lw a0, d; .data; d: .word 2', 'lbu a0, d; .data; .byte 1; d: .byte 2', 'sw a0, d, t0; .data; d: .word 2', 'sb a0, d + 3, t1; .data; d: .word 2', 'sw a0, d; .data; d: .word 2',
   'lui a0, %hi(d); addi a0, a0, %lo(d); lw a1, %lo(d + 4)(a0); .data; .space 2048; d: .word 1, 2', 'lui a0, %hi(d); sw a1, %lo(d)(a0); .data; .space 2044; d: .word 1',
   '1: auipc a0, %pcrel_hi(d); lw a1, %pcrel_lo(1b)(a0); .data; .space 3000; d: .word 1', 'h: auipc a0, %pcrel_hi(d); nop; addi a1, a0, %pcrel_lo(h); .data; d: .word 1',
-  '1: nop; j 1b; j 1f; 1: nop; bne a0, a1, 1b', '1: 1: nop; j 1b', '.equ N, 5; li a0, N*2+1; addi a0, a0, N; andi a1, a1, ~N; .word N', '.set N, 3; addi a0, a0, -N',
+  '1: nop; j 1b; j 1f; 1: nop; bne a0, a1, 1b', '1: 1: nop; j 1b', 'm: .ascii "abcd"; .equ n, . - m; nop; nop; li a0, n', 'm: .ascii "abcd"; n = . - m; nop; addi a0, a0, n; .word n', '1: .word 1, 2; .equ n, . - 1b; 1: nop; li a0, n', 'nop; .data; m: .word 1, 2; .equ k, . - m; .text; li a0, k', 'beq a0, a1, x; .space 5000; m: .word 1; x: nop; .equ n, . - m; li a0, n', '.equ N, 5; li a0, N*2+1; addi a0, a0, N; andi a1, a1, ~N; .word N', '.set N, 3; addi a0, a0, -N',
   '.byte 1, 2, 3, 4; .align 2; .half 0x1234, -1; .word -2; .ascii "ab\\n"; .asciz "cdef"; .balign 8; nop', 'nop; .align 4; nop', '.byte 1; .half 2; .byte 3; .align 3; nop', '.word x, x + 4; x: nop', '.byte 1; .word 2; .byte 3, 4, 5; .align 2; nop', '.string "a#b"; nop # comment', '.p2align 3; nop; .space 8, 0xff; .balign 4; nop', '.fill 4, 2, 0x1234; .align 2; nop',
   'nop // c', 'li a0, x; x: nop', 'lw a0, 4[a1]', 'add x32, x1, x2')
 

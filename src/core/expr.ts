@@ -2,7 +2,7 @@ export class AsmError extends Error {}
 
 export interface ExprEnv {
   /** Value of a symbol; undefined when it is unknown. */
-  lookup(name: string): number | undefined
+  lookup(name: string): number | bigint | undefined
   /** Address of the current statement, the value of `.`. */
   here: number
 }
@@ -13,8 +13,17 @@ const TOKEN = /\s*(0[xX][0-9a-fA-F]+|0[bB][01]+(?![\w])|\d+[bf](?![\w])|\d+|'(?:
 /** Lowest precedence first. This is the order of GNU as, which differs from C. */
 const LEVELS: string[][] = [['+', '-'], ['|', '^', '&'], ['*', '/', '%', '<<', '>>']]
 
-/** Evaluates an integer expression. Unknown symbols are reported as errors. */
+/** Evaluates an integer expression for a 32-bit CPU. Unknown symbols are reported as errors. */
 export function evaluate(text: string, env: ExprEnv): number {
+  const { value: v, wraps } = calculate(text, env)
+  if (v < -0x80000000n && (wraps || v >= -0xffffffffn)) return Number(BigInt.asUintN(32, v))
+  return Number(wraps && v > 0xffffffffn ? BigInt.asIntN(32, v) : v)
+}
+/** The same for a 64-bit CPU. */
+export const evaluate64 = (text: string, env: ExprEnv): bigint => calculate(text, env).value
+
+/** `wraps` tells whether the value may have high bits set that a 32-bit CPU should drop. */
+function calculate(text: string, env: ExprEnv): { value: bigint; wraps: boolean } {
   const tokens: string[] = []
   TOKEN.lastIndex = 0
   const src = text.trimEnd()
@@ -86,8 +95,7 @@ export function evaluate(text: string, env: ExprEnv): number {
   }
   const v = binary(0)
   if (p < tokens.length) throw new AsmError(`Unexpected "${tokens[p]}" in expression "${text.trim()}"`)
-  if (v < -0x80000000n && (wraps || v >= -0xffffffffn)) return Number(BigInt.asUintN(32, v))
-  return Number(wraps && v > 0xffffffffn ? BigInt.asIntN(32, v) : v)
+  return { value: v, wraps }
 }
 
 /** Splits on commas that are not inside brackets, braces or quotes. */

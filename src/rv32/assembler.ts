@@ -1,6 +1,6 @@
 import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, splitOperands, type ExprEnv } from '../core/expr'
-import { emitData, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
+import { emitData, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
 import { ISA, encode, regNumber } from './isa'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
@@ -40,7 +40,7 @@ const signed = (v: number) => (v > 0x7fffffff && v <= 0xffffffff ? v - 2 ** 32 :
 export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
   const statements: Statement[] = parseSource(source, errors, (line, at) => line[at] === '#').map((st) => ({ ...st, size: 0 }))
-  const equs = new Map<string, string>()
+  const equs = new Map<string, { expr: string; st: Statement }>()
   const defined = new Map<string, number>()
 
   for (const st of statements) {
@@ -53,7 +53,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     if (st.op === '.equ' || st.op === '.set' || st.op === '.equiv') {
       const [name, ...expr] = splitOperands(st.args)
       if (!name || !expr.length) errors.push({ line: st.line, message: `${st.op} needs a name and a value` })
-      else equs.set(name, expr.join(','))
+      else equs.set(name, { expr: expr.join(','), st })
     }
     if (st.op && st.op[0] !== '.' && !MNEMONICS.has(st.op)) errors.push({ line: st.line, message: st.op === '//' ? 'Comments start with #' : unknownInstruction(st.op, MNEMONICS) })
   }
@@ -61,6 +61,8 @@ export function assemble(source: string): { program: Program | null; errors: Dia
 
   let symbols = new Map<string, number>()
   let locals = new Map<string, number[]>()
+  /** Where each constant is defined, since . and labels such as 1b in its expression mean that place. */
+  let places = new Map<string, Place>()
   /** What each auipc with %pcrel_hi points to, for the %pcrel_lo that belongs to it. */
   let anchors = new Map<number, number>()
 
@@ -68,6 +70,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     let changed = false
     const newSymbols = new Map<string, number>()
     const newLocals = new Map<string, number[]>()
+    const newPlaces = new Map<string, Place>()
     const newAnchors = new Map<number, number>()
     const bytes: Record<Section, number[]> = { text: [], data: [], bss: [] }
     // .bss follows .data, so its base comes from the previous pass.
@@ -77,11 +80,12 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     let section: Section = 'text'
 
     const here = () => (section === 'text' ? CODE_BASE : section === 'data' ? RAM_BASE : bssBase) + bytes[section].length
-    const resolve = (name: string, seen: Set<string>): number | undefined => {
+    const place = (): Place => ({ at: here(), before: newLocals })
+    const resolve = (name: string, seen: Set<string>, from: Place): number | undefined => {
       const lm = /^(\d+)([bf])$/.exec(name)
       if (lm) {
-        const at = (newLocals.get(lm[1]) ?? []).length
-        const v = lm[2] === 'b' ? newLocals.get(lm[1])?.[at - 1] : locals.get(lm[1])?.[at]
+        const k = (from.before.get(lm[1])?.length ?? 0) - (lm[2] === 'b' ? 1 : 0)
+        const v = newLocals.get(lm[1])?.[k] ?? locals.get(lm[1])?.[k]
         // Unknown on early passes only: anything nearby will do until layout settles.
         return v ?? (final ? undefined : here() + 4)
       }
@@ -89,11 +93,12 @@ export function assemble(source: string): { program: Program | null; errors: Dia
       if (equ !== undefined) {
         if (seen.has(name)) throw new AsmError(`"${name}" is defined in terms of itself`)
         const inner = new Set(seen).add(name)
-        return evaluate(equ, { here: here(), lookup: (n) => resolve(n, inner) })
+        const defined = newPlaces.get(name) ?? places.get(name) ?? from
+        return evaluate(equ.expr, { here: defined.at, lookup: (n) => resolve(n, inner, defined) })
       }
       return symbols.get(name) ?? (!final && defined.has(name) ? here() + 4 : undefined)
     }
-    const env = (): ExprEnv => ({ here: here(), lookup: (n) => resolve(n, new Set()) })
+    const env = (): ExprEnv => ({ here: here(), lookup: (n) => resolve(n, new Set(), place()) })
     const emit = (value: number, size: number) => { for (let k = 0; k < size; k++) bytes[section].push(Math.floor(value / 2 ** (8 * k)) & 0xff) }
     const align = (n: number, fill?: number) => {
       if (!Number.isInteger(n) || n < 1 || n > 4096 || n & (n - 1)) throw new AsmError('Alignment must be a power of two up to 4096')
@@ -123,7 +128,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
           else throw new AsmError(`Unknown section "${name}" (use .text, .rodata, .data or .bss)`)
           return
         }
-        case '.equ': case '.set': case '.equiv': return
+        case '.equ': case '.set': case '.equiv': if (equs.get(args[0])?.st === st) newPlaces.set(args[0], { at: here(), before: new Map(newLocals) }); return
         case '.align': case '.p2align': align(2 ** num(0, 2), args[1] ? num(1, 0) : undefined); return
         case '.balign': align(num(0, 1), args[1] ? num(1, 0) : undefined); return
         default: if (!IGNORED.has(st.op)) throw new AsmError(`Unknown directive "${st.op}"`)
@@ -324,9 +329,10 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     }
     newSymbols.set('\0bss', RAM_BASE + ((bytes.data.length + 7) & ~7))
     const same = (a: Map<unknown, unknown>, b: Map<unknown, unknown>) => a.size === b.size && [...a].every(([k, v]) => String(b.get(k)) === String(v))
-    if (!same(symbols, newSymbols) || !same(locals, newLocals) || !same(anchors, newAnchors)) changed = true
+    if (!same(symbols, newSymbols) || !same(locals, newLocals) || !same(anchors, newAnchors) || [...newPlaces].some(([k, p]) => places.get(k)?.at !== p.at)) changed = true
     symbols = newSymbols
     locals = newLocals
+    places = newPlaces
     anchors = newAnchors
     return { changed, sections: bytes, listing, lineOf }
   }

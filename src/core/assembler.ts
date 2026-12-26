@@ -1,6 +1,6 @@
 import { COND_NAMES } from './bits'
 import { dspByName } from './dsp'
-import { emitData, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from './source'
+import { emitData, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from './source'
 import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './encoder'
 import { regNumber, type EncodeEnv } from './operands'
 import { encodeArm } from './encoder-arm'
@@ -96,7 +96,7 @@ function chooseProfile(statements: Statement[], errors: Diagnostic[]): Profile {
 export function assemble(source: string): AssembleResult {
   const errors: Diagnostic[] = []
   const statements: Statement[] = parseSource(source, errors, startsComment).map((st) => ({ ...st, size: 0, arm: false }))
-  const equs = new Map<string, { expr: string; line: number }>()
+  const equs = new Map<string, { expr: string; st: Statement }>()
   const functions = new Set<string>()
   const defined = new Map<string, number>()
 
@@ -129,7 +129,7 @@ export function assemble(source: string): AssembleResult {
     if (st.op === '.equ' || st.op === '.set' || st.op === '.equiv') {
       const [name, ...expr] = splitOperands(st.args)
       if (!name || !expr.length) errors.push({ line: st.line, message: `${st.op} needs a name and a value` })
-      else equs.set(name, { expr: expr.join(','), line: st.line })
+      else equs.set(name, { expr: expr.join(','), st })
     }
     if (st.op && st.op[0] !== '.' && !/^it[te]{0,3}$/.test(st.op)) {
       const m = parseMnemonic(st.op)
@@ -142,12 +142,15 @@ export function assemble(source: string): AssembleResult {
   let symbols = new Map<string, number>()
   let locals = new Map<string, number[]>()
   let poolSlots = new Map<string, number>()
+  /** Where each constant is defined, since . and labels such as 1b in its expression mean that place. */
+  let places = new Map<string, Place>()
 
   const run = (final: boolean): { changed: boolean; sections: Record<Section, number[]>; listing: ListingEntry[]; lineOf: Map<number, number> } => {
     let changed = false
     const newSymbols = new Map<string, number>()
     const newLocals = new Map<string, number[]>()
     const newSlots = new Map<string, number>()
+    const newPlaces = new Map<string, Place>()
     const bytes: Record<Section, number[]> = { text: [], data: [], bss: [] }
     // .bss follows .data, so its base comes from the previous pass.
     const bssBase = symbols.get('\0bss') ?? RAM_BASE
@@ -157,35 +160,37 @@ export function assemble(source: string): AssembleResult {
     let itConds: number[] = []
     let armState = false
     let poolId = 0
-    let pool: string[] = []
+    /** Constants that wait for the next pool, with the place of the instruction that needs them. */
+    let pool = new Map<string, { expr: string; from: Place }>()
 
     const base = (s: Section) => (s === 'text' ? CODE_BASE : s === 'data' ? RAM_BASE : bssBase)
     const here = () => base(section) + bytes[section].length
 
-    const resolve = (name: string, thumbBit: boolean, seen: Set<string>): number | undefined => {
+    const place = (): Place => ({ at: here(), before: newLocals })
+    const resolve = (name: string, thumbBit: boolean, seen: Set<string>, from: Place): number | undefined => {
       const lm = /^(\d+)([bf])$/.exec(name)
       if (lm) {
-        const list = locals.get(lm[1]) ?? []
-        const at = (newLocals.get(lm[1]) ?? []).length
-        return lm[2] === 'b' ? (newLocals.get(lm[1]) ?? [])[at - 1] : list[at]
+        const k = (from.before.get(lm[1])?.length ?? 0) - (lm[2] === 'b' ? 1 : 0)
+        return newLocals.get(lm[1])?.[k] ?? locals.get(lm[1])?.[k]
       }
       const equ = equs.get(name)
       if (equ) {
         if (seen.has(name)) throw new AsmError(`"${name}" is defined in terms of itself`)
         const inner = new Set(seen).add(name)
-        return evaluate(equ.expr, { here: here(), lookup: (n) => resolve(n, thumbBit, inner) })
+        const defined = newPlaces.get(name) ?? places.get(name) ?? from
+        return evaluate(equ.expr, { here: defined.at, lookup: (n) => resolve(n, thumbBit, inner, defined) })
       }
       const v = symbols.get(name)
       if (v !== undefined) return v + (thumbBit && functions.has(name) && !armLabels.get(name) ? 1 : 0)
       // Unknown on early passes only: anything nearby will do until layout settles.
       return !final && defined.has(name) ? here() + 4 : undefined
     }
-    const env = (thumbBit = false): ExprEnv => {
-      const at = here()
+    const env = (thumbBit = false, from = place()): ExprEnv => {
+      const { at } = from
       return {
         here: at,
         lookup: (n) => {
-          const v = resolve(n, thumbBit, new Set())
+          const v = resolve(n, thumbBit, new Set(), from)
           return v === undefined && !final && /^\d+[bf]$/.test(n) ? at + 4 : v
         },
       }
@@ -204,16 +209,16 @@ export function assemble(source: string): AssembleResult {
       }
     }
     const flushPool = () => {
-      if (!pool.length) return
+      if (!pool.size) return
       while (here() % 4) emit(0, 1)
-      for (const expr of pool) {
-        newSlots.set(`${poolId}:${expr}`, here())
+      for (const [key, { expr, from }] of pool) {
+        newSlots.set(`${poolId}:${key}`, here())
         listing.push({ address: here(), size: 4, line: 0, kind: 'data', arm: false })
         let v = 0
-        try { v = evaluate(expr, env(true)) } catch { /* reported at the instruction that uses it */ }
+        try { v = evaluate(expr, env(true, from)) } catch { /* reported at the instruction that uses it */ }
         emit(v < 0 ? v >>> 0 : v, 4)
       }
-      pool = []
+      pool = new Map()
       poolId++
     }
 
@@ -239,7 +244,8 @@ export function assemble(source: string): AssembleResult {
           else throw new AsmError(`Unknown section "${name}" (use .text, .rodata, .data or .bss)`)
           return
         }
-        case '.fpu': case '.thumb_func': case '.equ': case '.set': case '.equiv': return
+        case '.fpu': case '.thumb_func': return
+        case '.equ': case '.set': case '.equiv': if (equs.get(args[0])?.st === st) newPlaces.set(args[0], { at: here(), before: new Map(newLocals) }); return
         case '.align': case '.p2align': align(2 ** num(0, 2), args[1] ? num(1) : undefined); return
         case '.balign': align(num(0), args[1] ? num(1) : undefined); return
         case '.even': align(2); return
@@ -305,8 +311,11 @@ export function assemble(source: string): AssembleResult {
           fpv5,
           literal: (expr) => {
             evaluate(expr, env(true))
-            if (!pool.includes(expr)) pool.push(expr)
-            return poolSlots.get(`${poolId}:${expr}`) ?? ((here() + (st.arm ? 8 : 4)) & ~3)
+            // Equal constants share a slot. A label such as 1b counts as the one it means here, and . is different each time.
+            let key = expr.replace(/\b(\d+)([bf])\b/g, (_, n, way) => `${n}:${(newLocals.get(n)?.length ?? 0) - (way === 'b' ? 1 : 0)}`)
+            if (/(^|[^\w.'])\.(?![\w.])/.test(expr)) key += `@${statements.indexOf(st)}`
+            if (!pool.has(key)) pool.set(key, { expr, from: { at: here(), before: new Map(newLocals) } })
+            return poolSlots.get(`${poolId}:${key}`) ?? ((here() + (st.arm ? 8 : 4)) & ~3)
           },
         }
         halves = st.arm ? encodeArm(m, st.operands!, encodeEnv) : encode(m, st.operands!, encodeEnv, st.size === 4)
@@ -352,10 +361,11 @@ export function assemble(source: string): AssembleResult {
     newSymbols.set('\0bss', RAM_BASE + ((bytes.data.length + 7) & ~7))
 
     const same = (a: Map<string, unknown>, b: Map<string, unknown>) => a.size === b.size && [...a].every(([k, v]) => String(b.get(k)) === String(v))
-    if (!same(symbols, newSymbols) || !same(locals, newLocals) || !same(poolSlots, newSlots)) changed = true
+    if (!same(symbols, newSymbols) || !same(locals, newLocals) || !same(poolSlots, newSlots) || [...newPlaces].some(([k, p]) => places.get(k)?.at !== p.at)) changed = true
     symbols = newSymbols
     locals = newLocals
     poolSlots = newSlots
+    places = newPlaces
     return { changed, sections: bytes, listing, lineOf }
   }
 

@@ -22,6 +22,18 @@ const run = (src: string, limit = 1e6) => {
 }
 const firstError = (src: string) => assemble(src).errors[0]
 
+it('a dot in a literal is the address of its instruction', () => {
+  for (const state of ['', '.arm\n']) {
+    const { program, errors } = assemble(`${state}m: nop\nldr r1, =. - m\nldr r2, =. - m\nldr r3, =n\n.equ n, . - m\nbx lr`)
+    expect(errors).toEqual([])
+    const m = new Machine()
+    m.load(program!)
+    while (m.step());
+    const size = state ? 4 : 2
+    expect([...m.r.slice(1, 4)]).toEqual([size, 2 * size, 4 * size])
+  }
+})
+
 describe('examples', () => {
   it.each(examples.map((e) => [e.title, e] as const))('%s', (_t, e) => {
     const m = run(e.source)

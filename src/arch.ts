@@ -56,6 +56,8 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   codeBase: number
   ramBase: number
   stackTop: number
+  /** Bytes in a word of the stack view; 4 if not given. */
+  stackWord?: 8
   /** What the return address register holds at the start. */
   returnAddress: number
   machine: M

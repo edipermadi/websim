@@ -994,6 +994,15 @@
 ["beq x; .space 252; bne x; .space 2; x: nop","7fd<253>0d1000000bf"],
 [".byte 1, 2, 3; .align 2; .hword 0x1234, -1; .word -2; .ascii \"ab\\n\"; .asciz \"c\"; .balign 8; nop","010203003412fffffeffffff61620a63000000bfaff3008000bf00bf"],
 ["nop; .align 3; nop","00bf00bfaff3008000bf00bf"],
+["nop; nop; ldr r1, =.; bx lr","00bf00bf0049704704800000"],
+["nop; ldr r1, =.; ldr r2, =.; ldr r3, =. + 4; bx lr","00bf0249024a034b7047000002800000048000000a800000"],
+["1: nop; ldr r0, =1b; ldr r1, =1f; 1: nop; ldr r2, =1b; 1: nop; bx lr","00bf0348034900bf024a00bf704700000080000006800000"],
+["nop; 1: nop; ldr r0, =1b + 4; b x; .ltorg; 1: nop; x: ldr r0, =1b + 4; bx lr","00bf00bf004802e00680000000bf01487047000010800000"],
+["m: .ascii \"abcd\"; .equ n, . - m; nop; nop; mov r0, #n","6162636400bf00bf4ff00400"],
+["mov r0, #n; nop; m: .ascii \"abcdef\"; n = . - m; mov r1, #n","4ff0060000bf6162636465664ff00601"],
+["1: .word 1, 2; .equ n, . - 1b; 1: nop; mov r0, #n; .word n","010000000200000000bf4ff0080008000000"],
+[".equ n, 1f - .; nop; 1: nop; 1: nop; mov r0, #n","00bf00bf00bf4ff00200"],
+["b x; .space 3000; m: .hword 1; x: nop; .equ n, . - m; mov r0, #n","00f0ddbd<3000>010000bf4ff00400"],
 [".equ N, 5; mov r0, #N*2+1; mov r1, #(1<<4)|3; movs r2, #'A'","4ff00b004ff013014122"],
 ["nop; .ltorg; ldr r0, =0xdeadbeef; b x; .ltorg; x: ldr r0, =0xcafebabe; nop","00bf014802e00000efbeadde004800bfbebafeca"]
 ]

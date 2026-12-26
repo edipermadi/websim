@@ -12,6 +12,9 @@ export interface SourceStatement {
   args: string
 }
 
+/** A point in the program: its address, and the numeric labels before it. */
+export interface Place { at: number; before: Map<string, number[]> }
+
 export interface SourceListing {
   address: number
   size: number
