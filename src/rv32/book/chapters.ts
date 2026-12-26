@@ -30,7 +30,7 @@ export const CHAPTERS: Chapter[] = [
     '**Syntax** shows how to write the instruction. `rd` is the destination register, `rs1` and `rs2` are sources, `imm` is a constant and `shamt` is a shift distance.',
     '**Operation** says what it does, in a notation close to C:',
     { table: [['Notation', 'Meaning'], ['`sext(x)`', 'x extended to 32 bits with copies of its sign bit'], ['`signed(x)`', 'x read as a signed number; without it, registers are unsigned'], ['`x[7:0]`', 'bits 7 to 0 of x'], ['`mem32[a]`', 'the 32 bits in memory at address a'], ['`c ? a : b`', 'a if c is true, otherwise b'], ['`pc`', 'the address of this instruction']] },
-    '**Encodings** show the machine code, with bit 31 on the left. Digits are fixed, and named fields vary. Point at a field to see its name and size. For a pseudo-instruction, each real instruction it stands for is shown, with the operands filled in.',
+    '**Encodings** show the machine code, with bit 31 on the left and the number of each bit above it. Digits are fixed, and named fields vary. Point at a field to see its name and place. For a pseudo-instruction, each real instruction it stands for is shown, with the operands filled in.',
     '**Examples** run in the simulator, and the results below them come from the same code. They end with [[ret]], which ends the program when nothing has changed `ra`.',
     'The label next to the title says whether an instruction belongs to the base set or to the M extension, or is a pseudo-instruction.',
   ] },

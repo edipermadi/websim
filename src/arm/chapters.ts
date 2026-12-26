@@ -29,7 +29,7 @@ export const CHAPTERS: Chapter[] = [
   { id: 'reading', title: 'How to read an article', blocks: [
     THUMB_CHAPTERS.find((c) => c.id === 'reading')!.blocks[0],
     'A condition such as `eq` can follow the mnemonic: `addeq`, or `addseq` with `s`. The syntax leaves this out, and each encoding says whether it can be conditional. See [[conditional]].',
-    'Bit diagrams have bit 31 on the left, and show bits 31-16 and 15-0 as two groups. Digits are fixed, and named fields vary. [[register-fields]] explains fields such as `Rd` and `Vd`, and [[layout]] gives an overview of the encoding.',
+    'Bit diagrams have bit 31 on the left, and show bits 31-16 and 15-0 as two groups. The number of each bit is above it. Digits are fixed, and named fields vary. [[register-fields]] explains fields such as `Rd` and `Vd`, and [[layout]] gives an overview of the encoding.',
     'The label next to the title says which CPUs have the instruction. "All ARM CPUs" means ARMv4 and later.',
   ] },
   { id: 'registers', title: 'Registers', blocks: [

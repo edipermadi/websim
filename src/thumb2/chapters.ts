@@ -11,7 +11,7 @@ export const CHAPTERS: Chapter[] = [
   ] },
   { id: 'reading', title: 'How to read an article', blocks: [
     { table: [['Notation', 'Meaning'], ['`Rd`', 'Destination register'], ['`Rn`, `Rm`, `Rs`', 'Source registers'], ['`Rdn`', 'One register that is both destination and first source'], ['`Rt`, `Rt2`', 'Registers loaded or stored'], ['`Ra`', 'Register added in'], ['`RdHi:RdLo`', 'A 64-bit value in two registers'], ['`{s}`', 'Optional: write `s` to set the flags'], ['`{, shift #n}`', 'Optional shift; see [[operand2]]'], ['`x[7:0]`', 'Bits 7 down to 0 of x'], ['`a : b`', 'Bits of a followed by bits of b'], ['`Mem32[x]`', 'The word in memory at address x']] },
-    'Bit diagrams have bit 15 of each halfword on the left. 32-bit instructions are shown as two halfwords, first the one at the lower address. Digits are fixed, and named fields vary. [[register-fields]] explains fields such as `Rd` and `Vd`.',
+    'Bit diagrams have bit 15 of each halfword on the left. 32-bit instructions are shown as two halfwords, first the one at the lower address. The number of each bit is above it, and each halfword counts from 15 to 0. Digits are fixed, and named fields vary. [[register-fields]] explains fields such as `Rd` and `Vd`.',
   ] },
   { id: 'registers', title: 'Registers', blocks: [
     { table: [['Register', 'Use'], ['`r0`-`r3`', 'Arguments and results; a called function may change them'], ['`r4`-`r11`', 'A called function must preserve them'], ['`r12`', 'Scratch, also called `ip`'], ['`r13` / `sp`', 'Stack pointer; always a multiple of 4'], ['`r14` / `lr`', 'Return address, written by [[bl]]'], ['`r15` / `pc`', 'Program counter; reads as the instruction\'s address plus 4']] },

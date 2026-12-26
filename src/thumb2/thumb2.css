@@ -59,10 +59,12 @@ li { margin: 3px 0; }
 .syntax span { color: var(--muted); white-space: nowrap; }
 .limits { color: var(--muted); }
 .diagram { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 8px; font: 12.5px/24px var(--mono); }
-.halfword { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); border-right: 1px solid var(--line); }
+.halfword { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); }
+.halfword > small { font-size: 10px; line-height: 16px; text-align: center; color: var(--muted); }
 .halfword.word { grid-column: 1 / -1; grid-template-columns: repeat(32, minmax(0, 1fr)); }
 .expansion { margin-top: 8px !important; }
 .halfword > span { display: flex; justify-content: center; border: solid var(--line); border-width: 1px 0 1px 1px; overflow: hidden; white-space: nowrap; }
+.halfword > span:last-child { border-right-width: 1px; }
 .halfword i { flex: 1; text-align: center; font-style: normal; }
 .fixed { color: var(--muted); }
 .reg { background: var(--copper-bg); color: var(--copper); }

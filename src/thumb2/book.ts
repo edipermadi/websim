@@ -27,6 +27,8 @@ export interface Book {
 export const BOOK: InjectionKey<Book> = Symbol('book')
 
 export interface BitField { text: string; /** Bits wide. */ width: number; fixed: boolean; name: string; /** What fixed bits are called, such as funct3. */ role?: string }
+/** The number of the highest bit in each row. Thumb numbers both halfwords of an instruction from 15, and ARM the two halves of a word from 31. */
+export const topBits = (rows: BitField[][], arm = false): number[] => rows.map((row, k) => row.reduce((n, f) => n + f.width, arm ? 16 * (rows.length - 1 - k) : 0) - 1)
 /** How to write an instruction, and the machine code this gives: more than one instruction for some pseudo-instructions. */
 export interface Drawing { syntax: string; limits?: string; label: string; parts: { /** The real instruction, if the syntax is not one. */ code?: string; rows: BitField[][] }[] }
 export interface Outcome { registers: [string, string][]; /** '' if the CPU has none. */ flags: string; output: string; message: string; ok: boolean }
