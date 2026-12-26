@@ -43,6 +43,8 @@ export interface Exercise {
   hex?: boolean
   /** Instructions the solution must do without, by article id. */
   avoid?: string[]
+  /** Instructions the solution must contain, by article id. */
+  needs?: string[]
   /** The most bytes the function may take. */
   bytes?: number
   /** The most instructions it may execute in any case. */

@@ -272,6 +272,11 @@ export const USES: Record<string, Block[]> = {
     armDemo('mov r0, #50             @ fifth argument\nmov r1, #60             @ sixth argument\npush {r0, r1}\npush {r4}               @ saved by the function\nldmib sp, {r2, r3}      @ r3 = 60\npop {r4}\nadd sp, sp, #8\nsvc #0'),
     '`swp` and `bxj` are for reading old code. `setend` was used by programs that read a lot of network data.',
   ],
+  'thumb-only': [
+    '**Looking for a zero byte.** A string function is faster if it reads four characters at a time, but it must notice when one of them is the zero at the end. A known trick finds it with two repeated-byte constants. Thumb-2 has room for both in the instructions, where ARM code must first load them into registers:',
+    demo('ldr r0, =0x44004142     @ one byte is zero\nsub r1, r0, #0x01010101\nbic r1, r1, r0\nands r1, r1, #0x80808080\nite ne\nmovne r0, #1            @ r0 = 1\nmoveq r0, #0\nsvc #0'),
+    'C libraries use this idea for `strlen` and `strcpy`.',
+  ],
   'arm-interworking': [
     '**Small and fast in one program.** Most code runs rarely, and is best kept small, in Thumb. A few loops take nearly all the time, and may be faster in ARM state. The rest of the program need not know:',
     armDemo('blx main                @ main is Thumb code\nsvc #0\n\n.thumb\n.thumb_func\nmain:\npush {r4, lr}\nmovs r0, #5\nblx fast                @ to ARM state and back\nsvc #2                  @ print 125\npop {r4, pc}\n\n.arm\n.align 2\nfast:\nmul r1, r0, r0\nmul r0, r1, r0\nbx lr'),

@@ -147,6 +147,11 @@ describe('course', () => {
     expect(altered('choose', /cmp +r2, #1/, 'cbz r2, 2f\n nop\n2:\n cmp r2, #1').results.map((r) => r.text).join()).toMatch(/without cbz/)
     for (const x of EXERCISES) for (const n of x.avoid ?? []) expect(THUMB.lookup(n) ?? ARM.lookup(n), `${x.id} avoids ${n}`).toBeDefined()
   })
+  it('asks for the instructions an exercise is about', () => {
+    for (const x of EXERCISES) for (const n of x.needs ?? []) expect((x.arm ? ARM : THUMB).lookup(n)?.id, `${x.id} needs ${n}`).toBe(n)
+    expect(altered('swap-lock', /swp +r2, r1, \[r0\]/, 'ldr r2, [r0]\n str r1, [r0]').results.filter((r) => !r.ok).map((r) => r.text)).toEqual(['This exercise is about using swp.'])
+    expect(failure(altered('set-outside', /orn +r0, r0, r1/, 'mvns r1, r1\n orrs r0, r1'))).toBe('This exercise is about using orn.')
+  })
   it('explains what is wrong', () => {
     expect(failure(altered('smaller', 'ble', 'bge'))).toBe('smaller(20, 8): should return 8, but returned 20.')
     expect(failure(altered('sum-to', 'subs', 'adds'))).toMatch(/still running after 200,000/)

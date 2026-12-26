@@ -170,6 +170,7 @@ export function check(x: Exercise, source: string): Report {
     }
     const used = instructions(source, x.arm ? ARM : THUMB)
     for (const n of x.avoid ?? []) if (used.has(n)) results.push({ ok: false, text: `This exercise is about doing it without ${n}.` })
+    for (const n of x.needs ?? []) if (!used.has(n)) results.push({ ok: false, text: `This exercise is about using ${n}.` })
     if (x.bytes && x.call) {
       // Constants that the assembler places after the code do not count.
       const start = addressOf(program, x.call)
