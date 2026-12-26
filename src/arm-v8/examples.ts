@@ -419,4 +419,155 @@ table:  .xword  plus, minus, times
 signs:  .ascii  "+-*"
 `,
   },
+  {
+    id: 'float', title: 'Floating point: mean and deviation', output: 'mean 5\ndeviation 2\n',
+    source: `// The mean and standard deviation of eight numbers, in double precision.
+// Choose "Floating point and vectors" above the registers to watch d0-d31.
+
+        .global _start
+_start:
+        ldr     x1, =numbers
+        mov     x2, #count
+        movi    d8, #0                  // sum
+        movi    d9, #0                  // sum of the squares
+1:
+        ldr     d0, [x1], #8
+        fadd    d8, d8, d0
+        fmadd   d9, d0, d0, d9          // d9 = d0 * d0 + d9
+        subs    x2, x2, #1
+        b.ne    1b
+
+        mov     x2, #count
+        ucvtf   d1, x2                  // the count as a floating-point number
+        fdiv    d8, d8, d1              // mean
+        fdiv    d9, d9, d1
+        fmsub   d9, d8, d8, d9          // mean of the squares - mean * mean
+        fsqrt   d9, d9
+
+        ldr     x0, =s_mean
+        svc     #3
+        fmov    d0, d8
+        svc     #6                      // print the double in d0
+        ldr     x0, =s_dev
+        svc     #3
+        fmov    d0, d9
+        svc     #6
+        mov     x0, #10
+        svc     #1
+
+        mov     x0, #0
+        mov     x8, #93
+        svc     #0
+
+        .data
+        .align  3
+numbers: .double 2, 4, 4, 4, 5, 5, 7, 9
+        .equ    count, (. - numbers) / 8
+s_mean: .asciz  "mean "
+s_dev:  .asciz  "\\ndeviation "
+`,
+  },
+  {
+    id: 'neon-dot', title: 'NEON: dot product', output: 'dot = 204\n',
+    source: `// Multiplies and sums eight pairs of numbers, four at a time.
+// Choose "Floating point and vectors", then "Vector, 4 singles", to watch the lanes.
+
+        .global _start
+_start:
+        ldr     x0, =left
+        ldr     x1, =right
+        mov     x2, #8                  // number of elements, a multiple of 4
+        movi    v0.4s, #0               // four running sums
+loop:
+        ldr     q1, [x0], #16           // four numbers from each array
+        ldr     q2, [x1], #16
+        fmla    v0.4s, v1.4s, v2.4s     // sums += left * right, lane by lane
+        subs    x2, x2, #4
+        b.ne    loop
+
+        faddp   v0.4s, v0.4s, v0.4s     // add neighbours: two sums are left
+        faddp   s0, v0.2s               // and one
+
+        ldr     x0, =text
+        svc     #3
+        svc     #5                      // print the single in s0
+        mov     x0, #10
+        svc     #1
+
+        mov     x0, #0
+        mov     x8, #93
+        svc     #0
+
+        .data
+        .align  4
+left:   .float  1, 2, 3, 4, 5, 6, 7, 8
+right:  .float  1, 2, 3, 4, 5, 6, 7, 8
+text:   .asciz  "dot = "
+`,
+  },
+  {
+    id: 'neon-upper', title: 'NEON: text to upper case', output: 'NEON CHANGES 16 LETTERS AT ONCE!\n',
+    source: `// Turns lower-case letters into capitals, 16 characters at a time and without branches.
+// Choose "Vector, 8-bit" in the vector registers to watch the bytes.
+
+        .global _start
+_start:
+        ldr     x1, =text
+        mov     x2, #size
+        movi    v1.16b, #'a'
+        movi    v2.16b, #26             // number of letters
+        movi    v3.16b, #0x20           // the bit between 'a' and 'A'
+1:
+        ldr     q0, [x1]
+        sub     v4.16b, v0.16b, v1.16b  // 0 to 25 for lower-case letters
+        cmhi    v4.16b, v2.16b, v4.16b  // all ones where 26 > v4, unsigned
+        and     v4.16b, v4.16b, v3.16b  // 0x20 there, 0 elsewhere
+        eor     v0.16b, v0.16b, v4.16b
+        str     q0, [x1], #16
+        subs    x2, x2, #16
+        b.hi    1b
+
+        ldr     x0, =text
+        svc     #3
+        mov     x0, #0
+        mov     x8, #93
+        svc     #0
+
+        .data
+        .align  4
+text:   .ascii  "Neon changes 16 letters at once!"
+        .equ    size, . - text
+        .asciz  "\\n"
+`,
+  },
+  {
+    id: 'neon-grey', title: 'NEON: colour to grey', output: '0x039f8000ff1d954d\n',
+    source: `// Turns eight RGB pixels into grey levels at once: (77 R + 150 G + 29 B) / 256.
+
+        .global _start
+_start:
+        ldr     x0, =pixels
+        ld3     {v0.8b-v2.8b}, [x0]     // v0 = eight reds, v1 = greens, v2 = blues
+        movi    v4.8b, #77
+        movi    v5.8b, #150
+        movi    v6.8b, #29
+        umull   v7.8h, v0.8b, v4.8b     // 8-bit lanes times 8-bit lanes gives 16 bits
+        umlal   v7.8h, v1.8b, v5.8b
+        umlal   v7.8h, v2.8b, v6.8b
+        rshrn   v0.8b, v7.8h, #8        // divide by 256, rounding, back to bytes
+
+        umov    x0, v0.d[0]             // the first pixel is the lowest byte
+        svc     #4
+        mov     x0, #10
+        svc     #1
+
+        mov     x0, #0
+        mov     x8, #93
+        svc     #0
+
+        .data
+pixels: .byte   255, 0, 0,   0, 255, 0,   0, 0, 255,   255, 255, 255
+        .byte   0, 0, 0,   128, 128, 128,   200, 150, 100,   10, 0, 0
+`,
+  },
 ]

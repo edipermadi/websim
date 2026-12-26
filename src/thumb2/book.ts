@@ -9,7 +9,7 @@ export interface Book {
   /** Its folder below the simulator's. */
   path: string
   /** What starts a comment; `@` if not given. */
-  comment?: '#'
+  comment?: '#' | '//'
   /** For ARM state rather than Thumb. */
   arm?: boolean
   about: string
@@ -45,7 +45,7 @@ export const KIT: InjectionKey<Kit> = Symbol('kit')
 /** Where the book is, for pages that link to it from elsewhere. */
 export const BOOK_URL: InjectionKey<string> = Symbol('book url')
 
-export const nameOf = (x: Article): string => (x.id === x.names[0] ? x.id : `${x.names[0]} (NEON)`)
+export const nameOf = (x: Article): string => (x.id === x.names[0] ? x.id : `${x.names[0]} (${x.id.endsWith('-vector') ? 'vector' : 'NEON'})`)
 
 export function createBook(info: Pick<Book, 'name' | 'path' | 'comment' | 'arm' | 'about' | 'chapters' | 'sections'>): Book {
   const { chapters, sections } = info

@@ -2,6 +2,7 @@ import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, evaluate64, splitOperands, type ExprEnv } from '../core/expr'
 import { emitData, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
 import { BARRIERS, CONDS, EXTENDS, HINTS, PREFETCHES, SHIFTS, SYSTEM_REGISTERS, encodeBitmask, movable } from './isa'
+import { BY_NAME, encodeSimd, isVectorOperand, scalarRegister } from './simd'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
@@ -62,12 +63,14 @@ const EXCEPTION: Record<string, number> = { svc: 0xd4000001, brk: 0xd4200000, hl
 const BRANCH_REG: Record<string, number> = { br: 0xd61f0000, blr: 0xd63f0000, ret: 0xd65f0000 }
 const B_COND = new Set([...CONDS, 'hs', 'lo'].flatMap((c) => (c === 'al' || c === 'nv' ? [`b.${c}`] : [`b.${c}`, `b${c}`])))
 
-/** Every name that can start an instruction. */
-export const MNEMONICS = new Set([
+/** Every name that can start an instruction on general registers. */
+export const INTEGER_MNEMONICS = new Set([
   ...[ADD, LOGIC, CARRY, SELECT, SELECT_ONE, SELECT_NONE, TWO, ONE, ACCUMULATE, LONG, LONG_SHORT, FIELD, RAW_FIELD, EXTEND, WIDE, MEMORY, PAIR, EXCEPTION, BRANCH_REG].flatMap((t) => Object.keys(t)),
   ...CRC, ...SMALL.keys(), ...EXCLUSIVES.keys(), ...B_COND, ...HINTS, ...SHIFTS,
   ...'cmp cmn neg negs tst mvn mov ngc ngcs mul mneg smulh umulh uxtw bfc extr ccmp ccmn adr adrp b bl cbz cbnz tbz tbnz prfm prfum hint dmb dsb isb clrex mrs msr'.split(' '),
 ])
+/** Every name that can start an instruction. */
+export const MNEMONICS = new Set([...INTEGER_MNEMONICS, ...BY_NAME.keys()])
 
 export interface Resolver {
   pc: number
@@ -217,9 +220,10 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
     if (m[2] && (rm || !inner[1])) fail('Only a constant offset can be written back with !')
     return rm ? { rn, rm, extend: inner[2], mode: 'offset' } : { rn, offset: inner[1], mode: m[2] ? 'pre' : 'offset' }
   }
-  const memoryAccess = (size: number, opc: number, rt: number, small: number | null, writes: boolean): number => {
+  /** With `vector`, the register is a floating-point one, and the size can be 4 for all 128 bits. */
+  const memoryAccess = (size: number, opc: number, rt: number, small: number | null, writes: boolean, vector = false): number => {
     const a = address(1)
-    const head = word(size << 30, 0x38000000, opc << 22, a.rn.n << 5, rt)
+    const head = word((size & 3) << 30, vector ? 0x3c000000 : 0x38000000, (opc | (size === 4 ? 2 : 0)) << 22, a.rn.n << 5, rt)
     if (a.rm) {
       if (small !== null) fail(`${op} takes only a constant offset`)
       if (a.rm.sp) fail(`The offset cannot be ${a.rm.text}`)
@@ -251,6 +255,41 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
     return fail(`The offset is ${v}, but ${op} takes 0 to ${4095 << size} in steps of ${1 << size} here, or -256 to 255`)
   }
 
+  /** Loads and stores of two registers. */
+  const pairAccess = (size: number, t: number, t2: number, opc: number, vector = false): number => {
+    const [load, plain] = PAIR[op]
+    const a = address(2)
+    if (a.rm) fail(`${op} takes only a constant offset`)
+    if (plain && a.mode !== 'offset') fail(`${op} cannot write back the address`)
+    if (load && t === t2) fail(`${op} cannot load two values into ${args[0]}`)
+    if (!vector && a.mode !== 'offset' && a.rn.n !== 31 && (t === a.rn.n || t2 === a.rn.n)) fail(`${op} cannot use ${a.rn.text} as data and write back the address to it`)
+    const v = a.offset === undefined ? 0n : number(a.offset)
+    const scale = 1n << BigInt(size)
+    if (v % scale || v / scale < -64n || v / scale > 63n) fail(`The offset is ${v}, but ${op} takes ${-64 << size} to ${63 << size} in steps of ${1 << size} here`)
+    return word(opc << 30, vector ? 0x2c000000 : 0x28000000, (plain ? 0 : a.mode === 'post' ? 1 : a.mode === 'pre' ? 3 : 2) << 23, load << 22, (Number(v / scale) & 127) << 15, t2 << 10, a.rn.n << 5, t)
+  }
+
+  if (BY_NAME.has(op) && (!INTEGER_MNEMONICS.has(op) || args.some(isVectorOperand))) return encodeSimd(op, args, { number })
+  const data = scalarRegister(args[0] ?? '')
+  if (data && ['ldr', 'str', 'ldur', 'stur'].includes(op)) {
+    count(2, 3, 'dt, [xn, #offset]')
+    const size = Math.log2(data.bits) - 3
+    const load = op[0] === 'l'
+    if (args[1][0] === '[') return memoryAccess(size, load ? 1 : 0, data.n, op.endsWith('ur') ? 0 : null, false, true)
+    if (op !== 'ldr') fail(`${op} needs an address in brackets, such as [x1]. Get the address of a label with ldr x1, =label`)
+    if (size < 2) fail(`ldr cannot load ${args[0]} from a label. Only s, d and q registers can`)
+    const constant = /^=(.*)$/s.exec(args[1])
+    if (constant && /^\s*#?[-+]?(\d+\.\d*|\.\d+|\d+e)/i.test(constant[1])) fail(`ldr takes whole numbers after =. For ${constant[1]}, use fmov if it can encode it, or put it in memory with .${size === 2 ? 'float' : 'double'} and load it from there`)
+    const imm = constant ? ((env.literal(constant[1], 1 << size) - pc) / 4) & 0x7ffff : target(args[1], 19)
+    return word((size - 2) << 30, 0x1c000000, imm << 5, data.n)
+  }
+  if (data && op in PAIR && op !== 'ldpsw') {
+    count(3, 4, 'dt1, dt2, [xn, #offset]')
+    const other = scalarRegister(args[1])
+    if (!other || other.bits !== data.bits) return fail(`${op} needs two registers of the same size, not ${args[0]} and ${args[1]}`)
+    if (data.bits < 32) fail(`${op} works with s, d and q registers, not ${args[0]}`)
+    return pairAccess(Math.log2(data.bits) - 3, data.n, other.n, Math.log2(data.bits) - 5, true)
+  }
   if (op in ADD) { count(3, 4, 'xd, xn, xm or #constant'); return addSub(...ADD[op], reg(0), reg(1), args.slice(2)) }
   if (op in LOGIC) { count(3, 4, 'xd, xn, xm or #constant'); return logic(...LOGIC[op], reg(0), reg(1), args.slice(2)) }
   if (op in CARRY) { count(3, 3, 'xd, xn, xm'); const [d, n, m] = [gp(0), gp(1), gp(2)]; return word(SF(same(d, n, m)), CARRY[op] << 29, 0x1a000000, m.n << 16, n.n << 5, d.n) }
@@ -305,20 +344,11 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
   }
   if (op in PAIR) {
     count(3, 4, 'xt1, xt2, [xn, #offset]')
-    const [load, plain] = PAIR[op]
     const [t, t2] = [gp(0), gp(1)]
     const sf = same(t, t2)
     if (op === 'ldpsw') wide(t)
     const size = sf && op !== 'ldpsw' ? 3 : 2
-    const a = address(2)
-    if (a.rm) fail(`${op} takes only a constant offset`)
-    if (plain && a.mode !== 'offset') fail(`${op} cannot write back the address`)
-    if (load && t.n === t2.n) fail(`${op} cannot load two values into ${t.text}`)
-    if (a.mode !== 'offset' && a.rn.n !== 31 && (t.n === a.rn.n || t2.n === a.rn.n)) fail(`${op} cannot use ${a.rn.text} as data and write back the address to it`)
-    const v = a.offset === undefined ? 0n : number(a.offset)
-    const scale = 1n << BigInt(size)
-    if (v % scale || v / scale < -64n || v / scale > 63n) fail(`The offset is ${v}, but ${op} takes ${-64 << size} to ${63 << size} in steps of ${1 << size} here`)
-    return word((op === 'ldpsw' ? 1 : sf ? 2 : 0) << 30, 0x28000000, (plain ? 0 : a.mode === 'post' ? 1 : a.mode === 'pre' ? 3 : 2) << 23, load << 22, (Number(v / scale) & 127) << 15, t2.n << 10, a.rn.n << 5, t.n)
+    return pairAccess(size, t.n, t2.n, op === 'ldpsw' ? 1 : sf ? 2 : 0)
   }
   if (EXCLUSIVES.has(op)) {
     const [name, small] = EXCLUSIVES.get(op)!
@@ -425,7 +455,7 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
       count(2, 2, op === 'mrs' ? 'xt, nzcv' : 'nzcv, xt')
       const [t, name] = op === 'mrs' ? [wide(gp(0)), args[1].toLowerCase()] : [wide(gp(1)), args[0].toLowerCase()]
       const m = /^s([23])_([0-7])_c(\d|1[0-5])_c(\d|1[0-5])_([0-7])$/.exec(name)
-      const n = SYSTEM_REGISTERS[name] ?? (m ? (+m[1] << 14) | (+m[2] << 11) | (+m[3] << 7) | (+m[4] << 3) | +m[5] : fail(`The simulator has no system register "${name}". It has nzcv and tpidr_el0`))
+      const n = SYSTEM_REGISTERS[name] ?? (m ? (+m[1] << 14) | (+m[2] << 11) | (+m[3] << 7) | (+m[4] << 3) | +m[5] : fail(`The simulator has no system register "${name}". It has nzcv, fpcr, fpsr and tpidr_el0`))
       if (op === 'msr' && name === 'tpidrro_el0') fail('tpidrro_el0 can only be read')
       return word(op === 'mrs' ? 0xd5200000 : 0xd5000000, n << 5, t.n)
     }
@@ -511,7 +541,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
       }
     }
     const flush = () => {
-      for (const size of [4, 8]) {
+      for (const size of [4, 8, 16]) {
         const entries = [...pool.values()].filter((e) => e.size === size)
         while (entries.length && here() % size) emit(0, 1)
         for (const e of entries) {
@@ -579,11 +609,11 @@ export function assemble(source: string): { program: Program | null; errors: Dia
             value: (t) => evaluate64(t, env()),
             literal(text, size) {
               const v = evaluate64(text.replace(/^\s*#/, ''), env())
-              if (size === 4 ? v > M32 || v < -0x80000000n : v > M64 || v < -(1n << 63n)) throw new AsmError(`${v} does not fit in ${size * 8} bits`)
+              if (v >= 1n << BigInt(8 * size) || v < -(1n << BigInt(8 * size - 1))) throw new AsmError(`${v} does not fit in ${size * 8} bits`)
               // Addresses and plain numbers are kept apart, as GNU as does, since a linker may move the former.
               const names = (text.match(/[A-Za-z_.$][\w.$]*/g) ?? []).some((n) => defined.has(n) || n === '.')
               const key = `${size} ${names ? '=' : ''}${v}`
-              const e = pool.get(key) ?? { value: BigInt.asUintN(64, v), size, line: st.line, users: [] }
+              const e = pool.get(key) ?? { value: BigInt.asUintN(8 * size, v), size, line: st.line, users: [] }
               e.users.push(index)
               pool.set(key, e)
               return literals.get(index) ?? start

@@ -83,7 +83,7 @@ describe('A64', () => {
     expect(known).toBeGreaterThan(10000)
   }, 20000)
   it('leaves other instruction sets and extensions alone', () => {
-    // fadd d0, d1, d2; ldr q0, [x0]; ldadd x0, x1, [x2]; cas x0, x1, [x2]; eret; sha1h; movi.
-    for (const raw of [0x1e622820, 0x3dc00000, 0xf8200041, 0xc8a07c41, 0xd69f03e0, 0x5e280820, 0x0f00e400, 0xffffffff]) expect(decode(raw).kind, raw.toString(16)).toBe('illegal')
+    // fadd h0, h1, h2; aese v0.16b, v1.16b; ldadd x0, x1, [x2]; cas x0, x1, [x2]; eret; sha1h; sdot.
+    for (const raw of [0x1ee22820, 0x4e284820, 0xf8200041, 0xc8a07c41, 0xd69f03e0, 0x5e280820, 0x4e829420, 0xffffffff]) expect(decode(raw).kind, raw.toString(16)).toBe('illegal')
   })
 })

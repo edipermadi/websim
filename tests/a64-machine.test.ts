@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { MNEMONICS, assemble } from '../src/arm-v8/assembler'
+import { INTEGER_MNEMONICS, assemble } from '../src/arm-v8/assembler'
 import { examples } from '../src/arm-v8/examples'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/arm-v8/machine'
-import { describeOp } from '../src/arm-v8/reference'
+import { BY_NAME } from '../src/arm-v8/simd'
+import { VECTOR_GROUPS, describeOp } from '../src/arm-v8/reference'
 
 function load(source: string): Machine {
   const { program, errors } = assemble(source)
@@ -22,11 +23,11 @@ describe('A64 machine', () => {
     expect(m.sp).toBe(STACK_TOP)
   })
   it('steps back to exactly where it was', () => {
-    const more = 'ldr x1, =d\nldxr x0, [x1]\nmsr tpidr_el0, x1\nstxr w2, x1, [x1]\nstxr w2, x1, [x1]\nmsr nzcv, x1\nmrs x3, tpidr_el0\nclrex\nret\n.data\n.align 3\nd: .xword 5'
+    const more = 'ldr x1, =d\nldxr x0, [x1]\nmsr tpidr_el0, x1\nstxr w2, x1, [x1]\nstxr w2, x1, [x1]\nmsr nzcv, x1\nmrs x3, tpidr_el0\nclrex\nldr q0, =0x112233445566778899\nmsr fpcr, x1\nld1 {v1.2s}, [x1]\nfadd v2.4s, v0.4s, v1.4s\nfdiv d3, d2, d9\nsqadd v4.8h, v0.8h, v0.8h\nst2 {v0.b, v1.b}[3], [x1], #2\nstr q0, [sp, #-16]!\nadd sp, sp, #16\nret\n.data\n.align 3\nd: .xword 5'
     for (const source of [...examples.map((e) => e.source), more]) {
       const m = load(source)
       const states: string[] = []
-      const state = () => JSON.stringify([[...m.r], m.pc, m.nzcv, m.output, (m as unknown as { thread: bigint }).thread.toString(), (m as unknown as { monitor: unknown }).monitor, [...m.ram.subarray(0, 128)], [...m.ram.subarray(-700)]])
+      const state = () => JSON.stringify([[...m.r], m.pc, m.nzcv, m.output, (m as unknown as { thread: bigint }).thread.toString(), (m as unknown as { monitor: unknown }).monitor, [...m.vectors.words], m.vectors.fpcr, m.vectors.fpsr, [...m.ram.subarray(0, 128)], [...m.ram.subarray(-700)]])
       do states.push(state()); while (m.step() && states.length < 3000)
       while (m.undo()) expect(state()).toBe(states[m.executed])
       expect(m.executed).toBe(0)
@@ -66,7 +67,7 @@ describe('A64 machine', () => {
     expect(message('mov x0, #0\nbr x0')).toMatch(/Instruction abort: nothing is mapped at 0x00000000/)
     expect(message('mov x0, #-4\nbr x0')).toMatch(/Instruction abort|PC alignment/)
     expect(message('udf #0')).toMatch(/Undefined instruction 0x00000000/)
-    expect(message('b 1f\n1: .word 0x1e622820')).toMatch(/Undefined instruction 0x1e622820/)
+    expect(message('b 1f\n1: .word 0x1ee22820')).toMatch(/Undefined instruction 0x1ee22820/)
     expect(message('svc #9')).toMatch(/svc #9 is not a simulator service/)
     expect(message('mov x8, #1\nsvc #0')).toMatch(/It is 1, but the simulator has 64 \(write\) and 93/)
     expect(message('hlt #1')).toMatch(/semihosting.*use brk/)
@@ -83,6 +84,32 @@ describe('A64 machine', () => {
   })
   it('allows unaligned data, but not across the end of RAM', () => {
     expect(run('ldr x1, =d + 1\nldr x0, [x1]\nret\n.data\nd: .byte 0,1,2,3,4,5,6,7,8').x[0]).toBe(0x0807060504030201n)
+  })
+  it('calculates with floating-point numbers and vectors', () => {
+    const m = run('fmov d1, #2.0\nfmov d2, #0.5\nfadd d0, d1, d2\nfmov s3, #1.0\nmovi v4.16b, #1\naddv b5, v4.16b\numov w0, v5.b[0]\nfcmp d1, d2\ncset w1, gt\nfcvtzs x2, d1\nret')
+    expect([m.vectors.doubles[0], m.vectors.singles[12], m.x[0], m.x[1], m.x[2]]).toEqual([2.5, 1, 16n, 1n, 2n])
+    // Scalar results clear the rest of the register.
+    expect(run('movi v0.16b, #255\nfmov s0, #1.0\nret').vectors.d.slice(0, 2)).toEqual(new BigUint64Array([0x3f800000n, 0n]))
+    expect(run('fmov d0, #0.25\nsvc #6\nmov x0, #32\nsvc #1\nfmov s0, #-1.5\nsvc #5\nret').output).toBe('0.25 -1.5')
+  })
+  it('follows fpcr and collects exceptions in fpsr', () => {
+    const third = (mode: number) => run(`mov x0, #${mode * 2 ** 22}\nmsr fpcr, x0\nfmov d1, #1.0\nfmov d2, #3.0\nfdiv d0, d1, d2\nmrs x1, fpsr\nret`)
+    expect([0, 1, 2, 3].map((k) => third(k).vectors.d[0].toString(16))).toEqual(['3fd5555555555555', '3fd5555555555556', '3fd5555555555555', '3fd5555555555555'])
+    expect(third(0).x[1]).toBe(0x10n)
+    expect(run('fmov d1, #1.0\nmovi d2, #0\nfdiv d0, d1, d2\nfsub d0, d0, d0\nmovi v3.4h, #127, lsl #8\nsqadd v3.4h, v3.4h, v3.4h\nmrs x1, fpsr\nret').x[1]).toBe(0x08000003n)
+  })
+  it('gets the same results from the fast path', () => {
+    // The fast path is taken once the inexact flag is set.
+    const program = (flag: string) => `ldr x9, =d\nmov x8, #${flag}\nmov x10, #40\n1: ldp d1, d2, [x9]\nldp q3, q4, [x9]\nadd x9, x9, #8\nmsr fpsr, x8\nfadd d5, d1, d2\nfsub d6, d1, d2\nfmul d7, d1, d2\nfdiv d8, d1, d2\nfadd v9.4s, v3.4s, v4.4s\nfmul v10.4s, v3.4s, v4.4s\nfdiv v11.4s, v3.4s, v4.4s\nfsub s12, s3, s4\nfdiv v13.2s, v3.2s, v4.2s\neor v20.16b, v20.16b, v5.16b\next v20.16b, v20.16b, v20.16b, #3\n${[6, 7, 8, 9, 10, 11, 12, 13].map((k) => `eor v20.16b, v20.16b, v${k}.16b\next v20.16b, v20.16b, v20.16b, #3`).join('\n')}\nsubs x10, x10, #1\nb.ne 1b\nret\n.data\nd: .xword ${Array.from({ length: 50 }, (_, k) => `0x${(k % 7 ? BigInt.asUintN(64, 0x3f81234567654321n + BigInt(k) * 0x0010f3a5b0123457n) : 0x0010000000800000n + BigInt(k)).toString(16)}`).join(', ')}`
+    const [slow, fast] = [run(program('0')), run(program('16'))]
+    expect(slow.executed).toBeGreaterThan(1000)
+    expect([...fast.vectors.d]).toEqual([...slow.vectors.d])
+  })
+  it('faults before a vector load or store changes anything', () => {
+    const m = run('ldr x1, =0x2000fff8\nmovi v0.16b, #7\nst1 {v0.16b}, [x1], #16')
+    expect(m.stopped?.message).toMatch(/Data abort: nothing is mapped/)
+    expect([m.x[1], m.ram[0xfff8]]).toEqual([0x2000fff8n, 0])
+    expect(run('sub sp, sp, #8\nldr q0, [sp]').stopped?.message).toMatch(/Stack alignment fault/)
   })
   it('explains common mistakes', () => {
     expect(error('mov r0, #1')).toMatch(/no register r0. Use x0 for 64 bits, or w0/)
@@ -114,7 +141,15 @@ describe('A64 machine', () => {
     expect(m.x[0]).toBe(BigInt(RAM_BASE + 16))
   })
   it('describes every instruction', () => {
-    for (const op of MNEMONICS) expect(describeOp(op.replace(/^b(?=(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$)/, 'b.')), op).not.toMatch(/^Not an/)
+    for (const op of BY_NAME.keys()) expect(describeOp(op, true), op).not.toMatch(/^Not an/)
+    for (const op of VECTOR_GROUPS.flatMap((g) => Object.keys(g.entries)).flatMap((k) => k.split(', '))) expect(BY_NAME.has(op) || /^(ld|st)/.test(op), op).toBe(true)
+    for (const op of INTEGER_MNEMONICS) expect(describeOp(op.replace(/^b(?=(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$)/, 'b.')), op).not.toMatch(/^Not an/)
+  })
+  it('runs floating-point loops fast enough', () => {
+    const m = load('ldr x0, =50000\nfmov d1, #1.0\n1: fmul d2, d1, d1\nfadd d3, d3, d2\nfmadd d4, d1, d2, d4\nfadd v5.4s, v5.4s, v5.4s\nsubs x0, x0, #1\nb.ne 1b\nret')
+    const t = performance.now()
+    while (m.step());
+    expect(m.executed / (performance.now() - t) / 1000).toBeGreaterThan(0.1)
   })
   it('runs fast enough for interactive use', () => {
     const m = load('ldr x0, =300000\n1: sub x0, x0, #1\nmul x1, x0, x0\ncbnz x0, 1b\nret')

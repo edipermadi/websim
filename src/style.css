@@ -66,6 +66,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .reg-switch [aria-pressed='true'] { background: var(--green-bg); color: var(--green); border-color: currentColor; }
 .fregs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); grid-auto-flow: column; gap: 0 6px; font: 13px/1.55 var(--mono); }
 .qregs { display: grid; font: 13px/1.55 var(--mono); }
+/* The lower half of 32 registers scrolls, so that the instruction stays in view. */
+.qregs.long { max-height: 326px; overflow-y: auto; }
 .lanes { display: grid; gap: 0 8px; }
 .freg { display: grid; grid-template-columns: 2.6em minmax(0, 1fr); padding: 0 6px; border-radius: 4px; }
 .freg .reg-name { grid-row: auto; }
@@ -154,6 +156,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
   .bits { grid-template-columns: minmax(0, 1fr); }
   .flags { flex-wrap: wrap; }
   .qregs { font-size: 12px; }
+  .qregs.long { max-height: none; }
   .qregs .freg { padding: 0; }
   .lanes { gap: 0 2px; }
   .fregs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); }

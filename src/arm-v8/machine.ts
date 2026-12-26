@@ -1,6 +1,8 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
+import { formatFloat } from '../core/vfp'
 import { decode, systemRegister, type Instr } from './isa'
+import { VectorUnit, type Host } from './vector-unit'
 
 export const CODE_BASE = 0x00400000
 export const CODE_SIZE = 0x00020000
@@ -12,13 +14,13 @@ export const RETURN_ADDRESS = 0xfffffffc
 
 const HISTORY = 20000
 const SP = 31, LR = 30
-const NZCV = 0xda10, TPIDR = 0xde82, TPIDRRO = 0xde83
+const NZCV = 0xda10, TPIDR = 0xde82, TPIDRRO = 0xde83, FPCR = 0xda20, FPSR = 0xda21
 const M32 = 0xffffffffn, M64 = 0xffffffffffffffffn
 
 class Fault extends Error {}
 
 export interface Image { code: Uint8Array; data: Uint8Array; entry: number }
-interface Undo { pc: number; nzcv: number; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number }
+interface Undo { pc: number; nzcv: number; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number; vectors: BigUint64Array | null }
 /** What the last exclusive load has reserved. */
 interface Monitor { address: number; size: number }
 const NONE: MemWrite[] = []
@@ -37,11 +39,13 @@ function crc(acc: number, value: bigint, bytes: number, polynomial: number): num
 }
 
 /** One ARMv8-A core that runs a program in user mode, AArch64 state. */
-export class Machine implements CoreMachine {
+export class Machine implements CoreMachine, Host {
   /** x0-x30, then sp. */
   readonly x = new BigUint64Array(32)
   /** The same as words, low half first. */
   readonly r = new Uint32Array(this.x.buffer)
+  /** v0-v31, with fpcr and fpsr. */
+  readonly vectors = new VectorUnit()
   pc = 0
   /** N, Z, C and V, from bit 3 to bit 0. */
   nzcv = 0
@@ -79,6 +83,7 @@ export class Machine implements CoreMachine {
     this.x[SP] = BigInt(STACK_TOP)
     this.pc = image.entry
     this.nzcv = 0
+    this.vectors.reset()
     this.thread = 0n
     this.monitor = null
     this.output = ''
@@ -98,12 +103,13 @@ export class Machine implements CoreMachine {
     this.stopped = null
     const { pc } = this
     this.writes = NONE
-    const undo: Undo = { pc, nzcv: this.nzcv, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length }
+    const undo: Undo = { pc, nzcv: this.nzcv, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length, vectors: null }
     const slot = this.executed % HISTORY
     try {
       const i = this.fetch(pc)
       this.next = pc + 4
       this.saved.set(this.x, 32 * slot)
+      if (i.kind === 'vector' || i.kind[0] === 'f' || i.kind === 'sysreg') undo.vectors = this.vectors.save()
       this.execute(i, pc)
       undo.writes = this.lastWrites = this.writes
       this.history[slot] = undo
@@ -131,6 +137,7 @@ export class Machine implements CoreMachine {
     this.x.set(this.saved.subarray(32 * slot, 32 * slot + 32))
     this.pc = u.pc
     this.nzcv = u.nzcv
+    if (u.vectors) this.vectors.restore(u.vectors)
     this.thread = u.thread
     this.monitor = u.monitor
     for (let k = u.writes.length - 1; k >= 0; k--) this.ram.set(u.writes[k].old, u.writes[k].address - RAM_BASE)
@@ -201,6 +208,7 @@ export class Machine implements CoreMachine {
   /** For instructions with a condition or test: whether it holds. Null for all others. */
   test(i: Instr): boolean | null {
     switch (i.kind) {
+      case 'vector': return i.form!.shape === 'fcsel' || i.form!.shape === 'fccmp' ? this.holds(i.cond) : null
       case 'bcond': case 'csel': case 'ccmpreg': case 'ccmpimm': return this.holds(i.cond)
       case 'cbz': return (this.get(i.rd, i.sf) === 0n) === (i.op === 'cbz')
       case 'tbz': return ((this.get(i.rd, true) >> BigInt(i.amount)) & 1n) === (i.op === 'tbz' ? 0n : 1n)
@@ -209,11 +217,11 @@ export class Machine implements CoreMachine {
   }
 
   /** Register 31 reads as zero. */
-  private get(n: number, sf: boolean): bigint { return n === 31 ? 0n : sf ? this.x[n] : this.x[n] & M32 }
+  get(n: number, sf: boolean): bigint { return n === 31 ? 0n : sf ? this.x[n] : this.x[n] & M32 }
   /** Register 31 is the stack pointer. */
   private getSp(n: number, sf: boolean): bigint { return sf ? this.x[n] : this.x[n] & M32 }
   /** Writing a w register clears the upper half. */
-  private set(n: number, sf: boolean, v: bigint): void { if (n !== 31) this.x[n] = sf ? v : v & M32 }
+  set(n: number, sf: boolean, v: bigint): void { if (n !== 31) this.x[n] = sf ? v : v & M32 }
   private setSp(n: number, sf: boolean, v: bigint): void { this.x[n] = sf ? v : v & M32 }
 
   private add(a: bigint, b: bigint, carry: bigint, sf: boolean, flags: boolean): bigint {
@@ -322,11 +330,33 @@ export class Machine implements CoreMachine {
         return
       }
       case 'exclusive': this.exclusive(i); return
+      case 'vector': {
+        const form = i.form!
+        if (form.shape === 'multi' || form.shape === 'single' || form.shape === 'replicate') this.structure(i)
+        else this.vectors.execute(form, i.raw, this)
+        return
+      }
+      case 'fliteral': this.vectors.write(rd, this.read(BigInt(pc + i.imm), 1 << i.size)); return
+      case 'fuimm': case 'fsimm': case 'fregoff': case 'fpair': {
+        const start = this.base(rn)
+        const moved = BigInt.asUintN(64, start + (i.kind === 'fregoff' ? this.extended(rm, f.option, i.amount) : BigInt(i.imm)))
+        const address = i.mode === 'post' ? start : moved
+        const two = i.kind === 'fpair', bytes = 1 << i.size, width = 8 << i.size
+        if (i.load) {
+          const v = this.read(address, two ? 2 * bytes : bytes)
+          this.vectors.write(rd, two ? BigInt.asUintN(width, v) : v)
+          if (two) this.vectors.write(i.ra, v >> BigInt(width))
+        } else this.write(address, two ? 2 * bytes : bytes, this.vectors.read(rd, width) | (two ? this.vectors.read(i.ra, width) << BigInt(width) : 0n))
+        if (i.mode !== 'offset') this.x[rn] = moved
+        return
+      }
       case 'sysreg': {
         if (i.imm === NZCV) { if (f.L) this.set(rd, true, BigInt(this.nzcv) << 28n); else this.nzcv = Number((this.get(rd, true) >> 28n) & 15n) }
         else if (i.imm === TPIDR) { if (f.L) this.set(rd, true, this.thread); else this.thread = this.get(rd, true) }
         else if (i.imm === TPIDRRO && f.L) this.set(rd, true, 0n)
-        else throw new Fault(`Undefined instruction: ${i.op} cannot use ${systemRegister(i.imm)} here. The simulator has nzcv and tpidr_el0`)
+        else if (i.imm === FPCR) { if (f.L) this.set(rd, true, BigInt(this.vectors.fpcr)); else this.vectors.writeControl(this.get(rd, true)) }
+        else if (i.imm === FPSR) { if (f.L) this.set(rd, true, BigInt(this.vectors.fpsr)); else this.vectors.writeStatus(this.get(rd, true)) }
+        else throw new Fault(`Undefined instruction: ${i.op} cannot use ${systemRegister(i.imm)} here. The simulator has nzcv, fpcr, fpsr and tpidr_el0`)
         return
       }
       case 'barrier': if (i.op === 'clrex') this.monitor = null; return
@@ -397,6 +427,17 @@ export class Machine implements CoreMachine {
     if (!f.o2) { this.set(f.Rs, false, free ? 0n : 1n); this.monitor = null }
   }
 
+  /** ld1 to ld4 and st1 to st4. */
+  private structure(i: Instr): void {
+    const form = i.form!
+    const start = this.base(i.rn)
+    const bytes = (this.vectors.places(form, i.raw).length * form.bits) / 8
+    if (form.op[0] === 'l') this.vectors.load(form, i.raw, this.read(start, bytes))
+    else this.write(start, bytes, this.vectors.store(form, i.raw))
+    // Afterwards the address moves on by the size, or by a register.
+    if (i.f.Rm !== undefined) this.x[i.rn] = BigInt.asUintN(64, start + (i.f.Rm === 31 ? BigInt(bytes) : this.x[i.f.Rm]))
+  }
+
   private word(address: number): number {
     let v = 0
     for (let k = 3; k >= 0; k--) v = (v << 8) | (this.peek(address + k) ?? 0)
@@ -421,7 +462,9 @@ export class Machine implements CoreMachine {
       case 2: this.output += String(BigInt.asIntN(64, x0)); return
       case 3: this.output += this.text(x0); return
       case 4: this.output += `0x${hex64(x0)}`; return
-      default: throw new Fault(`svc #${n} is not a simulator service (0 Linux call, 1 character, 2 integer, 3 string, 4 hex)`)
+      case 5: this.output += formatFloat(this.vectors.singles[0], true); return
+      case 6: this.output += formatFloat(this.vectors.doubles[0], false); return
+      default: throw new Fault(`svc #${n} is not a simulator service (0 Linux call, 1 character, 2 integer, 3 string, 4 hex, 5 float, 6 double)`)
     }
     const call = this.x[8]
     if (call === 93n || call === 94n) { this.stopped = { kind: 'exit', message: `Program exited with code ${BigInt.asIntN(32, x0)}.` }; return }

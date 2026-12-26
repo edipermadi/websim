@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ABI, CONDITIONS, GROUPS, SERVICES } from './reference'
+import { ABI, CONDITIONS, GROUPS, SERVICES, VECTOR_GROUPS } from './reference'
 
 const filter = ref('')
 const groups = computed(() => {
   const q = filter.value.trim().toLowerCase()
-  return GROUPS.map((g) => ({ title: g.title, entries: Object.entries(g.entries).filter(([n, d]) => !q || n.includes(q) || d.toLowerCase().includes(q)) })).filter((g) => g.entries.length)
+  return [...GROUPS, ...VECTOR_GROUPS].map((g) => ({ title: g.title, entries: Object.entries(g.entries).filter(([n, d]) => !q || n.includes(q) || d.toLowerCase().includes(q)) })).filter((g) => g.entries.length)
 })
 </script>
 
 <template>
   <div class="mem">
-    <div class="mem-bar"><input v-model="filter" type="search" aria-label="Search instructions" placeholder="Search instructions" /></div>
+    <div class="mem-bar"><input v-model="filter" type="search" aria-label="Search instructions" placeholder="Search instructions" /><a href="./reference/" target="_blank">A64 reference</a></div>
     <div class="scroll reference">
       <template v-if="!filter.trim()">
         <h3>Simulator services</h3>

@@ -189,7 +189,7 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Message', 'Usual cause'], ['Load or store access fault', 'nothing is mapped at the address, or it is in the read-only program; often a register that was never set'], ['Load or store address misaligned', 'a word at an address that is not a multiple of 4, or a halfword at an odd one'], ['Instruction address misaligned', 'a jump to an address that is not a multiple of 4'], ['Instruction access fault', 'a jump to where there is no memory; often `ra` or a pointer was overwritten'], ['Illegal instruction', '[[unimp]], or data that was run as code'], ['Ran past the end of the program', 'the exit at the end is missing']] },
     '**What does not fault:** overflow, and division by zero. RISC-V leaves these for the program to check. See [[comparing]] and [[multiply-divide]].',
     'A jump to itself, `j .`, also stops the simulator, since nothing could ever change again.',
-    '**When `ret` goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
+    '**When a return goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
     'Compiled programs often use more than RV32IM. The simulator does not run what follows, but you will meet it.',

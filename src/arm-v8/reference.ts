@@ -1,6 +1,7 @@
 export const SERVICES: [string, string][] = [
   ['svc #0', 'Linux system call, with its number in x8. 64, write: print x2 bytes from the address in x1, with x0 = 1. 93, exit: end with the code in x0'],
   ['svc #1', 'Print the character in x0'], ['svc #2', 'Print x0 as a signed integer'], ['svc #3', 'Print the zero-terminated string at x0'], ['svc #4', 'Print x0 in hexadecimal'],
+  ['svc #5', 'Print the single-precision number in s0'], ['svc #6', 'Print the double-precision number in d0'],
 ]
 /** Register names, their use and who must preserve them. */
 export const ABI: [string, string][] = [
@@ -8,6 +9,7 @@ export const ABI: [string, string][] = [
   ['x8', 'The number of a system call, or the address for a large result'], ['x9-x15', 'Temporary; a function may change them'], ['x16-x18', 'Used by linkers and operating systems. Avoid x18'],
   ['x19-x28', 'Saved; a function must preserve them'], ['x29', 'Frame pointer, also called fp; must be preserved'], ['x30', 'Link register, also called lr: the return address, set by bl'],
   ['sp', 'Stack pointer. It must be a multiple of 16 when it is used for memory access'], ['xzr, wzr', 'Always 0; writing to it has no effect'],
+  ['v0-v31', 'Vectors of 128 bits. b, h, s, d and q name the low 8 to 128 bits; writing those clears the rest'], ['v0-v7', 'Floating-point arguments; d0 or s0 also holds the result'], ['v8-v15', 'A function must preserve the low halves, d8-d15'], ['v16-v31', 'Temporary; a function may change them'],
 ]
 export const CONDITIONS: [string, string][] = [
   ['eq, ne', 'Equal, not equal'], ['lt, le, gt, ge', 'Signed: less, less or equal, greater, greater or equal'], ['lo, ls, hi, hs', 'Unsigned: lower, lower or same, higher, higher or same. lo is also cc, and hs is cs'],
@@ -63,9 +65,68 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   } },
   { title: 'System', entries: {
     svc: 'Call the system for a service', brk: 'Stop at a breakpoint', hlt: 'Call the debugger: hlt #0xf000 is semihosting', udf: 'Always undefined', nop: 'Do nothing', 'yield, wfe, wfi, sev, sevl, hint': 'Hints for the processor; no effect here',
-    mrs: 'Read a system register: nzcv, the flags, or tpidr_el0', msr: 'Write a system register: nzcv, the flags, or tpidr_el0',
+    mrs: 'Read a system register: nzcv, fpcr, fpsr or tpidr_el0', msr: 'Write a system register: nzcv, fpcr, fpsr or tpidr_el0',
   } },
 ]
-const ALL = new Map(GROUPS.flatMap((g) => Object.entries(g.entries).flatMap(([names, text]) => names.split(', ').map((n) => [n, text] as const))))
-/** What an instruction does, by the name that is shown. */
-export const describeOp = (name: string): string => ALL.get(/^b\.../.test(name) ? 'b.cond' : name) ?? 'Not an A64 instruction that this simulator knows'
+/** The same for floating-point and vector registers, where some names mean something else. */
+export const VECTOR_GROUPS: typeof GROUPS = [
+  { title: 'Floating-point arithmetic', entries: {
+    fadd: 'Add floating-point numbers', fsub: 'Subtract floating-point numbers', fmul: 'Multiply floating-point numbers', fdiv: 'Divide floating-point numbers', fnmul: 'Multiply and negate', fsqrt: 'Square root', fabs: 'Absolute value: clear the sign', fneg: 'Change the sign', fabd: 'Absolute difference',
+    fmadd: 'd = a + n * m, rounded once', fmsub: 'd = a - n * m, rounded once', fnmadd: 'd = -a - n * m, rounded once', fnmsub: 'd = -a + n * m, rounded once', fmla: 'Multiply and add to the destination, rounded once', fmls: 'Multiply and subtract from the destination, rounded once',
+    'fmax, fmin': 'Larger or smaller number; NaN if either is NaN', 'fmaxnm, fminnm': 'Larger or smaller number; ignores a quiet NaN', fmulx: 'Multiply, where 0 times infinity gives 2',
+    'frecpe, frsqrte': 'Estimate of 1/x or 1/sqrt(x), good to about 8 bits', 'frecps, frsqrts': 'Correction step that makes such an estimate better', frecpx: 'Power of two near 1/x, to scale numbers', 'urecpe, ursqrte': 'Estimate of 1/x or 1/sqrt(x) for fixed-point numbers',
+  } },
+  { title: 'Floating-point moves and conversions', entries: {
+    fmov: 'Copy a floating-point register, a constant, or the bits of a general register', fcvt: 'Convert between half, single and double precision', 'scvtf, ucvtf': 'Convert a signed or unsigned integer, or fixed-point number, to floating point',
+    'fcvtzs, fcvtzu': 'Convert to a signed or unsigned integer, rounding toward zero', 'fcvtns, fcvtnu': 'Convert to an integer, rounding to nearest, ties to even', 'fcvtas, fcvtau': 'Convert to an integer, rounding to nearest, ties away from zero', 'fcvtps, fcvtpu': 'Convert to an integer, rounding up', 'fcvtms, fcvtmu': 'Convert to an integer, rounding down',
+    frintz: 'Round to a whole number, toward zero', frintn: 'Round to the nearest whole number, ties to even', frinta: 'Round to the nearest whole number, ties away from zero', frintp: 'Round up to a whole number', frintm: 'Round down to a whole number', 'frinti, frintx': 'Round to a whole number as fpcr says; frintx reports if that changed it',
+    fcvtl: 'Convert each lane to the next larger format', fcvtn: 'Convert each lane to the next smaller format', fcvtxn: 'Convert doubles to singles, rounding to odd, so that a later rounding stays correct',
+  } },
+  { title: 'Floating-point comparisons', entries: {
+    fcmp: 'Compare, and set the flags', fcmpe: 'Compare, and set the flags; any NaN is an invalid operation', 'fccmp, fccmpe': 'If the condition is true, compare; otherwise set the flags to the constant', fcsel: 'Choose one of two registers by a condition',
+    'fcmeq, fcmgt, fcmge, fcmlt, fcmle': 'Compare lanes: all ones if true, otherwise 0', 'facgt, facge': 'Compare the absolute values of lanes',
+  } },
+  { title: 'Vector arithmetic', entries: {
+    add: 'Add lanes', sub: 'Subtract lanes', mul: 'Multiply lanes', mla: 'Multiply lanes and add to the destination', mls: 'Multiply lanes and subtract from the destination', neg: 'Negate lanes', abs: 'Absolute value of lanes', pmul: 'Multiply bytes as polynomials, without carries',
+    'smax, umax': 'Larger of two lanes, signed or unsigned', 'smin, umin': 'Smaller of two lanes, signed or unsigned', 'sabd, uabd': 'Absolute difference of lanes', 'saba, uaba': 'Absolute difference of lanes, added to the destination', 'shadd, uhadd': 'Average of lanes, rounded down', 'srhadd, urhadd': 'Average of lanes, rounded', 'shsub, uhsub': 'Half of the difference of lanes',
+    'sqadd, uqadd': 'Add lanes, stopping at the largest or smallest value', 'sqsub, uqsub': 'Subtract lanes, stopping at the largest or smallest value', 'sqabs, sqneg': 'Absolute value or negation, stopping at the largest value', suqadd: 'Add unsigned lanes to signed ones, stopping at the largest value', usqadd: 'Add signed lanes to unsigned ones, stopping at the limits',
+    sqdmulh: 'Upper half of twice the product', sqrdmulh: 'Upper half of twice the product, rounded',
+  } },
+  { title: 'Vectors: wider and narrower results', entries: {
+    'saddl, uaddl': 'Add lanes to a result of twice the size', 'ssubl, usubl': 'Subtract lanes to a result of twice the size', 'saddw, uaddw': 'Add narrow lanes to wide ones', 'ssubw, usubw': 'Subtract narrow lanes from wide ones', 'smull, umull': 'Multiply lanes to a result of twice the size', 'smlal, umlal': 'Multiply lanes and add to lanes of twice the size', 'smlsl, umlsl': 'Multiply lanes and subtract from lanes of twice the size', 'sabdl, uabdl': 'Absolute difference, in lanes of twice the size', 'sabal, uabal': 'Absolute difference, added to lanes of twice the size',
+    sqdmull: 'Twice the product, in lanes of twice the size', sqdmlal: 'Twice the product, added to lanes of twice the size', sqdmlsl: 'Twice the product, subtracted from lanes of twice the size', pmull: 'Multiply bytes as polynomials to 16 bits', 'sxtl, uxtl': 'Extend lanes to twice the size', 'sshll, ushll': 'Extend lanes to twice the size and shift left', shll: 'Shift left by the size of a lane, into lanes of twice the size',
+    'addhn, raddhn': 'Upper halves of the sums; raddhn rounds', 'subhn, rsubhn': 'Upper halves of the differences; rsubhn rounds', xtn: 'Keep the lower half of each lane', 'sqxtn, uqxtn': 'Halve the size of lanes, stopping at the limits', sqxtun: 'Halve the size of signed lanes to unsigned ones, stopping at the limits',
+  } },
+  { title: 'Vector shifts', entries: {
+    shl: 'Shift lanes left by a constant', 'sshr, ushr': 'Shift lanes right by a constant', 'srshr, urshr': 'Shift lanes right by a constant and round', 'ssra, usra': 'Shift lanes right and add to the destination', 'srsra, ursra': 'Shift lanes right, round, and add to the destination', 'sshl, ushl': 'Shift lanes by the lanes of a register; negative is to the right', 'srshl, urshl': 'Shift lanes by a register, and round to the right', 'sqshl, uqshl': 'Shift lanes left, stopping at the limits', sqshlu: 'Shift signed lanes left to unsigned ones, stopping at the limits', 'sqrshl, uqrshl': 'Shift lanes by a register, rounding and stopping at the limits',
+    sli: 'Shift left and insert, keeping the low bits of the destination', sri: 'Shift right and insert, keeping the high bits of the destination', 'shrn, rshrn': 'Shift right and halve the size of lanes; rshrn rounds', 'sqshrn, uqshrn, sqrshrn, uqrshrn': 'Shift right and halve the size, stopping at the limits; the names with r round', 'sqshrun, sqrshrun': 'Shift right and halve the size of signed lanes to unsigned ones, stopping at the limits',
+  } },
+  { title: 'Vector logic and comparisons', entries: {
+    and: 'Bitwise AND', orr: 'Bitwise OR', eor: 'Bitwise exclusive OR', bic: 'Clear the bits that are set in the last operand', orn: 'OR with the inverse of the last operand', 'mvn, not': 'Invert all bits', bsl: 'Choose bits of two registers; the destination says which', bit: 'Replace the bits that are set in the last operand', bif: 'Replace the bits that are clear in the last operand',
+    'cmeq, cmgt, cmge, cmlt, cmle': 'Compare signed lanes: all ones if true, otherwise 0', 'cmhi, cmhs': 'Compare unsigned lanes: higher; higher or same', cmtst: 'All ones where two lanes have a common bit', cnt: 'Count the ones in each byte', clz: 'Count leading zeros in each lane', cls: 'Count the bits below the sign that are equal to it', rbit: 'Reverse the bits in each byte',
+  } },
+  { title: 'Across a vector', entries: {
+    addv: 'Add all lanes', 'saddlv, uaddlv': 'Add all lanes to a sum of twice the size', 'smaxv, umaxv': 'Largest lane', 'sminv, uminv': 'Smallest lane', 'fmaxv, fminv, fmaxnmv, fminnmv': 'Largest or smallest lane', 'addp, faddp': 'Add neighbouring lanes', 'smaxp, umaxp, sminp, uminp': 'Larger or smaller of neighbouring lanes', 'fmaxp, fminp, fmaxnmp, fminnmp': 'Larger or smaller of neighbouring lanes', 'saddlp, uaddlp': 'Add neighbouring lanes to sums of twice the size', 'sadalp, uadalp': 'Add neighbouring lanes to the wider lanes of the destination',
+  } },
+  { title: 'Moving lanes', entries: {
+    mov: 'Copy a vector or a lane', movi: 'Put a constant in every lane', mvni: 'Put the inverse of a constant in every lane', dup: 'Put one value in every lane', ins: 'Replace one lane', 'umov, smov': 'Copy a lane to a general register, unsigned or signed',
+    ext: 'Take 16 bytes from the middle of two registers', 'rev16, rev32, rev64': 'Reverse the lanes in each group of 16, 32 or 64 bits', 'zip1, zip2': 'Interleave the lower or upper halves of two registers', 'uzp1, uzp2': 'Take the even or odd lanes of two registers', 'trn1, trn2': 'Pair up the even or odd lanes of two registers', tbl: 'Look up bytes in a table of 1 to 4 registers', tbx: 'Look up bytes in a table, keeping those out of range',
+  } },
+  { title: 'Loading and storing vectors', entries: {
+    'ld1, st1': 'Load or store 1 to 4 registers, or one lane', 'ld2, st2, ld3, st3, ld4, st4': 'Load or store structures of 2 to 4 elements, with one register for each element', 'ld1r, ld2r, ld3r, ld4r': 'Load one structure and repeat it in every lane',
+    'ldr, ldur, ldp, ldnp': 'Load one or two registers and clear the rest of them', 'str, stur, stp, stnp': 'Store one or two registers',
+  } },
+]
+const names = (groups: typeof GROUPS) => new Map(groups.flatMap((g) => Object.entries(g.entries).flatMap(([list, text]) => list.split(', ').map((n) => [n, text] as const))))
+const ALL = names(GROUPS)
+const VECTOR = names(VECTOR_GROUPS)
+/** Whether general registers have an instruction of this name. */
+export const isInteger = (name: string): boolean => ALL.has(name)
+/** What an instruction does, by the name that is shown. `vector` is for floating-point and vector registers. */
+export function describeOp(name: string, vector = false): string {
+  if (vector) {
+    const upper = VECTOR.get(name.replace(/2$/, ''))
+    return VECTOR.get(name) ?? (upper ? `${upper}. The 2 stands for the upper half of the narrow register` : 'Not an A64 instruction that this simulator knows')
+  }
+  return ALL.get(/^b\.../.test(name) ? 'b.cond' : name) ?? 'Not an A64 instruction that this simulator knows'
+}

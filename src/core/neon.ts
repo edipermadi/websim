@@ -1,11 +1,11 @@
 import type { NeonOp } from './decoder-neon'
-import { F16, F32, FLAG, ROUND, add, compare, convertHalf, defaultNaN, div, fma, fromInt, mul, negate, sub, toInt, type Env } from './softfloat'
+import { F16, F32, FLAG, ROUND, add, compare, convertHalf, defaultNaN, div, fma, fromInt, mul, negate, recipEstimate, rootEstimate, sub, toInt, type Env } from './softfloat'
 
 const QC = 1 << 27
 
 /** What a lane operation needs to know about its elements. */
-interface Lane { bits: number; signed: boolean; imm: number; sat(v: bigint, bits?: number, signed?: boolean): bigint; env: Env }
-type LaneOp = (a: bigint, b: bigint, d: bigint, c: Lane) => bigint
+export interface Lane { bits: number; signed: boolean; imm: number; sat(v: bigint, bits?: number, signed?: boolean): bigint; env: Env }
+export type LaneOp = (a: bigint, b: bigint, d: bigint, c: Lane) => bigint
 
 const abs = (v: bigint) => (v < 0n ? -v : v)
 const all = (yes: boolean) => (yes ? -1n : 0n)
@@ -19,14 +19,14 @@ function shiftBy(v: bigint, amount: number, rounding: boolean): bigint {
 /** Register shifts take a signed amount from the low byte of the element. */
 const amountOf = (b: bigint) => Number(BigInt.asIntN(8, b))
 
-function polynomial(a: bigint, b: bigint): bigint {
+export function polynomial(a: bigint, b: bigint): bigint {
   let r = 0n
   for (let k = 0n; k < 8n; k++) if ((b >> k) & 1n) r ^= BigInt.asUintN(8, a) << k
   return r
 }
 
 /** Integer operations on corresponding elements. Results are truncated to the destination size. */
-const INTEGER: Record<string, LaneOp> = {
+export const INTEGER: Record<string, LaneOp> = {
   vadd: (a, b) => a + b, vsub: (a, b) => a - b, vaddl: (a, b) => a + b, vaddw: (a, b) => a + b, vsubl: (a, b) => a - b, vsubw: (a, b) => a - b,
   vhadd: (a, b) => (a + b) >> 1n, vrhadd: (a, b) => (a + b + 1n) >> 1n, vhsub: (a, b) => (a - b) >> 1n,
   vqadd: (a, b, _d, c) => c.sat(a + b), vqsub: (a, b, _d, c) => c.sat(a - b),
@@ -47,7 +47,7 @@ const INTEGER: Record<string, LaneOp> = {
 }
 
 /** Operations on one source element; b is unused. */
-const UNARY: Record<string, LaneOp> = {
+export const UNARY: Record<string, LaneOp> = {
   vabs: (a) => abs(a), vneg: (a) => -a, vqabs: (a, _b, _d, c) => c.sat(abs(a)), vqneg: (a, _b, _d, c) => c.sat(-a), vmvn: (a) => ~a,
   vcnt: (a) => { let n = 0n; for (let v = unsigned(a, 8); v; v &= v - 1n) n++; return n },
   vclz: (a, _b, _d, c) => BigInt(c.bits - (a === 0n ? 0 : unsigned(a, c.bits).toString(2).length)),
@@ -57,7 +57,7 @@ const UNARY: Record<string, LaneOp> = {
   vrsqrte: (a) => { const v = unsigned(a, 32); return v < 0x40000000n ? 0xffffffffn : BigInt(rootEstimate(Number(v) / 2 ** 32)) << 23n },
 }
 
-const SHIFT: Record<string, LaneOp> = {
+export const SHIFT: Record<string, LaneOp> = {
   vshr: (a, _b, _d, c) => shiftBy(a, -c.imm, false), vrshr: (a, _b, _d, c) => shiftBy(a, -c.imm, true),
   vsra: (a, _b, d, c) => d + shiftBy(a, -c.imm, false), vrsra: (a, _b, d, c) => d + shiftBy(a, -c.imm, true),
   vshl: (a, _b, _d, c) => a << BigInt(c.imm), vshll: (a, _b, _d, c) => a << BigInt(c.imm),
@@ -67,13 +67,6 @@ const SHIFT: Record<string, LaneOp> = {
   vshrn: (a, _b, _d, c) => shiftBy(a, -c.imm, false), vrshrn: (a, _b, _d, c) => shiftBy(a, -c.imm, true),
   vqshrn: (a, _b, _d, c) => c.sat(shiftBy(a, -c.imm, false), c.bits), vqrshrn: (a, _b, _d, c) => c.sat(shiftBy(a, -c.imm, true), c.bits),
   vqshrun: (a, _b, _d, c) => c.sat(shiftBy(a, -c.imm, false), c.bits, false), vqrshrun: (a, _b, _d, c) => c.sat(shiftBy(a, -c.imm, true), c.bits, false),
-}
-
-/** The architecture's 8-bit estimates, for inputs in [0.5, 1) and [0.25, 1). Results are 256 to 511. */
-function recipEstimate(a: number): number { return Math.floor((256 * 512) / (Math.floor(a * 512) + 0.5) + 0.5) }
-function rootEstimate(a: number): number {
-  const scale = a < 0.5 ? 512 : 256
-  return Math.floor(256 / Math.sqrt((Math.floor(a * scale) + 0.5) / scale) + 0.5)
 }
 
 const f32 = (v: number): bigint => { scratch.setFloat32(0, v); return BigInt(scratch.getUint32(0)) }

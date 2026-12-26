@@ -1,6 +1,7 @@
 import { StreamLanguage } from '@codemirror/language'
 import { highlighting } from '../editor-language'
 import { MNEMONICS, register } from './assembler'
+import { scalarRegister } from './simd'
 
 const language = StreamLanguage.define<{ block: boolean }>({
   startState: () => ({ block: false }),
@@ -17,11 +18,12 @@ const language = StreamLanguage.define<{ block: boolean }>({
     if (s.match(/^"(\\.|[^"\\])*"?/) || s.match(/^#?'(\\.|[^\\])'?/)) return 'string'
     if (s.match(/^[\w.$]+:(?!\w+:)/)) return 'labelName'
     if (s.match(/^#?:lo12:/)) return 'meta'
-    if (s.match(/^#?-?(0[xX][\da-fA-F]+|0[bB][01]+|\d+)\b/)) return 'number'
+    if (s.match(/^#?-?(0[xX][\da-fA-F]+|0[bB][01]+|\d*\.\d+([eE][-+]?\d+)?|\d+([eE][-+]?\d+)?)\b/)) return 'number'
+    if (s.match(/^v(\d|[12]\d|3[01])\s*\.\s*\d*[bhsd]\b/i)) return 'variableName'
     const w = s.match(/^\.?[A-Za-z_$][\w.$]*/) as RegExpMatchArray | null
     if (w) {
       if (w[0][0] === '.') return 'meta'
-      if (register(w[0])) return 'variableName'
+      if (register(w[0]) || scalarRegister(w[0])) return 'variableName'
       return MNEMONICS.has(w[0].toLowerCase()) ? 'keyword' : null
     }
     s.next()

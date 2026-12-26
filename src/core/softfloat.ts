@@ -4,7 +4,8 @@
  */
 
 export const FLAG = { invalid: 1, divideByZero: 2, overflow: 4, underflow: 8, inexact: 16, inputDenormal: 128 } as const
-export const ROUND = { nearest: 0, up: 1, down: 2, zero: 3 } as const
+/** `odd` cuts off, then sets the last bit if anything was lost. It is only for fcvtxn. */
+export const ROUND = { nearest: 0, up: 1, down: 2, zero: 3, odd: 4 } as const
 
 export interface Format { mant: number; exp: number; bias: number }
 export const F32: Format = { mant: 23, exp: 8, bias: 127 }
@@ -68,6 +69,7 @@ function round(sign: 0 | 1, mant: bigint, exp: number, f: Format, env: Env, mode
     const rem = mant - (sig << n)
     inexact = rem !== 0n
     if (roundsUp(mode, sign, rem, 1n << (n - 1n), (sig & 1n) === 1n)) sig++
+    if (inexact && mode === ROUND.odd) sig |= 1n
   }
   // For normal numbers sig includes the implicit bit, which adds one to the exponent field.
   // A carry out of the significand does the same, so both cases need no special handling.
@@ -95,14 +97,14 @@ function propagate(f: Format, env: Env, ...xs: Unpacked[]): bigint | null {
   return env.defaultNaN ? defaultNaN(f) : pick.bits | quietBit(f)
 }
 
-/** Exact sum of two finite values, rounded once. */
-function sum(a: Unpacked, b: Unpacked, f: Format, env: Env): bigint {
+/** Exact sum of two finite values, times 2^scale, rounded once. */
+function sum(a: Unpacked, b: Unpacked, f: Format, env: Env, scale = 0): bigint {
   if (a.kind === 'zero' && b.kind === 'zero') return zero(f, a.sign === b.sign ? a.sign : env.mode === ROUND.down ? 1 : 0)
   const exp = a.kind === 'zero' ? b.exp : b.kind === 'zero' ? a.exp : Math.min(a.exp, b.exp)
   const part = (x: Unpacked) => (x.kind === 'zero' ? 0n : (x.sign ? -x.mant : x.mant) << BigInt(x.exp - exp))
   const total = part(a) + part(b)
   if (total === 0n) return zero(f, env.mode === ROUND.down ? 1 : 0)
-  return round(total < 0n ? 1 : 0, total < 0n ? -total : total, exp, f, env)
+  return round(total < 0n ? 1 : 0, total < 0n ? -total : total, exp + scale, f, env)
 }
 
 export function add(x: bigint, y: bigint, f: Format, env: Env): bigint {
@@ -167,8 +169,8 @@ export function sqrt(x: bigint, f: Format, env: Env): bigint {
   return round(0, (r << 1n) | (r * r === n ? 0n : 1n), (a.exp - k) / 2 - 1, f, env)
 }
 
-/** addend + x * y with a single rounding. */
-export function fma(addend: bigint, x: bigint, y: bigint, f: Format, env: Env): bigint {
+/** (addend + x * y) * 2^scale with a single rounding. */
+export function fma(addend: bigint, x: bigint, y: bigint, f: Format, env: Env, scale = 0): bigint {
   const c = unpack(addend, f, env)
   const a = unpack(x, f, env)
   const b = unpack(y, f, env)
@@ -181,7 +183,7 @@ export function fma(addend: bigint, x: bigint, y: bigint, f: Format, env: Env): 
   if (a.kind === 'inf' || b.kind === 'inf') return c.kind === 'inf' && c.sign !== sign ? invalid(f, env) : infinity(f, sign)
   if (c.kind === 'inf') return c.bits
   const product: Unpacked = { sign, kind: a.kind === 'zero' || b.kind === 'zero' ? 'zero' : 'number', mant: a.mant * b.mant, exp: a.exp + b.exp, bits: 0n }
-  return sum(c, product, f, env)
+  return sum(c, product, f, env, scale)
 }
 
 /** NZCV as set by VCMP (quiet) and VCMPE (signals on any NaN). */
@@ -269,6 +271,71 @@ export function extremeNumber(x: bigint, y: bigint, f: Format, env: Env, larger:
   if (nan !== null) return nan
   const key = (v: Unpacked) => { const m = v.bits & ~signBit(f); return v.sign ? -m - 1n : m }
   return key(a) > key(b) === larger ? a.bits : b.bits
+}
+
+/** The larger or smaller number, or a NaN if there is one. +0 is larger than -0. */
+export function extreme(x: bigint, y: bigint, f: Format, env: Env, larger: boolean): bigint {
+  const a = unpack(x, f, env)
+  const b = unpack(y, f, env)
+  const nan = propagate(f, env, a, b)
+  if (nan !== null) return nan
+  const key = (v: Unpacked) => { const m = v.bits & ~signBit(f); return v.sign ? -m - 1n : m }
+  return key(a) > key(b) === larger ? a.bits : b.bits
+}
+
+/** 8-bit estimate of 1/a, for a in [0.5, 1). The result is 256 to 511. */
+export function recipEstimate(a: number): number { return Math.floor((256 * 512) / (Math.floor(a * 512) + 0.5) + 0.5) }
+/** The same for 1/sqrt(a), with a in [0.25, 1). */
+export function rootEstimate(a: number): number {
+  const scale = a < 0.5 ? 512 : 256
+  return Math.floor(256 / Math.sqrt((Math.floor(a * scale) + 0.5) / scale) + 0.5)
+}
+
+/** FRECPE of A64, which unlike NEON on ARM v7 follows the rounding mode and handles denormals. */
+export function reciprocal(x: bigint, f: Format, env: Env): bigint {
+  const a = unpack(x, f, env)
+  const nan = propagate(f, env, a)
+  if (nan !== null) return nan
+  if (a.kind === 'inf') return zero(f, a.sign)
+  if (a.kind === 'zero') { env.flags |= FLAG.divideByZero; return infinity(f, a.sign) }
+  // The value is s * 2^top with s in [1, 2).
+  const length = bitLength(a.mant)
+  const top = a.exp + length - 1
+  if (top < -f.bias - 1) {
+    env.flags |= FLAG.overflow | FLAG.inexact
+    const toInf = env.mode === ROUND.nearest || (env.mode === ROUND.up && !a.sign) || (env.mode === ROUND.down && a.sign === 1)
+    return toInf ? infinity(f, a.sign) : zero(f, a.sign) | (infinity(f, 0) - 1n)
+  }
+  if (env.flushToZero && top >= f.bias - 1) { env.flags |= FLAG.underflow; return zero(f, a.sign) }
+  const lead = Number((a.mant << 52n) >> BigInt(length - 1)) / 2 ** 53
+  // Nine significant bits, so the result is exact even when it is denormal.
+  return round(a.sign, BigInt(recipEstimate(lead)), -top - 9, f, { ...env, flushToZero: false })
+}
+
+/** FRSQRTE of A64. */
+export function reciprocalRoot(x: bigint, f: Format, env: Env): bigint {
+  const a = unpack(x, f, env)
+  const nan = propagate(f, env, a)
+  if (nan !== null) return nan
+  if (a.kind === 'zero') { env.flags |= FLAG.divideByZero; return infinity(f, a.sign) }
+  if (a.sign) return invalid(f, env)
+  if (a.kind === 'inf') return 0n
+  const length = bitLength(a.mant)
+  const top = a.exp + length - 1
+  const lead = Number((a.mant << 52n) >> BigInt(length - 1)) / 2 ** 53
+  // Make the exponent even, with the value in [0.25, 1).
+  const even = (top + 1) % 2 === 0
+  return round(0, BigInt(rootEstimate(even ? lead : lead / 2)), -(even ? top + 1 : top + 2) / 2 - 8, f, env)
+}
+
+/** FRECPX: 2 to the power of the inverted exponent. */
+export function reciprocalExponent(x: bigint, f: Format, env: Env): bigint {
+  const a = unpack(x, f, env)
+  const nan = propagate(f, env, a)
+  if (nan !== null) return nan
+  const all = (1n << BigInt(f.exp)) - 1n
+  const e = (x >> BigInt(f.mant)) & all
+  return zero(f, a.sign) | ((e === 0n ? all - 1n : e ^ all) << BigInt(f.mant))
 }
 
 /** Integer (or fixed point with `fraction` bits) to floating point. */

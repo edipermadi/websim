@@ -7,17 +7,19 @@ Instruction set simulators for 32-bit ARM (ARM and Thumb-2), 64-bit ARM (A64) an
 
 **Try it online: <https://edipermadi.github.io/websim/>**
 
-[ARM simulator](https://edipermadi.github.io/websim/arm-v7/) · [64-bit ARM simulator](https://edipermadi.github.io/websim/arm-v8/) · [RISC-V simulator](https://edipermadi.github.io/websim/rv32/) · [Course](https://edipermadi.github.io/websim/arm-v7/learn/) · [Thumb-2 reference](https://edipermadi.github.io/websim/arm-v7/thumb-2/) · [ARM reference](https://edipermadi.github.io/websim/arm-v7/arm/) · [RV32 reference](https://edipermadi.github.io/websim/rv32/reference/)
+[ARM simulator](https://edipermadi.github.io/websim/arm-v7/) · [64-bit ARM simulator](https://edipermadi.github.io/websim/arm-v8/) · [RISC-V simulator](https://edipermadi.github.io/websim/rv32/) · [Course](https://edipermadi.github.io/websim/arm-v7/learn/) · [Thumb-2 reference](https://edipermadi.github.io/websim/arm-v7/thumb-2/) · [ARM reference](https://edipermadi.github.io/websim/arm-v7/arm/) · [A64 reference](https://edipermadi.github.io/websim/arm-v8/reference/) · [RV32 reference](https://edipermadi.github.io/websim/rv32/reference/)
 
 Built with TypeScript and Vue 3, and deployed as a static site on GitHub Pages.
 
-There is one simulator per architecture, and more are planned. `index.html` is the page that lists them; ARM v7 is served from `arm-v7/`, ARM v8 from `arm-v8/` and RV32 from `rv32/`. ARM v7 and RV32 have instruction references; the course is for ARM v7 so far.
+There is one simulator per architecture, and more are planned. `index.html` is the page that lists them; ARM v7 is served from `arm-v7/`, ARM v8 from `arm-v8/` and RV32 from `rv32/`. All have instruction references; the course is for ARM v7 so far.
 
 A course for beginners is at `arm-v7/learn/`: 86 lessons in three levels, from beginner to advanced, that cover every instruction of both references: Thumb-2, ARM state, DSP, floating point and NEON. They come with exercises that are checked in the page, including bug hunts in broken code. Lessons and exercises are data in `src/learn/lessons.ts` and the `*-lessons.ts` files beside it, and the tests check that no instruction is left out and that the values in the comments are right. `check.ts` runs a learner's code on the simulator core. For a failed check, `reproduce.ts` builds a program that repeats it in the simulator, and a button there brings the fixed code back to the exercise. Progress stays in the browser. `src/learn/qemu` holds the files that the course offers for running a program with newlib's `printf` in QEMU and debugging it with GDB.
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
 The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction, and chapters on topics such as the calling convention, instruction formats and working without flags. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
+
+The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/book/`. It has articles for every instruction and alias that the assembler knows, floating point and NEON included, with chapters on topics such as constants, addressing, vectors, rounding and sharing memory between cores. Its syntax lines are filled in and assembled to draw the encodings, so a line that the assembler does not accept fails the tests. The syntax of vector instructions is made from the assembler's own table by `vector-forms.ts`.
 
 ## Features
 
@@ -113,11 +115,14 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 | `svc #2` | Print `x0` as a signed integer |
 | `svc #3` | Print the zero-terminated string at `x0` |
 | `svc #4` | Print `x0` in hexadecimal |
+| `svc #5`, `svc #6` | Print the number in `s0` or `d0` |
 | `hlt #0xf000` | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT` |
 
 `brk` pauses the program. Unaligned loads and stores work, except for exclusive and ordered ones, and `sp` must be a multiple of 16 when it is used as an address.
 
-Constants that do not fit are errors, also where GNU `as` cuts them off, and so are register choices that the architecture calls unpredictable, such as `ldr x0, [x0], #8`. Not modelled: floating point, NEON, atomics of ARMv8.1 (`ldadd`, `cas`), privileged modes, the MMU, caches and timing.
+Constants that do not fit are errors, also where GNU `as` cuts them off, and so are register choices that the architecture calls unpredictable, such as `ldr x0, [x0], #8`. Not modelled: atomics of ARMv8.1 (`ldadd`, `cas`), privileged modes, the MMU, caches and timing.
+
+Floating point and NEON are complete for ARMv8.0: single and double precision, conversions from and to half precision, and all vector instructions, including `ld1`-`ld4` and `st1`-`st4`. `fpcr` sets the rounding mode, flushing of denormals, default NaNs and the alternative half-precision format; `fpsr` collects the exception flags and saturation. The registers are shown under **Floating point and vectors**. Half-precision arithmetic, dot products and the AES and SHA instructions are later or optional extensions, and are errors here.
 
 ## RV32
 
@@ -155,7 +160,7 @@ npm run build    # type-check and build to dist/
 
 The page, editor, memory and stack views are shared. `src/arch.ts` defines what an architecture supplies: its CPU, assembler, examples, and register, inspector and reference views. `src/arm-v7.ts`, `src/arm-v8/arch.ts` and `src/rv32/arch.ts` do so.
 
-The ARM core in `src/core` has no DOM or Vue dependency. `source.ts`, `expr.ts` and `bits.ts` there are shared with ARM v8 and RV32, whose cores are `isa.ts`, `assembler.ts` and `machine.ts` in `src/arm-v8` and `src/rv32`.
+The ARM core in `src/core` has no DOM or Vue dependency. `source.ts`, `expr.ts` and `bits.ts` there are shared with ARM v8 and RV32, whose cores are `isa.ts`, `assembler.ts` and `machine.ts` in `src/arm-v8` and `src/rv32`. ARM v8 also uses `softfloat.ts` and the lane arithmetic of `neon.ts`. In `src/arm-v8`, `simd.ts` is one table of floating-point and vector instructions for the assembler, decoder and disassembler, and `vector-unit.ts` executes them.
 
 | File | Role |
 | --- | --- |
@@ -170,7 +175,7 @@ The ARM core in `src/core` has no DOM or Vue dependency. `source.ts`, `expr.ts` 
 
 ### How it is verified
 
-- Encodings are compared byte for byte with GNU `as` output stored in `tests/fixtures`. Regenerate it with `node tests/generate-encodings.mjs` (needs `arm-none-eabi` binutils), `node tests/generate-encodings-a64.mjs` (needs `aarch64-linux-gnu` binutils) and `node tests/generate-encodings-rv32.mjs` (needs `riscv64-unknown-elf` binutils). For A64, the disassembly is also compared with `objdump`.
+- Encodings are compared byte for byte with GNU `as` output stored in `tests/fixtures`. Regenerate it with `node tests/generate-encodings.mjs` (needs `arm-none-eabi` binutils), `node tests/generate-encodings-a64.mjs` and `node tests/generate-encodings-a64-simd.mjs` (need `aarch64-linux-gnu` binutils) and `node tests/generate-encodings-rv32.mjs` (needs `riscv64-unknown-elf` binutils). For A64, the disassembly is also compared with `objdump`.
 - Execution is compared with QEMU's Cortex-M3, M4, M7 and A15 on thousands of random instructions, and exceptions on random programs that mix interrupts, priorities, faults and stacks. A64 (on a Cortex-A53) and RV32IM are compared in the same way. These tests are skipped when `qemu-system-arm`, `qemu-system-aarch64` or `qemu-system-riscv32` is not installed.
 
 ## Deployment

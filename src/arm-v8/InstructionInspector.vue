@@ -4,7 +4,7 @@ import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
 import { disassemble, fieldsOf } from './isa'
 import type { Machine } from './machine'
-import { describeOp } from './reference'
+import { describeOp, isInteger } from './reference'
 
 const { machine, tick, program } = useSimulator<Machine>()
 
@@ -17,10 +17,11 @@ const info = computed(() => {
   if (!i) return null
   const text = disassemble(i, pc, (a) => [...p.symbols].find(([, v]) => v === a)?.[0])
   const holds = machine.test(i)
+  const vector = i.kind === 'vector' || /^f/.test(i.kind)
   const branch = ['bcond', 'cbz', 'tbz'].includes(i.kind)
   return {
     // What the alias stands for, when another name is shown.
-    pc, text, about: describeOp(text.mnemonic), real: i.kind === 'illegal' || i.kind === 'bcond' || text.mnemonic === i.op ? '' : `encoded as ${i.op}`,
+    pc, text, article: i.kind === 'illegal' ? '' : `./reference/#${text.mnemonic}${vector && isInteger(text.mnemonic) ? '-vector' : ''}`, about: describeOp(text.mnemonic, vector), real: i.kind === 'illegal' || i.kind === 'bcond' || text.mnemonic === i.op ? '' : `encoded as ${i.op}`,
     fields: fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) })),
     test: holds === null ? null : { holds, text: `The condition is ${holds ? 'true' : 'false'}${branch ? (holds ? ', so it branches' : ', so it goes on') : ''}.` },
   }
@@ -36,6 +37,7 @@ const info = computed(() => {
       </div>
       <p class="ins-about">
         {{ info.about }}.
+        <a v-if="info.article" :href="info.article" target="_blank">Read more</a>{{ ' ' }}
         <span v-if="info.test" :class="info.test.holds ? 'pass' : 'skip'">{{ info.test.text }}</span>
       </p>
       <div class="bits whole">

@@ -1,13 +1,15 @@
-/** The A64 instruction set of ARMv8.0-A, as far as integer code in user mode goes: bit layouts, decoding and disassembly. */
+/** The A64 instruction set of ARMv8.0-A in user mode: bit layouts, decoding and disassembly. Floating-point and vector arithmetic is in simd.ts. */
+import { CONDS, regName } from './names'
+import { LAYOUTS as VECTOR_LAYOUTS, formOf, formText, type Form } from './simd'
 
-export const CONDS = ['eq', 'ne', 'cs', 'cc', 'mi', 'pl', 'vs', 'vc', 'hi', 'ls', 'ge', 'lt', 'gt', 'le', 'al', 'nv'] as const
+export { CONDS, regName }
 export const SHIFTS = ['lsl', 'lsr', 'asr', 'ror'] as const
 export const EXTENDS = ['uxtb', 'uxth', 'uxtw', 'uxtx', 'sxtb', 'sxth', 'sxtw', 'sxtx'] as const
 export const HINTS = ['nop', 'yield', 'wfe', 'wfi', 'sev', 'sevl']
 export const BARRIERS: Record<string, number> = { oshld: 1, oshst: 2, osh: 3, nshld: 5, nshst: 6, nsh: 7, ishld: 9, ishst: 10, ish: 11, ld: 13, st: 14, sy: 15 }
 export const PREFETCHES: string[] = ['pld', 'pli', 'pst'].flatMap((t) => ['l1', 'l2', 'l3', ''].flatMap((l) => ['keep', 'strm'].map((p) => (l ? t + l + p : ''))))
 /** System registers by op0, op1, CRn, CRm and op2, packed as in the instruction. */
-export const SYSTEM_REGISTERS: Record<string, number> = { nzcv: 0xda10, tpidr_el0: 0xde82, tpidrro_el0: 0xde83 }
+export const SYSTEM_REGISTERS: Record<string, number> = { nzcv: 0xda10, tpidr_el0: 0xde82, tpidrro_el0: 0xde83, fpcr: 0xda20, fpsr: 0xda21 }
 
 /** `name:width` is a field; digits are fixed. */
 const PATTERNS = {
@@ -45,11 +47,17 @@ const PATTERNS = {
   uimm: 'size:2 111001 opc:2 imm12:12 Rn:5 Rt:5',
   simm: 'size:2 111000 opc:2 0 imm9:9 mode:2 Rn:5 Rt:5',
   regoff: 'size:2 111000 opc:2 1 Rm:5 option:3 S:1 10 Rn:5 Rt:5',
+  // The same for floating-point and vector registers.
+  fliteral: 'opc:2 011100 imm19:19 Rt:5',
+  fpair: 'opc:2 10110 mode:2 L:1 imm7:7 Rt2:5 Rn:5 Rt:5',
+  fuimm: 'size:2 111101 opc:2 imm12:12 Rn:5 Rt:5',
+  fsimm: 'size:2 111100 opc:2 0 imm9:9 mode:2 Rn:5 Rt:5',
+  fregoff: 'size:2 111100 opc:2 1 Rm:5 option:3 S:1 10 Rn:5 Rt:5',
 }
 export type Kind = keyof typeof PATTERNS
-interface Layout { kind: Kind; mask: number; match: number; fields: { name: string; width: number; low: number }[] }
+interface Layout { kind: string; mask: number; match: number; fields: { name: string; width: number; low: number }[] }
 
-const LAYOUTS: Layout[] = (Object.entries(PATTERNS) as [Kind, string][]).map(([kind, text]) => {
+const layout = ([kind, text]: [string, string]): Layout => {
   let low = 32, mask = 0, match = 0
   const fields = text.split(' ').map((t) => {
     const [name, width] = t.includes(':') ? [t.split(':')[0], +t.split(':')[1]] : ['', t.length]
@@ -59,10 +67,14 @@ const LAYOUTS: Layout[] = (Object.entries(PATTERNS) as [Kind, string][]).map(([k
   })
   if (low) throw new Error(`The layout of ${kind} does not have 32 bits`)
   return { kind, mask: mask | 0, match: match | 0, fields }
-})
+}
+const LAYOUTS = Object.entries(PATTERNS).map(layout)
+const FORM_LAYOUTS = new Map(Object.entries(VECTOR_LAYOUTS).map((e) => [e[0], layout(e)]))
 
 export interface Instr {
-  kind: Kind | 'illegal'
+  /** 'vector' is any instruction of simd.ts. */
+  kind: Kind | 'vector' | 'illegal'
+  form?: Form
   /** The real instruction, not an alias. */
   op: string
   raw: number
@@ -123,16 +135,18 @@ const DP2: Record<number, string> = { 2: 'udiv', 3: 'sdiv', 8: 'lslv', 9: 'lsrv'
 
 export function decode(raw: number): Instr {
   raw >>>= 0
-  const l = LAYOUTS.find((x) => (raw & x.mask) === x.match)
+  const known = LAYOUTS.find((x) => (raw & x.mask) === x.match)
+  const form = known ? undefined : formOf(raw)
+  const l = known ?? (form && FORM_LAYOUTS.get(form.layout))
   const f: Record<string, number> = {}
   for (const { name, width, low } of l?.fields ?? []) if (name) f[name] = Math.floor(raw / 2 ** low) % 2 ** width
   const i: Instr = {
-    kind: l?.kind ?? 'illegal', op: '', raw, sf: f.sf === 1, rd: f.Rd ?? f.Rt ?? 31, rn: f.Rn ?? 31, rm: f.Rm ?? 31, ra: f.Ra ?? f.Rt2 ?? 31, imm: 0, value: 0n,
+    kind: form ? 'vector' : (known?.kind as Kind) ?? 'illegal', op: form?.op ?? '', form, raw, sf: f.sf === 1, rd: f.Rd ?? f.Rt ?? 31, rn: f.Rn ?? 31, rm: f.Rm ?? 31, ra: f.Ra ?? f.Rt2 ?? 31, imm: 0, value: 0n,
     cond: f.cond ?? 14, shift: f.shift ?? 0, amount: f.imm6 ?? 0, size: f.size ?? 0, load: false, signed: false, mode: 'offset', f,
   }
   const add = () => (f.op ? 'sub' : 'add') + (f.S ? 's' : '')
   const { sf } = i
-  switch (l?.kind) {
+  switch (known?.kind) {
     case 'udf': i.op = 'udf'; i.imm = f.imm16; break
     case 'adr': {
       const imm = signed(f.immhi, 19) * 4 + f.immlo
@@ -148,7 +162,7 @@ export function decode(raw: number): Instr {
     case 'bcond': i.op = 'b.cond'; i.imm = signed(f.imm19, 19) * 4; break
     case 'cbz': i.op = f.op ? 'cbnz' : 'cbz'; i.imm = signed(f.imm19, 19) * 4; break
     case 'tbz': i.op = f.op ? 'tbnz' : 'tbz'; i.imm = signed(f.imm14, 14) * 4; i.amount = f.b5 * 32 + f.b40; i.sf = f.b5 === 1; break
-    case 'svc': case 'brk': case 'hlt': i.op = l.kind; i.imm = f.imm16; break
+    case 'svc': case 'brk': case 'hlt': i.op = known.kind; i.imm = f.imm16; break
     case 'hint': i.imm = f.CRm * 8 + f.op2; i.op = HINTS[i.imm] ?? 'hint'; break
     case 'barrier': i.op = ['', '', 'clrex', '', 'dsb', 'dmb', 'isb', ''][f.op2]; i.imm = f.CRm; break
     case 'sysreg': i.op = f.L ? 'mrs' : 'msr'; i.sf = true; i.imm = (raw >>> 5) & 0xffff; break
@@ -191,7 +205,7 @@ export function decode(raw: number): Instr {
     case 'uimm': case 'simm': case 'regoff': {
       const name = MEMORY[f.size][f.opc]
       i.load = f.opc > 0; i.signed = f.opc > 1; i.sf = f.size === 3 || f.opc === 2
-      if (l.kind === 'uimm') { i.op = name; i.imm = f.imm12 * 2 ** f.size } else if (l.kind === 'regoff') { if (f.option & 2) i.op = name; i.amount = f.S ? f.size : 0 } else {
+      if (known.kind === 'uimm') { i.op = name; i.imm = f.imm12 * 2 ** f.size } else if (known.kind === 'regoff') { if (f.option & 2) i.op = name; i.amount = f.S ? f.size : 0 } else {
         i.imm = signed(f.imm9, 9)
         i.mode = f.mode === 1 ? 'post' : f.mode === 3 ? 'pre' : 'offset'
         // Prefetches have no form with writeback, and none for user mode.
@@ -200,12 +214,30 @@ export function decode(raw: number): Instr {
       break
     }
   }
+  if (i.kind === 'fliteral') { if (f.opc < 3) i.op = 'ldr'; i.size = 2 + f.opc; i.load = true; i.imm = signed(f.imm19, 19) * 4 }
+  if (i.kind === 'fpair' && f.opc < 3) {
+    i.load = f.L === 1; i.size = 2 + f.opc
+    i.op = (f.L ? 'ld' : 'st') + (f.mode ? 'p' : 'np')
+    i.imm = signed(f.imm7, 7) * 2 ** i.size
+    i.mode = f.mode === 1 ? 'post' : f.mode === 3 ? 'pre' : 'offset'
+  }
+  if (i.kind === 'fuimm' || i.kind === 'fsimm' || i.kind === 'fregoff') {
+    const name = f.opc & 1 ? 'ldr' : 'str'
+    i.load = (f.opc & 1) === 1
+    // Bit 1 of opc makes a byte a quadword.
+    i.size = f.opc & 2 ? 4 : f.size
+    if (!(f.opc & 2 && f.size)) {
+      if (i.kind === 'fuimm') { i.op = name; i.imm = f.imm12 * 2 ** i.size } else if (i.kind === 'fregoff') { if (f.option & 2) i.op = name; i.amount = f.S ? i.size : 0 } else if (f.mode !== 2) {
+        i.imm = signed(f.imm9, 9)
+        i.mode = f.mode === 1 ? 'post' : f.mode === 3 ? 'pre' : 'offset'
+        i.op = f.mode ? name : name.replace('r', 'ur')
+      }
+    }
+  }
   if (!i.op) i.kind = 'illegal'
   return i
 }
 
-/** A register by number. 31 is the stack pointer or the zero register, depending on the instruction. */
-export const regName = (n: number, sf: boolean, sp = false): string => (n === 31 ? (sp ? (sf ? 'sp' : 'wsp') : sf ? 'xzr' : 'wzr') : (sf ? 'x' : 'w') + n)
 
 const nameOf = (table: Record<string, number>, v: number) => Object.keys(table).find((k) => table[k] === v)
 export function systemRegister(v: number): string {
@@ -227,6 +259,8 @@ export interface Text { mnemonic: string; operands: string }
 export function disassemble(i: Instr, address: number, symbol: (address: number) => string | undefined): Text {
   const { sf, rd, rn, rm, ra, imm, f } = i
   const X = (n: number, wide = sf) => regName(n, wide)
+  /** A scalar register of the size that is loaded or stored. */
+  const D = (n: number) => 'bhsdq'[i.size] + n
   const S = (n: number, wide = sf) => regName(n, wide, true)
   const out = (mnemonic: string, ...operands: string[]): Text => ({ mnemonic, operands: operands.filter(Boolean).join(', ') })
   const hexOf = (at: number) => `0x${(at < 0 ? BigInt.asUintN(64, BigInt(at)) : at).toString(16)}`
@@ -239,6 +273,10 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
   const cond = CONDS[i.cond]
   const opposite = CONDS[i.cond ^ 1]
   switch (i.kind) {
+    case 'vector': return out(i.form!.name, formText(i.form!, i.raw))
+    case 'fliteral': return out(i.op, D(rd), target())
+    case 'fpair': return out(i.op, D(rd), D(ra), ...memory(S(rn, true), imm, i.mode))
+    case 'fuimm': case 'fsimm': return out(i.op, D(rd), ...memory(S(rn, true), imm, i.mode))
     case 'illegal': return out('.word', `0x${i.raw.toString(16).padStart(8, '0')}`)
     case 'udf': case 'svc': case 'brk': case 'hlt': return out(i.op, constant(BigInt(imm)))
     case 'adr': return out(i.op, X(rd), f.op ? hexOf(Math.floor(address / 4096) * 4096 + imm) : target())
@@ -325,10 +363,10 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
       const status = !i.load && !f.o2 ? X(f.Rs, false) : ''
       return out(i.op, status, X(rd), f.o1 ? X(ra) : '', `[${S(rn, true)}]`)
     }
-    case 'regoff': {
+    case 'regoff': case 'fregoff': {
       const wide = (f.option & 1) === 1
       const how = f.option === 3 ? (f.S ? `lsl #${i.amount}` : '') : `${EXTENDS[f.option]}${f.S ? ` #${i.amount}` : ''}`
-      return out(i.op, i.op === 'prfm' ? prefetch(rd) : X(rd), `[${[S(rn, true), X(rm, wide), how].filter(Boolean).join(', ')}]`)
+      return out(i.op, i.kind === 'fregoff' ? D(rd) : i.op === 'prfm' ? prefetch(rd) : X(rd), `[${[S(rn, true), X(rm, wide), how].filter(Boolean).join(', ')}]`)
     }
     default: return out(i.op, /^prf/.test(i.op) ? prefetch(rd) : X(rd), ...memory(S(rn, true), imm, i.mode))
   }
@@ -340,7 +378,7 @@ export interface Field { name: string; bits: string; kind: 'reg' | 'imm' | 'ctl'
 /** Splits an instruction into its named bit fields, highest first. */
 export function fieldsOf(i: Instr): Field[] {
   const bits = i.raw.toString(2).padStart(32, '0')
-  const layout = LAYOUTS.find((l) => l.kind === i.kind)
+  const layout = i.form ? FORM_LAYOUTS.get(i.form.layout) : LAYOUTS.find((l) => l.kind === i.kind)
   if (!layout) return [{ name: '', bits, kind: 'fixed' }]
-  return layout.fields.map(({ name, width, low }) => ({ name, bits: bits.slice(32 - low - width, 32 - low), kind: !name ? 'fixed' : /^R/.test(name) ? 'reg' : /^(imm|b40|b5|nzcv|hw)/.test(name) ? 'imm' : 'ctl' }))
+  return layout.fields.map(({ name, width, low }) => ({ name, bits: bits.slice(32 - low - width, 32 - low), kind: !name ? 'fixed' : /^R/.test(name) ? 'reg' : /^(imm|b40|b5|nzcv|hw|scale|abc|defgh)/.test(name) ? 'imm' : 'ctl' }))
 }
