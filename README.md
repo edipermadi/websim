@@ -25,6 +25,8 @@ The RV32 reference at `rv32/reference/` has an article for every RV32IM instruct
 
 The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/book/`. It has articles for every instruction and alias that the assembler knows, floating point and NEON included, with chapters on topics such as constants, addressing, vectors, rounding and sharing memory between cores. Its syntax lines are filled in and assembled to draw the encodings, so a line that the assembler does not accept fails the tests. The syntax of vector instructions is made from the assembler's own table by `vector-forms.ts`.
 
+Every reference can also decode machine code: enter hex, at `#decode` or in the search box, to see the instructions and their fields. The code stays in the address, so a decoded instruction can be linked.
+
 ## Features
 
 - Macros, `.rept`, `.irp` and `.if` as in GNU `as`, on all three architectures

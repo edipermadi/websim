@@ -1,8 +1,10 @@
-import type { BitField, Drawing, Kit, Outcome } from '../../thumb2/book'
+import type { BitField, Decoded, Drawing, Kit, Outcome } from '../../thumb2/book'
 import type { Article, Form } from '../../thumb2/types'
 import { assemble } from '../assembler'
-import { decode, fieldsOf } from '../isa'
+import { decode, disassemble, fieldsOf } from '../isa'
 import { hex64, Machine } from '../machine'
+import { hex } from '../../core/bits'
+import { describeOp, isInteger } from '../reference'
 import { ALIASES, narrow } from './forms'
 import { claimsOf, claimText } from './claims'
 import { REAL, isVector } from './vector-forms'
@@ -63,7 +65,28 @@ export function runExample(source: string): Outcome {
   return { registers, flags, output: m.output, message: m.stopped?.message ?? 'It is still running.', ok: m.stopped?.kind === 'exit' }
 }
 
+function decodeCode(units: number[]): Decoded[] {
+  return units.map((raw, k) => {
+    const i = decode(raw)
+    const known = i.kind !== 'illegal'
+    const { mnemonic, operands } = disassemble(i, 4 * k, () => undefined)
+    const vector = i.kind === 'vector' || /^f/.test(i.kind)
+    const row = fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) }))
+    return {
+      code: hex(raw), text: known ? `${mnemonic} ${operands}`.trim() : 'undefined', known,
+      form: !known || i.kind === 'bcond' || mnemonic === i.op ? '' : `encoded as ${i.op}`,
+      about: known ? describeOp(mnemonic, vector) : 'Not an instruction that this simulator knows',
+      article: known ? `${mnemonic}${vector && isInteger(mnemonic) ? '-vector' : ''}` : null, rows: [row], tops: [31],
+      fields: row.filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: !/^R/.test(f.name) ? '' : f.value === 31 && !vector ? 'the zero register, or sp' : `register ${f.value}` })),
+    }
+  })
+}
+
 export const KIT: Kit = {
+  decoder: {
+    unit: 4, decode: decodeCode, other: { name: '32-bit ARM', href: '../../arm-v7/arm/' },
+    samples: [{ code: '8b020020', label: 'an addition' }, { code: 'fd 7b bf a9 fd 03 00 91', label: 'two instructions as bytes' }, { code: '4ea28420', label: 'a vector addition' }],
+  },
   simulator: 'ARM v8 simulator',
   more: [{ text: 'New to assembly? Start with the', href: '../learn/', label: 'course' }, { text: 'To write and run programs, open the', href: '../', label: 'simulator' }, { text: 'For 32-bit ARM, see the', href: '../../arm-v7/arm/', label: 'ARM v7 reference' }],
   availability: (x) => (x.on === 'neon' ? [x.names.some((n) => /^f|cvtf$/.test(n)) || /^(ld|st)[urnp]/.test(x.names[0]) ? 'Floating point' : '', x.forms.some(([s, , limits]) => /V\w+\.|\bQt/.test(s + limits)) ? 'NEON' : ''].filter(Boolean).join(' and ') : x.forms.every(([s]) => ALIASES.has(s)) ? 'Alias' : 'A64 base'),

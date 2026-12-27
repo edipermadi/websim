@@ -2,9 +2,11 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { programHash } from '../share'
 import ThemeSelect from '../components/ThemeSelect.vue'
+import DecodePage from './DecodePage.vue'
 import BitDiagram from './BitDiagram.vue'
 import TextBlocks from './TextBlocks.vue'
 import { BOOK, KIT, nameOf } from './book'
+import { looksLikeCode } from './machine-code'
 import { Code, RichText } from './RichText'
 
 const book = inject(BOOK)!
@@ -15,6 +17,11 @@ const current = ref('')
 const heading = ref<HTMLElement>()
 const searchBox = ref<HTMLInputElement>()
 const found = computed(() => search(query.value))
+/** The code to decode, if this is the page for that; otherwise null. */
+const code = computed(() => /^decode(?:=(.*))?$/.exec(current.value)?.slice(1).map((c) => (c ?? '').replaceAll('+', ' '))[0] ?? null)
+const DECODE = 'Decode machine code'
+const codeLink = computed(() => (looksLikeCode(query.value, kit.decoder.unit) ? `#decode=${query.value.trim().replace(/\s+/g, '+')}` : ''))
+const offersDecoder = computed(() => codeLink.value !== '' || `${DECODE} hex`.toLowerCase().includes(query.value.trim().toLowerCase()))
 const page = computed(() => (current.value ? lookup(current.value) : undefined))
 const article = computed(() => (page.value && 'forms' in page.value ? page.value : null))
 const chapter = computed(() => (page.value && 'blocks' in page.value ? page.value : null))
@@ -42,7 +49,8 @@ const beside = computed(() => {
 
 function route() {
   current.value = decodeURIComponent(location.hash.slice(1))
-  document.title = `${article.value ? `${nameOf(article.value)}: ${article.value.title}` : chapter.value ? chapter.value.title : `${book.name} instruction reference`}${page.value ? ` | ${book.name} reference` : ''}`
+  if (code.value !== null) document.title = `${DECODE} | ${book.name} reference`
+  else document.title = `${article.value ? `${nameOf(article.value)}: ${article.value.title}` : chapter.value ? chapter.value.title : `${book.name} instruction reference`}${page.value ? ` | ${book.name} reference` : ''}`
 }
 function navigate() {
   query.value = ''
@@ -50,6 +58,7 @@ function navigate() {
   void nextTick(() => { scrollTo(0, 0); heading.value?.focus({ preventScroll: true }) })
 }
 function openFirst() {
+  if (codeLink.value) { location.hash = codeLink.value; query.value = ''; return }
   const q = query.value.trim().toLowerCase()
   const hit = lookup(q)?.id ? q : (found.value.sections[0]?.articles[0]?.id ?? found.value.chapters[0]?.id)
   if (!q || !hit) return
@@ -73,6 +82,10 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
   </header>
   <div class="layout" :class="{ searching: query.trim() }">
     <nav aria-label="Contents">
+      <section v-if="offersDecoder">
+        <h2>Tools</h2>
+        <a class="chapter" :href="codeLink || '#decode'" :aria-current="code !== null ? 'page' : undefined" @click="query = ''">{{ codeLink ? `Decode ${query.trim()}` : DECODE }}</a>
+      </section>
       <section v-if="found.chapters.length">
         <h2>Concepts</h2>
         <a v-for="c in found.chapters" :key="c.id" class="chapter" :href="`#${c.id}`" :aria-current="page === c ? 'page' : undefined" @click="query = ''">{{ c.title }}</a>
@@ -81,7 +94,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
         <h2>{{ s.title }}</h2>
         <div class="names"><template v-for="x in s.articles" :key="x.id"><a v-for="n in x.names" :key="n" :href="`#${anchor(x, n)}`" :title="x.title" :aria-current="page === x ? 'page' : undefined" @click="query = ''">{{ n }}</a></template></div>
       </section>
-      <p v-if="!found.chapters.length && !found.sections.length" class="none">Nothing matches “{{ query }}”.</p>
+      <p v-if="!found.chapters.length && !found.sections.length && !offersDecoder" class="none">Nothing matches “{{ query }}”.</p>
     </nav>
 
     <main>
@@ -140,11 +153,17 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
         <TextBlocks :blocks="chapter.blocks" />
       </article>
 
+      <article v-else-if="code !== null">
+        <h1 ref="heading" tabindex="-1">{{ DECODE }}</h1>
+        <DecodePage :code="code" />
+      </article>
+
       <article v-else>
         <h1 ref="heading" tabindex="-1">{{ book.name }} instruction reference</h1>
         <p v-if="current" class="none">There is no article called “{{ current }}”.</p>
         <p>{{ book.about }}</p>
         <p v-for="m in kit.more" :key="m.href">{{ m.text }} <a :href="m.href">{{ m.label }}</a>.</p>
+        <p>Have machine code instead of a name? <a href="#decode">Decode it</a>.</p>
         <h2>Concepts</h2>
         <ul class="index"><li v-for="c in book.chapters" :key="c.id"><a :href="`#${c.id}`">{{ c.title }}</a></li></ul>
         <template v-for="s in book.sections" :key="s.title">

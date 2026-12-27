@@ -1,5 +1,6 @@
 @import './theme.css';
 @import './editor.css';
+@import './bits.css';
 
 #app { display: flex; flex-direction: column; height: 100dvh; padding: 10px 12px 12px; gap: 8px; }
 
@@ -94,22 +95,6 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .ins-about { margin: 2px 0 8px; color: var(--muted); }
 .pass { color: var(--green); }
 .skip { color: var(--red); }
-.bits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; font-family: var(--mono); }
-.bits.whole { grid-template-columns: minmax(0, 1fr); overflow-x: auto; }
-.whole .half { grid-template-columns: repeat(32, minmax(11px, 1fr)); }
-.half { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); }
-.half small { text-align: center; font-size: 10px; line-height: 14px; color: var(--muted); }
-.cells { display: flex; border: solid var(--line); border-width: 1px 1px 1px 0; }
-small + .field .cells { border-left-width: 1px; }
-.cells i { flex: 1; text-align: center; font-style: normal; font-size: 13px; line-height: 24px; }
-.field-name { display: block; text-align: center; font-size: 11.5px; line-height: 18px; min-height: 18px; white-space: nowrap; }
-.fixed { color: var(--muted); }
-.reg.field, .field.reg { display: block; padding: 0; border: 0; color: var(--copper); }
-.field.reg .cells { background: var(--copper-bg); }
-.field.imm { color: var(--green); }
-.field.imm .cells { background: var(--green-bg); }
-.field.ctl { color: var(--blue); }
-.field.ctl .cells { background: var(--blue-bg); }
 
 .tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tablist { display: flex; border-bottom: 1px solid var(--line); padding: 0 6px; overflow-x: auto; }
@@ -164,7 +149,6 @@ small + .field .cells { border-left-width: 1px; }
   .regs.wide32 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); }
   .wide32 .reg { column-gap: 0; padding: 1px 2px; }
   .wide32 .reg button.reg-hex { font-size: 12px; }
-  .bits { grid-template-columns: minmax(0, 1fr); }
   .flags { flex-wrap: wrap; }
   .qregs { font-size: 12px; }
   .qregs.long { max-height: none; }

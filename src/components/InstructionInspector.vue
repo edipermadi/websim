@@ -5,7 +5,7 @@ import { useSimulator } from '../composables/useSimulator'
 import type { Machine } from '../core/machine'
 import { COND_NAMES, hex } from '../core/bits'
 import { disassemble } from '../core/disasm'
-import { fieldsOf } from '../core/fields'
+import { armBits, isNeon } from '../arm-fields'
 import { describeOp } from '../reference'
 import { ARM } from '../arm/book'
 import { THUMB } from '../thumb2/names'
@@ -25,17 +25,11 @@ const info = computed(() => {
   const symbol = (a: number) => { for (const [n, v] of p.symbols) if (v === a) return n }
   const text = disassemble(i, { address: pc, inIT, itCond: machine.it >> 4, symbol })
   const cond = inIT ? machine.it >> 4 : i.cond
-  const fields = (fieldsOf(raw, i.size, i.arm) ?? [{ name: '', bits: raw.toString(2).padStart(i.size * 8, '0'), high: i.size * 8 - 1 }]).map((f) => ({
-    ...f,
-    value: parseInt(f.bits, 2),
-    kind: !f.name ? 'fixed' : /^(R|V|[DNM]$)/.test(f.name) ? 'reg' : /imm|rot|shift|width|lsb|msb|sat|rot|list|sign|J/.test(f.name) ? 'imm' : 'ctl',
-  }))
+  const { rows, tops } = armBits(raw, i.size, i.arm)
   const book = i.arm ? ARM : THUMB
-  const article = book.articleFor(text.mnemonic, !!i.neon || i.op === 'vmovlane' || i.op === 'vdupcore')
-  const halves = i.size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields]
+  const article = book.articleFor(text.mnemonic, isNeon(i))
   return {
-    // Thumb numbers each halfword from 15; ARM numbers the whole word from 31.
-    pc, text, halves, tops: i.size === 4 ? [i.arm ? 31 : 15, 15] : [15], form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op), article: article && `./${book.path}/#${article}`,
+    pc, text, rows, tops, form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op), article: article && `./${book.path}/#${article}`,
     cond: cond === 14 ? null : { name: COND_NAMES[cond], pass: machine.passed(cond) },
   }
 })
@@ -53,7 +47,7 @@ const info = computed(() => {
         <a v-if="info.article" :href="info.article" target="_blank">Read more</a>
         <span v-if="info.cond" :class="info.cond.pass ? 'pass' : 'skip'">Condition {{ info.cond.name }} is {{ info.cond.pass ? 'true' : 'false, so it does nothing' }}.</span>
       </p>
-      <InstructionBits :rows="info.halves" :tops="info.tops" unnamed="Fixed opcode bits" />
+      <InstructionBits :rows="info.rows" :tops="info.tops" unnamed="Fixed opcode bits" />
     </template>
     <p v-else class="empty">No instruction at the program counter.</p>
   </section>

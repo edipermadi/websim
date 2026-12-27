@@ -1,10 +1,15 @@
 import { assemble } from '../core/assembler'
 import { hex } from '../core/bits'
 import { fieldsOf } from '../core/fields'
+import { decode } from '../core/decoder'
+import { decodeArm } from '../core/decoder-arm'
+import { disassemble } from '../core/disasm'
 import { Machine } from '../core/machine'
 import { formatFloat } from '../core/vfp'
+import { armBits, armMeaning, isNeon } from '../arm-fields'
+import { describeOp } from '../reference'
 import { neonFields } from './neon-forms'
-import type { BitField, Book, Kit, Outcome } from './book'
+import type { BitField, Book, Decoded, Decoder, Kit, Outcome } from './book'
 import { ARM_HEADER, HEADERS, type Article, type Availability, type Form } from './types'
 
 export const AVAILABILITY: Record<Availability, string> = {
@@ -107,9 +112,51 @@ export function runExample(source: string, show = ''): Outcome {
   return { registers, flags, output: m.output, message: m.stopped?.message ?? '', ok: m.stopped?.kind === 'exit' }
 }
 
+/** Reads machine code. Thumb comes in halfwords, and one or two of them make an instruction. */
+export function decodeCode(units: number[], { arm = false, articleFor }: Pick<Book, 'arm' | 'articleFor'>): Decoded[] {
+  const out: Decoded[] = []
+  let it = 0
+  let address = 0
+  for (let k = 0; k < units.length;) {
+    const first = units[k++]
+    const wide = !arm && first >>> 11 >= 0x1d
+    const half = wide && k === units.length
+    const second = wide && !half ? units[k++] : 0
+    const size = arm || (wide && !half) ? 4 : 2
+    const raw = size === 4 && !arm ? first * 65536 + second : first
+    const i = arm ? decodeArm(raw) : decode(first, second)
+    const known = !half && i.op !== 'undefined'
+    const { mnemonic, operands } = disassemble(i, { address, inIT: it !== 0, itCond: it >> 4 })
+    const { rows, tops } = armBits(raw, size, arm, known)
+    out.push({
+      code: size === 2 ? hex(raw, 4) : arm ? hex(raw) : `${hex(first, 4)} ${hex(second, 4)}`,
+      text: known ? `${mnemonic} ${operands}`.trim() : half ? 'incomplete' : 'undefined', known,
+      form: arm ? '' : `${size * 8}-bit`,
+      about: half ? 'The first half of a 32-bit instruction. The second half is missing' : known ? describeOp(i.op) : `Not an instruction of ${arm ? 'ARM' : 'Thumb'} state that this simulator knows`,
+      article: known ? articleFor(mnemonic, isNeon(i)) : null, rows, tops,
+      fields: rows.flat().filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: armMeaning(f.name, f.value, f.bits.length) })),
+    })
+    if (!arm) it = i.op === 'it' ? i.imm : it & 7 ? (it & 0xe0) | ((it << 1) & 0x1f) : 0
+    address += size
+  }
+  return out
+}
+const armDecoder = (book: Book): Decoder => ({
+  unit: book.arm ? 4 : 2,
+  samples: book.arm
+    ? [{ code: 'e0810002', label: 'an addition' }, { code: '00 00 a0 e3 01 10 a0 e3', label: 'two instructions as bytes' }, { code: 'e92d4010 e8bd8010', label: 'push and pop' }]
+    : [{ code: '1888', label: '16-bit addition' }, { code: 'f240 4030', label: '32-bit constant' }, { code: 'bfc8 4608 4770', label: 'an IT block' }],
+  other: book.arm ? { name: 'Thumb', href: '../thumb-2/' } : { name: 'ARM', href: '../arm/' },
+  decode: (units) => decodeCode(units, book),
+  // Nearly all ARM instructions run always, which their first digit says: e.
+  usual: book.arm ? (u) => u >>> 28 === 14 : undefined,
+})
+
 /** What the reference page needs, for either state of an ARM CPU. */
-export function armKit({ arm = false }: Book): Kit {
+export function armKit(book: Book): Kit {
+  const { arm = false } = book
   return {
+    decoder: armDecoder(book),
     simulator: 'ARM v7 simulator',
     more: [
       { text: 'New to assembly? Start with the', href: '../learn/', label: 'course' },

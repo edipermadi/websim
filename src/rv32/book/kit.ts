@@ -1,9 +1,10 @@
 import { hex } from '../../core/bits'
-import type { BitField, Kit, Outcome } from '../../thumb2/book'
+import type { BitField, Decoded, Kit, Outcome } from '../../thumb2/book'
 import type { Article } from '../../thumb2/types'
 import { assemble } from '../assembler'
-import { decode, fieldsOf, REGISTERS, regNumber, type Format } from '../isa'
+import { decode, disassemble, fieldsOf, REGISTERS, regNumber, type Format } from '../isa'
 import { Machine } from '../machine'
+import { describeOp } from '../reference'
 import { EXPANSIONS } from './articles'
 
 /** The fields that the operands of an instruction go to, in the order of the syntax. */
@@ -61,7 +62,28 @@ export function runExample(source: string): Outcome {
   return { registers, flags: '', output: m.output, message: m.stopped?.message ?? 'It is still running.', ok: m.stopped?.kind === 'exit' }
 }
 
+function decodeCode(units: number[]): Decoded[] {
+  return units.map((raw, k) => {
+    const i = decode(raw)
+    // Illegal on purpose, so the core does not know it.
+    const unimp = raw === 0xc0001073
+    const known = unimp || i.format !== 'illegal'
+    const { mnemonic, operands } = unimp ? { mnemonic: 'unimp', operands: '' } : disassemble(i, 4 * k, () => undefined)
+    const row = fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) }))
+    return {
+      code: hex(raw), text: known ? `${mnemonic} ${operands}`.trim() : 'unknown', known, form: i.format === 'illegal' ? '' : `${TYPES[i.format] ?? i.format}-type`,
+      about: unimp ? 'Always illegal, to stop a program where it should never get' : known ? describeOp(i.op) : (raw & 3) === 3 ? 'Not an instruction of RV32IM' : 'Not an instruction of RV32IM. Its lowest two bits are not 11, so it starts with a 16-bit compressed instruction, or its bytes are in another order',
+      article: known ? mnemonic : null, rows: [row], tops: [31],
+      fields: row.filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: /^r/.test(f.name) ? REGISTERS[f.value] : '' })),
+    }
+  })
+}
+
 export const KIT: Kit = {
+  decoder: {
+    unit: 4, decode: decodeCode, note: 'Pseudo-instructions are shown as the real instruction.',
+    samples: [{ code: '00c58533', label: 'an addition' }, { code: '13 01 01 ff 23 26 11 00', label: 'two instructions as bytes' }, { code: '00008067', label: 'a return' }],
+  },
   simulator: 'RV32 simulator',
   more: [{ text: 'New to assembly? Start with the', href: '../learn/', label: 'course' }, { text: 'To write and run programs, open the', href: '../', label: 'simulator' }],
   availability: () => '',

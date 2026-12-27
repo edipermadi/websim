@@ -42,6 +42,34 @@ export interface Kit {
   /** The example as a complete program. */
   source(x: Article): string
   run(source: string, show: string): Outcome
+  decoder: Decoder
+}
+/** One instruction of pasted machine code. */
+export interface Decoded {
+  /** The code in hex, as in a listing. */
+  code: string
+  text: string
+  /** Whether it is an instruction at all. */
+  known: boolean
+  /** Its size, format or real name. */
+  form: string
+  about: string
+  article: string | null
+  rows: { name: string; bits: string; value: number; kind: string }[][]
+  tops: number[]
+  fields: { name: string; bits: string; value: number; meaning: string }[]
+}
+export interface Decoder {
+  /** Bytes in the smallest piece of code. */
+  unit: 2 | 4
+  samples: { code: string; label: string }[]
+  /** What else to know. */
+  note?: string
+  /** The reference for the other instruction set of the same CPU. */
+  other?: { name: string; href: string }
+  decode(units: number[]): Decoded[]
+  /** Whether code looks like that of real programs, if nearly all bits have a meaning anyway. */
+  usual?(unit: number): boolean
 }
 export const KIT: InjectionKey<Kit> = Symbol('kit')
 /** Where the book is, for pages that link to it from elsewhere. */
