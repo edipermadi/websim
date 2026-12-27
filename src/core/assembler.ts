@@ -5,6 +5,7 @@ import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './en
 import { regNumber, type EncodeEnv } from './operands'
 import { encodeArm } from './encoder-arm'
 import { AsmError, evaluate, splitOperands, type ExprEnv } from './expr'
+import { LIBC_CODE, libcAddress } from './libc'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type FpuKind, type Image, type Profile } from './machine'
 
 export type { Diagnostic }
@@ -95,7 +96,8 @@ function chooseProfile(statements: Statement[], errors: Diagnostic[]): Profile {
   return named ?? (armCode ? 'a' : 'm')
 }
 
-export function assemble(source: string): AssembleResult {
+/** `library`: whether names that are not defined can be functions of the C library. */
+export function assemble(source: string, library = true): AssembleResult {
   const errors: Diagnostic[] = []
   const statements: Statement[] = parseSource(source, errors, startsComment, { isRegister: (t) => regNumber(t) >= 0 || /^([sd]([12]?\d|3[01])|q(\d|1[0-5]))$/i.test(t), braces: true }).map((st) => ({ ...st, size: 0, arm: false }))
   const equs = new Map<string, { expr: string; st: Statement }>()
@@ -141,6 +143,10 @@ export function assemble(source: string): AssembleResult {
   }
   if (errors.length) return { program: null, errors }
 
+  /** The functions of the C library that the program uses. */
+  const imported = new Map<string, number>()
+  const importable = (name: string) => (library && !defined.has(name) && !equs.has(name) ? libcAddress(name) : undefined)
+
   let symbols = new Map<string, number>()
   let locals = new Map<string, number[]>()
   let poolSlots = new Map<string, number>()
@@ -183,6 +189,11 @@ export function assemble(source: string): AssembleResult {
       }
       const v = symbols.get(name)
       if (v !== undefined) return v + (thumbBit && functions.has(name) && !armLabels.get(name) ? 1 : 0)
+      const imports = importable(name)
+      if (imports !== undefined) {
+        imported.set(name, imports)
+        return imports + (thumbBit ? 1 : 0)
+      }
       // Unknown on early passes only: anything nearby will do until layout settles.
       return !final && defined.has(name) ? here() + 4 : undefined
     }
@@ -273,6 +284,15 @@ export function assemble(source: string): AssembleResult {
       }
     }
 
+    /** Calls from ARM code to the C library switch the instruction set, which a linker does for bl. */
+    const callLibrary = (st: Statement, m: Mnemonic): Mnemonic => {
+      const target = st.operands![0]
+      if (!['b', 'bl', 'blx'].includes(m.base) || importable(target) === undefined) return m
+      if (!st.arm) return m.base === 'blx' ? { ...m, base: 'bl' } : m
+      if (m.base !== 'b' && m.cond === 14) return { ...m, base: 'blx' }
+      throw new AsmError(`"${target}" is Thumb code in the C library, so ARM code can only call it with a plain bl ${target}`)
+    }
+
     const instruction = (st: Statement): void => {
       if (section !== 'text') throw new AsmError('Instructions must be in the .text section')
       if (st.arm && here() % 4) throw new AsmError('ARM instruction is not word aligned; add .align after the data above')
@@ -292,7 +312,7 @@ export function assemble(source: string): AssembleResult {
         for (let k = 1; k < pattern.length; k++) mask |= (pattern[k] === 't' ? cond & 1 : (cond & 1) ^ 1) << (4 - k)
         halves = [0xbf00 | (cond << 4) | mask | (1 << (4 - pattern.length))]
       } else {
-        const m = st.mnemonic!
+        const m = callLibrary(st, st.mnemonic!)
         const inIT = itConds.length > 0
         checkState(st, m)
         if (inIT) {
@@ -378,6 +398,7 @@ export function assemble(source: string): AssembleResult {
   if (!text.length && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
   const code = joinCode(text, rodata, ROM_ALIGN)
   if (code.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
+  if (imported.size && CODE_BASE + code.length > LIBC_CODE) errors.push({ line: 1, message: 'Code does not fit in 64 KB, which is the space left next to the C library' })
   const ramUsed = ((data.length + 7) & ~7) + bss.length
   if (ramUsed > RAM_SIZE) errors.push({ line: 1, message: 'Data does not fit in 64 KB of RAM' })
   if (errors.length) return { program: null, errors: errors.sort((a, b) => a.line - b.line) }
@@ -388,7 +409,7 @@ export function assemble(source: string): AssembleResult {
   const entry = entryName ? symbols.get(entryName)! : CODE_BASE
   const entryThumb = !(entryName ? armLabels.get(entryName) : statements.find((st) => st.mnemonic)?.arm)
   return {
-    program: { code: Uint8Array.from(code), data: Uint8Array.from([...data]), entry, profile, fpu, dsp, fpv5, entryThumb, symbols, listing: result.listing.sort((a, b) => a.address - b.address), lineOf: result.lineOf },
+    program: { code: Uint8Array.from(code), data: Uint8Array.from([...data]), entry, profile, fpu, dsp, fpv5, entryThumb, libc: imported.size > 0, symbols: new Map([...symbols, ...imported]), listing: result.listing.sort((a, b) => a.address - b.address), lineOf: result.lineOf },
     errors: [],
   }
 }

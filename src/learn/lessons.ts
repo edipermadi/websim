@@ -578,6 +578,7 @@ export const UNITS: Unit[] = [
       '**Calling printf.** It follows [[calls|the usual rules]]: the format goes in `r0`, and the values for each `%` in `r1`, `r2` and `r3`. Further values go on the stack. Remember that the call may change `r0` to `r3` and `r12`.',
       { table: [['Format', 'Prints'], ['`%d`, `%u`', 'a signed or unsigned number'], ['`%x`', 'hexadecimal; `%08x` always prints 8 digits'], ['`%c`, `%s`', 'a character; the string at an address'], ['`\\n`', 'a new line. End your text with it, or the output may appear only when the program ends']] },
       'To use another function, such as `malloc`, `strlen` or `memcpy`, just call it with `bl`. The linker finds it in newlib.',
+      'The simulator has the most common functions of newlib too, so `bl printf` also works there, though not in the exercises. Its **QEMU** button downloads your program as a project like this one. See [[library]].',
       '**What is different from the simulator here**',
       { list: [
         'The services `svc #1` to `svc #4` belong to this site. In QEMU, newlib prints through **semihosting**: `bkpt 0xab` asks the emulator to do it. On a real board this works only with a debugger attached.',

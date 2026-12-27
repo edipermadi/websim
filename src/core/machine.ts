@@ -3,6 +3,8 @@ import { decode, isWide, type Instr } from './decoder'
 import { decodeArm } from './decoder-arm'
 import { structureRegs } from './decoder-neon'
 import { CCR, CFSR, SystemControl, exceptionName, isSystemAddress } from './system'
+import { LIBC_CODE, LIBC_RAM_SIZE, libcAddress, libcImage, libcName, ON_CORTEX_A } from './libc'
+import { Uart } from './uart'
 import type { MemWrite, StopReason } from '../arch'
 import { FPV5_OPS, Fpu, formatFloat } from './vfp'
 
@@ -47,6 +49,8 @@ export interface Image {
   fpv5: boolean
   /** Instruction set at the entry point. */
   entryThumb: boolean
+  /** Calls the C library, which then gets loaded too. */
+  libc: boolean
 }
 
 export class Machine {
@@ -69,8 +73,14 @@ export class Machine {
   readonly system = new SystemControl()
   /** By MRS number: MSP and PSP (whichever is not in r13), PRIMASK, BASEPRI, FAULTMASK, CONTROL. */
   readonly special = this.system.data.subarray(0, 32)
+  private readonly uart = new Uart(this.system.uart)
   readonly code = new Uint8Array(CODE_SIZE)
-  readonly ram = new Uint8Array(RAM_SIZE)
+  private readonly allRam = new Uint8Array(RAM_SIZE + LIBC_RAM_SIZE)
+  /** Longer if the C library is loaded, which keeps its data above the stack. */
+  ram = this.allRam.subarray(0, RAM_SIZE)
+  libc = false
+  /** The instruction that called the C library, and the function it called. */
+  libraryCall = { from: 0, to: 0 }
   codeLength = 0
   output = ''
   executed = 0
@@ -96,8 +106,16 @@ export class Machine {
     this.code.fill(0)
     this.code.set(image.code)
     this.codeLength = image.code.length
-    this.ram.fill(0)
+    this.allRam.fill(0)
+    this.libc = image.libc
+    this.ram = this.allRam.subarray(0, RAM_SIZE + (image.libc ? LIBC_RAM_SIZE : 0))
     this.ram.set(image.data)
+    if (image.libc) {
+      const { code, data } = libcImage()
+      this.code.set(code, LIBC_CODE - CODE_BASE)
+      this.ram.set(data, RAM_SIZE)
+      this.ram[ON_CORTEX_A - RAM_BASE] = image.profile === 'a' ? 1 : 0
+    }
     this.cache = [[], []]
     this.profile = image.profile
     this.fpuKind = image.fpu
@@ -107,9 +125,11 @@ export class Machine {
     this.thumb = image.entryThumb ? 1 : 0
     this.r.fill(0)
     this.r[13] = STACK_TOP
-    this.r[14] = RETURN_ADDRESS
+    // With the C library, returning from the program calls exit, as the start code of a C program does.
+    this.r[14] = this.returnAddress
     this.r[15] = image.entry & ~1
     this.system.reset(image.fpv5 ? 0x411fc272 : image.dsp ? 0x410fc241 : 0x412fc231, image.fpu !== 'none')
+    this.uart.reset(image.profile)
     this.n = this.z = this.c = this.v = this.q = this.ge = this.it = 0
     this.bigEndian = false
     this.exclusive = 0
@@ -120,6 +140,9 @@ export class Machine {
     this.depth = 0
   }
 
+  get returnAddress(): number { return this.libc ? libcAddress('exit')! | 1 : RETURN_ADDRESS }
+  /** Whether an address is in the code of the C library. */
+  inLibrary(address: number): boolean { return this.libc && address >= LIBC_CODE && address < CODE_BASE + CODE_SIZE }
   get pc(): number { return this.r[15] }
   get sp(): number { return this.r[13] }
   get canUndo(): boolean { return this.depth > 0 && this.executed > 0 }
@@ -167,6 +190,7 @@ export class Machine {
         system.tick()
         entered = this.takeException() || entered
       }
+      if (this.libc && this.next >= LIBC_CODE && this.inLibrary(this.next) && !this.inLibrary(pc)) this.libraryCall = { from: pc, to: this.next }
       this.r[15] = this.next
       this.lastWrites = this.writes
       this.undoInfo[slot] = { writes: this.writes, outLen, system: this.savedSystem, fp: this.savedFp }
@@ -181,7 +205,7 @@ export class Machine {
       if (!(e instanceof SimFault)) throw e
       rollBack()
       this.lastWrites = []
-      this.stopped = { kind: 'fault', message: `${e.message} (at 0x${hex(pc)})` }
+      this.stopped = { kind: 'fault', message: `${e.message} (at 0x${hex(pc)}${this.inLibrary(pc) ? `, in ${libcName(this.libraryCall.to) ?? 'the C library'}` : ''})` }
     }
     return this.stopped === null
   }
@@ -243,7 +267,7 @@ export class Machine {
   /** Reads one byte without faulting; null when unmapped. */
   peek(address: number): number | null {
     const a = address >>> 0
-    if (a >= RAM_BASE && a < STACK_TOP) return this.ram[a - RAM_BASE]
+    if (a >= RAM_BASE && a < RAM_BASE + this.ram.length) return this.ram[a - RAM_BASE]
     if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) return this.code[a - CODE_BASE]
     if (this.profile === 'm' && isSystemAddress(a)) return this.system.read(a, 1, true)
     return null
@@ -274,11 +298,12 @@ export class Machine {
     const a = address >>> 0
     let mem = this.ram
     let o = a - RAM_BASE
-    if (o < 0 || o + size > RAM_SIZE) {
+    if (o < 0 || o + size > mem.length) {
       mem = this.code
       o = a - CODE_BASE
       if (o < 0 || o + size > CODE_SIZE) {
         if (this.profile === 'm' && isSystemAddress(a)) { this.systemAccess(a, size); return this.system.read(a, size) }
+        if (this.uart.has(a)) return this.uart.read(a, size)
         throw new SimFault(`Bus fault: read of ${size} byte${size > 1 ? 's' : ''} from unmapped address 0x${hex(a)}`, CFSR.PRECISERR | CFSR.BFARVALID, a)
       }
     }
@@ -290,7 +315,12 @@ export class Machine {
     const a = address >>> 0
     this.trapUnaligned(a, size)
     const o = a - RAM_BASE
-    if (o < 0 || o + size > RAM_SIZE) {
+    if (o < 0 || o + size > this.ram.length) {
+      if (this.uart.has(a)) {
+        this.keepSystem()
+        this.output += this.uart.write(a, this.bigEndian ? swapBytes(value, size) : value)
+        return
+      }
       if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) throw new SimFault(`Bus fault: write to read-only code memory at 0x${hex(a)}`, CFSR.PRECISERR | CFSR.BFARVALID, a)
       if (this.profile === 'm' && isSystemAddress(a)) {
         this.systemAccess(a, size)
@@ -315,8 +345,8 @@ export class Machine {
     if (o >= 0 && o < CODE_SIZE) {
       const cached = this.cache[this.thumb][o >>> 1]
       if (cached) return cached
-      if (o >= this.codeLength) throw new SimFault('Execution ran past the end of the program. End with `bx lr`, `svc #0` or `b .`')
-    } else if (pc < RAM_BASE || pc >= STACK_TOP) {
+      if (o >= this.codeLength && !this.inLibrary(pc)) throw new SimFault('Execution ran past the end of the program. End with `bx lr`, `svc #0` or `b .`')
+    } else if (pc < RAM_BASE || pc >= RAM_BASE + this.ram.length) {
       // The peripheral, device and system regions never allow execution, which is a different fault.
       const forbidden = (pc >= 0x40000000 && pc < 0x60000000) || pc >= 0xa0000000
       throw new SimFault(`Bus fault: instruction fetch from unmapped address 0x${hex(pc)}`, forbidden ? CFSR.IACCVIOL : CFSR.IBUSERR)
@@ -1045,7 +1075,10 @@ export class Machine {
   private supervisorCall(n: number): void {
     const r0 = this.r[0]
     switch (n) {
-      case 0: this.stopped = { kind: 'exit', message: `Program exited with code ${r0 | 0}.` }; return
+      case 0:
+        // exit first prints what printf still holds back.
+        if (this.libc) { this.thumb = 1; this.next = libcAddress('exit')! } else this.exit(r0)
+        return
       case 1: this.output += String.fromCharCode(r0 & 0xff); return
       case 2: this.output += String(r0 | 0); return
       case 3: this.output += this.readString(r0); return
@@ -1058,12 +1091,15 @@ export class Machine {
     }
   }
 
+  private exit(code: number): void { this.stopped = { kind: 'exit', message: `Program exited with code ${code | 0}.` } }
+
   private semihost(): void {
     const [op, arg] = this.r
     switch (op) {
       case 0x03: this.output += String.fromCharCode(this.read(arg, 1)); return
       case 0x04: this.output += this.readString(arg); return
-      case 0x18: case 0x20: this.stopped = { kind: 'exit', message: 'Program exited (semihosting).' }; return
+      case 0x20: this.exit(this.read(arg + 4, 4)); return
+      case 0x18: this.stopped = { kind: 'exit', message: 'Program exited (semihosting).' }; return
       default: throw new SimFault(`Semihosting operation 0x${hex(op, 2)} is not supported`)
     }
   }

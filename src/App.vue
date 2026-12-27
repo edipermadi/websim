@@ -8,6 +8,7 @@ import ThemeSelect from './components/ThemeSelect.vue'
 import WatchView from './components/WatchView.vue'
 import { SPEEDS, useSimulator } from './composables/useSimulator'
 import { sendToExercise } from './learn/handoff'
+import { zip } from './zip'
 
 const sim = useSimulator()
 const { arch, machine, tick, running, status, speed, program, source, exercise, canUndo } = sim
@@ -58,6 +59,16 @@ async function share() {
   setTimeout(() => { shareLabel.value = 'Share' }, 2500)
 }
 
+function download() {
+  const { project } = arch
+  if (!project || !sim.assembled()) return
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([zip(project.name, project.files(source.value, program.value!))], { type: 'application/zip' }))
+  a.download = `${project.name}.zip`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+}
+
 function useInExercise() {
   if (!sendToExercise(exercise.value, source.value, arch.course)) {
     exerciseLabel.value = 'The browser blocks saving'
@@ -104,6 +115,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <option v-for="e in examples" :key="e.id" :value="e.id">{{ e.title }}</option>
       </select>
       <button v-if="exercise" type="button" class="primary" title="Puts this code into the exercise and returns there" @click="useInExercise">{{ exerciseLabel }}</button>
+      <button v-if="arch.project" type="button" :disabled="!program" :title="arch.project.title" @click="download">{{ arch.project.label }}</button>
       <button type="button" @click="share">{{ shareLabel }}</button>
       <ThemeSelect />
     </div>

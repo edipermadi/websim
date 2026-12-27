@@ -80,6 +80,12 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   rows(program: P): Row[]
   /** If the next instruction is a call, the address it returns to. */
   callReturn(): number | null
+  /** Whether an address is in library code, which steps run through because there is no source for it. */
+  inLibrary?(address: number): boolean
+  /** The instruction that called the library. */
+  libraryCaller?(): number
+  /** The program as a project that runs outside this page. */
+  project?: { label: string; title: string; name: string; files(source: string, program: P): Record<string, string> }
   /** A register to watch or edit, by any of its names; null if there is none. */
   register(name: string): Place | null
   /** Names special values on the stack. */

@@ -11,6 +11,7 @@ import { disassemble } from './core/disasm'
 import { regNumber } from './core/operands'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './core/machine'
 import { examples } from './examples'
+import { qemuProject } from './qemu'
 
 const machine = new Machine()
 
@@ -66,12 +67,15 @@ export const ARM_V7: Arch<Machine, Program> = {
     const i = machine.instructionAt(machine.pc)
     return i && (i.op === 'bl' || i.op === 'blx') ? machine.pc + i.size : null
   },
+  inLibrary: (address) => machine.inLibrary(address),
+  project: { label: 'QEMU', title: 'Downloads your program as a project for QEMU: unpack it and type make run', name: 'qemu-program', files: qemuProject },
+  libraryCaller: () => machine.libraryCall.from,
   register(name) {
     const n = regNumber(name)
     // The program counter changes all the time. The lowest two bits of sp are always 0.
     return n >= 0 && n < 15 ? { read: () => machine.r[n], write: (v) => { machine.r[n] = Number(n === 13 ? v & ~3n : v) }, size: 4 } : null
   },
-  hint: (value) => (value >= 0xffffffe0 && machine.profile === 'm' ? 'return from exception' : ''),
+  hint: (value) => (value === machine.returnAddress ? 'end of program' : value >= 0xffffffe0 && machine.profile === 'm' ? 'return from exception' : ''),
   emptyStack: 'The stack is empty. push stores registers here and moves sp down.',
   registers: RegisterPanel,
   inspector: InstructionInspector,

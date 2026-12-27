@@ -35,6 +35,22 @@ export const DIRECTIVES: Chapter = { id: 'directives', title: 'Assembler directi
   'Lines meant for linkers and debuggers, such as `.size` and `.file`, are accepted and ignored. `.include`, `.org` and `.quad` are not supported by this simulator.',
 ] }
 
+export const LIBRARY: Chapter = { id: 'library', title: 'C library and serial port', blocks: [
+  'Programs in the simulator can call functions of **newlib**, a C library for small systems, such as `printf` and `memcpy`. It is the real library, in its small version newlib-nano, and its code runs in the simulator like yours. To use a function, call it with [[bl]]. The arguments follow the usual rules; see [[calls]].',
+  { code: 'push  {r4, lr}\nldr   r0, =format      @ first argument: the format\nmovs  r1, #6            @ for the first %d\nmovs  r2, #7            @ for the second\nmovs  r3, #42           @ for the third\nbl    printf            @ print 6*7=42\nmovs  r0, #0            @ the exit code\npop   {r4, pc}\n.data\nformat: .asciz "%d*%d=%d"', run: true },
+  { table: [['For', 'Functions'], ['printing', '`printf`, `puts`, `putchar`, `sprintf`, `snprintf`, `fflush`'], ['memory', '`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `malloc`, `calloc`, `realloc`, `free`'], ['strings', '`strlen`, `strcpy`, `strncpy`, `strcat`, `strncat`, `strcmp`, `strncmp`, `strchr`, `strrchr`, `strstr`, `strtol`, `strtoul`, `atoi`'], ['characters', '`toupper`, `tolower`, `isalpha`, `isdigit`, `isspace`'], ['other', '`exit`, `abs`, `rand`, `srand`, `qsort`']] },
+  'The functions that compilers call for arithmetic the CPU lacks are there too, such as `__aeabi_uldivmod` for 64-bit division and `__aeabi_f2d`, which turns a float into a double.',
+  '**What to watch for**',
+  { list: ['A call may change `r0`-`r3`, `r12` and the flags. Keep other values in `r4`-`r11`.', '`sp` must be a multiple of 8 at the call, or `%f` prints nonsense.', '`%f` takes a double, in `r2` and `r3` if it comes first after the format. The small library does not know `%lld`.', '`printf` holds text back until a line ends. `exit`, `svc #0` and returning from the program print the rest. After a fault it is lost.', 'If your program has a label with the name of a function, the label wins.', 'There is no input, and there are no files.'] },
+  'Stepping goes through a library function at once, because there is no source to show. When a program uses the library, its code can take up to 64 KB. The library follows at `0x00018000`, and its data and the heap for `malloc` are at `0x20010000`, above the stack.',
+  '**The serial port.** The library sends its output to a UART, the serial port of the board, one byte at a time. The simulator has the same one as a board of QEMU, so your code can also use it directly.',
+  { table: [['CPU', 'Board in QEMU', 'Address', 'Type'], ['Cortex-M3, M4, M7', '`mps2-an385`, `-an386`, `-an500`', '`0x40004000`', 'CMSDK UART'], ['Cortex-A15', '`vexpress-a15`', '`0x1c090000`', 'PL011']] },
+  { table: [['CMSDK register', 'Offset', 'Use'], ['`DATA`', '`0x00`', 'write a byte to send it'], ['`STATE`', '`0x04`', 'bit 0 is 1 while a byte waits to be sent'], ['`CTRL`', '`0x08`', 'bit 0 switches the sender on'], ['`BAUDDIV`', '`0x10`', 'clock divided by the bits per second, at least 16']] },
+  { code: 'ldr   r1, =0x40004000   @ the UART\nmovs  r0, #217          @ 25 MHz / 115200\nstr   r0, [r1, #0x10]\nmovs  r0, #1            @ switch the sender on\nstr   r0, [r1, #0x08]\nmovs  r0, #\'A\'\nstr   r0, [r1]          @ print A\nsvc   #0', run: true },
+  'In the simulator, bytes are sent at once. The port receives nothing and causes no interrupts.',
+  '**Running in QEMU.** The **QEMU** button of the simulator downloads your program as a project, with start code, a linker script and a Makefile. Unpack it and type `make run`. It needs the packages named at the top of the Makefile. The project also has the services `svc #0` to `svc #6`, but not for a program that sets up its own vector table: that needs its own handler for `svc`.',
+] }
+
 export const CALLS: Chapter = { id: 'calls', title: 'Calling functions', blocks: [
   '[[bl]] jumps to a function and puts the return address in `lr`. The function returns with `bx lr`. Everything else is a convention, the ARM procedure call standard (AAPCS). Following it lets your code work with functions from a C compiler.',
   '**Who may change what**',

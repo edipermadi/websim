@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { GROUPS as FUNCTIONS } from '../core/libc'
 import { GROUPS, SERVICES, TARGETS } from '../reference'
 
+const LIBRARY = Object.entries(FUNCTIONS).flatMap(([title, names]) => (title === 'Compiler support' ? [] : names)).join(', ')
 const filter = ref('')
 const groups = computed(() => {
   const q = filter.value.trim().toLowerCase()
@@ -16,6 +18,8 @@ const groups = computed(() => {
       <template v-if="!filter.trim()">
         <h3>Simulator services</h3>
         <dl><template v-for="[n, d] in SERVICES" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+        <h3>C library</h3>
+        <p>Call functions of newlib with <code>bl</code>: {{ LIBRARY }}. See <a href="./thumb-2/#library" target="_blank">C library and serial port</a>.</p>
         <h3>Exceptions</h3>
         <p>On ARMv7-M, writing a vector table's address to VTOR turns on interrupts, SysTick and fault handlers. <code>svc</code> keeps these services while the SVCall vector is 0. See <a href="./thumb-2/#exceptions" target="_blank">Cortex-M exceptions</a>.</p>
         <h3>ARM and Thumb</h3>
@@ -23,8 +27,12 @@ const groups = computed(() => {
         <h3>Memory map</h3>
         <dl>
           <dt>00008000</dt><dd>Code and .rodata, 128 KB, read-only</dd>
+          <dt>00018000</dt><dd>The C library, if the program calls it</dd>
           <dt>20000000</dt><dd>.data, then .bss, 64 KB of RAM</dd>
           <dt>20010000</dt><dd>Initial sp; the stack grows down from here</dd>
+          <dt>20010000</dt><dd>Data and heap of the C library, 32 KB, if the program calls it</dd>
+          <dt>40004000</dt><dd>Serial port on ARMv7-M: a CMSDK UART</dd>
+          <dt>1c090000</dt><dd>Serial port on ARMv7-A: a PL011</dd>
           <dt>e000e000</dt><dd>System registers on ARMv7-M: SysTick, NVIC and faults</dd>
         </dl>
         <h3>Keys</h3>

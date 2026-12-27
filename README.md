@@ -35,6 +35,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - Run at several speeds, step, step over, **step back** (up to 20,000 instructions), breakpoints, and watches that pause when a register or a place in memory changes
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
 - Registers and memory can be edited while a program is paused, and step back undoes that too
+- On ARM v7, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
 - Bit-by-bit view of the next instruction, plus machine code, memory and stack views
 - Share a program as a link; the code stays in the URL fragment
 
@@ -78,6 +79,14 @@ ARMv7-A programs can use NEON (Advanced SIMD) in both ARM and Thumb state: the i
 
 An address with an alignment, such as `[r0:128]`, faults when it is not aligned. NEON instructions cannot be conditional in ARM state.
 
+### C library, serial port and QEMU
+
+An ARM v7 program can call functions of newlib, such as `printf`, `puts`, `memcpy`, `strlen`, `malloc` and `qsort`, with `bl`. This is the real newlib-nano, linked by `tests/generate-libc.mjs` into `src/core/libc/image.ts` and executed like any other code. It is loaded only if the program uses it, and labels of the program come first. Returning from the program then calls `exit`. There is no input.
+
+The library prints through the serial port of the matching QEMU board, which programs can also use directly: a CMSDK UART at `0x40004000` on ARMv7-M (`mps2-an385`) and a PL011 at `0x1c090000` on ARMv7-A (`vexpress-a15`). It only sends, without delay or interrupts.
+
+The **QEMU** button downloads the program with start code, linker script and Makefile (from `src/qemu`), so that `make run` runs it in QEMU with the same library and the same `svc` services. Programs with their own vector table have to handle `svc` themselves there. The notices of newlib are in `public/licenses/newlib.txt`.
+
 ### Big-endian data
 
 `setend be` makes data accesses big-endian on ARMv7-A until `setend le`, including floating-point and NEON loads and stores. Instructions and `.word` data stay little-endian, so literals loaded with `ldr r0, =value` arrive byte-swapped in that mode, as on hardware.
@@ -85,8 +94,9 @@ An address with an alignment, such as `[r0:128]`, faults when it is not aligned.
 | Address | Contents |
 | --- | --- |
 | `0x00008000` | `.text` and `.rodata`, 128 KB, read-only |
+| `0x00018000` | The C library, if used, which leaves 64 KB for the program |
 | `0x20000000` | `.data`, then `.bss`, 64 KB of RAM |
-| `0x20010000` | Initial `sp` |
+| `0x20010000` | Initial `sp`; above it 32 KB for the data and heap of the C library, if used |
 
 Execution starts at `_start`, or `main`, or the first instruction. A program ends with `svc #0`, or by returning to the initial `lr`.
 
@@ -99,9 +109,9 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 | `svc #4` | Print `r0` in hexadecimal |
 | `svc #5` | Print `s0` as a decimal number |
 | `svc #6` | Print `d0` as a decimal number |
-| `bkpt #0xAB` (ARMv7-M), `svc #0x123456` (ARM), `svc #0xAB` (Thumb on ARMv7-A) | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT` |
+| `bkpt #0xAB` (ARMv7-M), `svc #0x123456` (ARM), `svc #0xAB` (Thumb on ARMv7-A) | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT`, `SYS_EXIT_EXTENDED` |
 
-Not modelled: exceptions and privileged modes on ARMv7-A, peripherals, the MPU and MMU, and cycle timing. Coprocessor instructions assemble and decode, but only the CP15 registers open to user code work on ARMv7-A (the thread ID registers and the ARMv6 barriers); the rest fault, as they do on hardware.
+Not modelled: exceptions and privileged modes on ARMv7-A, peripherals other than the serial port, the MPU and MMU, and cycle timing. Coprocessor instructions assemble and decode, but only the CP15 registers open to user code work on ARMv7-A (the thread ID registers and the ARMv6 barriers); the rest fault, as they do on hardware.
 
 ## ARM v8
 
@@ -185,6 +195,7 @@ The ARM core in `src/core` has no DOM or Vue dependency. `source.ts`, `expr.ts` 
 
 - Encodings are compared byte for byte with GNU `as` output stored in `tests/fixtures`. Regenerate it with `node tests/generate-encodings.mjs` (needs `arm-none-eabi` binutils), `node tests/generate-encodings-a64.mjs` and `node tests/generate-encodings-a64-simd.mjs` (need `aarch64-linux-gnu` binutils) and `node tests/generate-encodings-rv32.mjs` (needs `riscv64-unknown-elf` binutils). For A64, the disassembly is also compared with `objdump`.
 - Execution is compared with QEMU's Cortex-M3, M4, M7 and A15 on thousands of random instructions, and exceptions on random programs that mix interrupts, priorities, faults and stacks. A64 (on a Cortex-A53) and RV32IM are compared in the same way. These tests are skipped when `qemu-system-arm`, `qemu-system-aarch64` or `qemu-system-riscv32` is not installed.
+- The C library examples and most other ARM examples are built with GCC, run in QEMU and compared with the simulator, output and exit code. This needs `gcc-arm-none-eabi` and newlib.
 
 ## Deployment
 

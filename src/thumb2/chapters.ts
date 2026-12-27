@@ -1,6 +1,6 @@
 import { NEON } from './neon'
 import { EXCEPTIONS, INTERRUPTS } from './exceptions'
-import { CALLS, DIRECTIVES } from './programming'
+import { CALLS, DIRECTIVES, LIBRARY } from './programming'
 import type { Chapter } from './types'
 
 export const CHAPTERS: Chapter[] = [
@@ -106,6 +106,7 @@ export const CHAPTERS: Chapter[] = [
   ] },
   DIRECTIVES,
   CALLS,
+  LIBRARY,
   EXCEPTIONS,
   INTERRUPTS,
   { id: 'exclusive', title: 'Exclusive access', blocks: [

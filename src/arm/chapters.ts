@@ -136,6 +136,11 @@ export const CHAPTERS: Chapter[] = [
   shared('directives', [['Marking a function matters when you take its address.', 'For Thumb code, marking a function matters when you take its address.'], [/which \[\[bx\]\] and \[\[blx\]\] need to stay in Thumb state\. A direct \[\[bl\]\] works without it\./, 'which [[bx]] and [[blx]] need to enter Thumb state. ARM functions need no mark; see [[interworking]].'],
     [/^Naming a Cortex-A CPU starts the program in ARM state, so add `\.thumb` after it to write Thumb code\./, 'Without a `.cpu` line this simulator assumes a Cortex-M, so ARM programs start with `.cpu cortex-a15`.']]),
   shared('calls', [[/Bit 0 of the address must be 1.*$/, 'ARM functions need nothing special. A Thumb function must be marked, so that bit 0 of its address is 1; see [[interworking]].'], ['The function returns with `bx lr`.', 'The function returns with `bx lr`. The rules are the same in ARM and Thumb state, so the two can call each other.'], [/ldrd +r1, r4, \[sp, #8\] +@ above/, 'ldr   r1, [sp, #8]      @ above'], ['two saved registers\n', 'two saved registers\nldr   r4, [sp, #12]\n']]),
+  shared('library', [
+    ['its code runs in the simulator like yours.', 'its code runs in the simulator like yours. It is Thumb code, and the assembler turns [[bl]] into [[blx]] to call it. That call cannot have a condition.'],
+    [/ldr {3}r1, =0x40004000[^]*r0, \[r1\] {10}/, "ldr   r1, =0x1c090000   @ the UART, a PL011\nmov   r0, #'A'\nstr   r0, [r1]          "],
+    ['The simulator has the same one as a board of QEMU, so your code can also use it directly.', 'The simulator has the same one as the board `vexpress-a15` of QEMU, a PL011 at `0x1c090000`, so your code can also use it directly.'],
+  ], ['CMSDK register', 'CPU,Board']),
   shared('exclusive'),
   { id: 'dsp-state', title: 'DSP: the Q and GE flags', blocks: [
     'The DSP instructions treat a register as two halfwords or four bytes. They came with ARMv5TE and ARMv6, so every ARMv7-A CPU has them.',

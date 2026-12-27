@@ -13,7 +13,7 @@ export const JUNK_FLOAT = 0xbb51eb85
 export const stackSpace = (words: number) => (4 * words + 7) & ~7
 
 /** Only offer a program that the simulator can run. A learner's own `_start`, for example, gets in the way. */
-const usable = (source: string) => (assemble(source).program ? source : undefined)
+const usable = (source: string) => (assemble(source, false).program ? source : undefined)
 
 const MARKER = '@ ---- Added to step through a failed check. It starts at _start. ----'
 

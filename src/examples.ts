@@ -26,6 +26,104 @@ message:
 `,
   },
   {
+    id: 'printf', title: 'C library: printf',
+    output: 'The C library prints through a serial port.\n 1 squared is  1\n 2 squared is  4\n 3 squared is  9\nresult of copy: "Thumb-2", 7 characters\nhalf of 5 is 2.50\n',
+    source: `@ Calls functions of newlib, a C library for small systems. It prints through the serial port.
+@ The QEMU button downloads this program, ready to run in QEMU with the same library.
+        .syntax unified
+        .cpu    cortex-m3
+        .thumb
+
+        .text
+        .global main
+        .type   main, %function
+main:
+        push    {r4, lr}                @ an even number keeps sp a multiple of 8
+        ldr     r0, =title
+        bl      puts                    @ prints a string and a new line
+
+        movs    r4, #1
+1:
+        ldr     r0, =line               @ first argument: the format
+        mov     r1, r4                  @ for the first %2d
+        mul     r2, r4, r4              @ for the second
+        bl      printf                  @ may change r0-r3 and r12, but not r4
+        adds    r4, r4, #1
+        cmp     r4, #3
+        ble     1b
+
+        ldr     r0, =copy               @ to
+        ldr     r1, =name               @ from
+        movs    r2, #8                  @ bytes, with the 0 at the end
+        bl      memcpy
+        ldr     r0, =copy
+        bl      strlen
+        mov     r2, r0
+        ldr     r1, =copy
+        ldr     r0, =result
+        bl      printf
+
+        ldr     r0, =half
+        ldr     r2, =0x00000000         @ %f takes a double, in r2 and r3:
+        ldr     r3, =0x40040000         @ 2.5
+        bl      printf
+
+        movs    r0, #0                  @ the exit code
+        pop     {r4, pc}                @ returning from main ends the program
+
+        .section .rodata
+title:  .asciz  "The C library prints through a serial port."
+line:   .asciz  "%2d squared is %2d\\n"
+result: .asciz  "result of copy: \\"%s\\", %d characters\\n"
+half:   .asciz  "half of 5 is %.2f\\n"
+name:   .asciz  "Thumb-2"
+
+        .bss
+copy:   .space  8
+`,
+  },
+  {
+    id: 'uart', title: 'Serial port without a library',
+    output: 'Hello, UART!\n',
+    source: `@ Drives the serial port of QEMU's mps2-an385 board, a CMSDK UART, by its registers.
+        .syntax unified
+        .cpu    cortex-m3
+        .thumb
+        .equ    UART, 0x40004000
+        .equ    DATA, 0x00
+        .equ    STATE, 0x04
+        .equ    CONTROL, 0x08
+        .equ    BAUD, 0x10
+
+        .text
+        .global main
+        .type   main, %function
+main:
+        ldr     r4, =UART
+        movs    r0, #217                @ 25 MHz / 115200 bits per second
+        str     r0, [r4, #BAUD]
+        movs    r0, #1                  @ switch the sender on
+        str     r0, [r4, #CONTROL]
+
+        ldr     r5, =message
+next:
+        ldrb    r0, [r5], #1
+        cbz     r0, done
+wait:
+        ldr     r1, [r4, #STATE]        @ bit 0: the last byte is still waiting
+        tst     r1, #1
+        bne     wait
+        str     r0, [r4, #DATA]
+        b       next
+done:
+        movs    r0, #0
+        svc     #0
+
+        .section .rodata
+message: .asciz "Hello, UART!\\n"
+`,
+  },
+  {
     id: 'fibonacci', title: 'Fibonacci',
     output: '0 1 1 2 3 5 8 13 21 34 55 89 ',
     source: `@ First twelve Fibonacci numbers.

@@ -1,5 +1,7 @@
 /** The ARMv7-M System Control Space: exception state and priorities, NVIC, SysTick and fault status. No execution here; see machine.ts. */
 
+import { UART_STATE } from './uart'
+
 /** Exceptions 1-15, then this many external interrupts. */
 export const IRQS = 32
 const COUNT = 16 + IRQS
@@ -21,7 +23,9 @@ export const isSystemAddress = (a: number): boolean => a >= SCS && a < SCS + 0x1
 /** Slots of `data`. The first 32 are the special registers by their MRS number. */
 const VTOR = 32, PRIGROUP = 33, SCR = 34, CONFIG = 35, FAULTS = 36, HARD = 37, MMFAR = 38, BFAR = 39, CSR = 40, RVR = 41, CVR = 42, IPSR = 43
 const PEND = 44, ACTIVE = 46, ENABLED = 48, FPCCR = 50, FPCAR = 51, FPDSCR = 52, PRIORITY = 56
-const SIZE = PRIORITY + COUNT
+/** The serial port is no part of this, but is undone in the same way. */
+const UART = PRIORITY + COUNT
+const SIZE = UART + UART_STATE
 const PRIMASK = 16, BASEPRI = 17, FAULTMASK = 19
 /** Reset, NMI, HardFault, SVCall, PendSV and SysTick cannot be disabled. */
 const ALWAYS = 0b1100_1000_0000_1110
@@ -32,6 +36,7 @@ const HANDLERS: [number, number, number][] = [[0, 4, ACTIVE], [1, 5, ACTIVE], [3
 export class SystemControl {
   /** All state, in one array so that undo can copy it. */
   readonly data = new Uint32Array(SIZE)
+  readonly uart = this.data.subarray(UART, UART + UART_STATE)
   /** Set by a write to AIRCR.SYSRESETREQ. */
   resetRequested = false
   private cpuid = 0

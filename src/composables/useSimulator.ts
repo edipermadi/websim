@@ -135,6 +135,7 @@ function removeWatch(index: number): void {
   watchedBefore.value = others(watchedBefore.value)
 }
 
+const inLibrary = () => arch.inLibrary?.(machine.pc) ?? false
 const finished = () => machine.stopped !== null && machine.stopped.kind !== 'breakpoint'
 
 function step(): void {
@@ -143,6 +144,8 @@ function step(): void {
   notice.value = ''
   machine.step()
   refresh()
+  // There is no source to show in the library, so go on to where it returns, or calls back.
+  if (inLibrary() && !finished()) start(() => !inLibrary(), Infinity, true)
 }
 
 function back(): void {
@@ -150,6 +153,8 @@ function back(): void {
   snapshot()
   notice.value = ''
   edits.undo()
+  while (inLibrary() && edits.canUndo()) edits.undo()
+  if (inLibrary()) notice.value = 'This is inside a library function. Its start is too long ago to step back to.'
   refresh()
 }
 
@@ -184,8 +189,9 @@ function run(): void {
   start(() => false, null)
 }
 
-function start(until: () => boolean, fixedRate: number | null): void {
-  snapshot()
+/** `continued`: goes on with a command that has begun, whose changes should all be shown. */
+function start(until: () => boolean, fixedRate: number | null, continued = false): void {
+  if (!continued) snapshot()
   notice.value = ''
   running.value = true
   // Changes from single steps, or from stepping back, are not news.
@@ -226,7 +232,11 @@ function start(until: () => boolean, fixedRate: number | null): void {
     } else {
       owed = Math.min(owed + ((now - last) * hz) / 1000, hz)
       if (owed >= 1 && hz <= 10) snapshot()
-      for (; owed >= 1 && alive; owed--) alive = one()
+      const end = performance.now() + FRAME_BUDGET_MS
+      // Library code always runs at full speed.
+      const library = () => { for (let k = 0; alive && inLibrary() && (k & 1023 || performance.now() < end); k++) alive = one() }
+      library()
+      for (; owed >= 1 && alive && !inLibrary(); owed--) { alive = one(); library() }
     }
     last = now
     refresh()
@@ -246,7 +256,9 @@ const rows = computed<Row[]>(() => (program.value ? arch.rows(program.value) : [
 /** Source line of the next instruction; 0 when there is none to show. */
 const currentLine = computed(() => {
   void tick.value
-  return program.value?.lineOf.get(machine.pc) ?? 0
+  // A fault in a library function belongs to the line that called it.
+  const at = inLibrary() && machine.stopped?.kind !== 'exit' ? arch.libraryCaller!() : machine.pc
+  return program.value?.lineOf.get(at) ?? 0
 })
 
 const status = computed<{ kind: string; text: string }>(() => {
@@ -284,5 +296,5 @@ export function useArch<M extends CoreMachine, P extends CoreProgram>(a: Arch<M,
 export const useSimulator = <M extends CoreMachine = CoreMachine>() => ({
   arch, machine: machine as M, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
   watches, watched, watchedBefore, addWatch, removeWatch, canEdit, canUndo, edit,
-  init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
+  assembled: flush, init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

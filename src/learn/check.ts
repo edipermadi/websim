@@ -131,7 +131,7 @@ function instructions(source: string, book: Book): Set<string> {
 
 /** Assembles a solution and tries it out. */
 export function check(x: Exercise, source: string): Report {
-  const { program, errors } = assemble(source)
+  const { program, errors } = assemble(source, false)
   if (!program) return { ok: false, errors, results: [] }
   const results: Result[] = []
   if (x.call && !program.symbols.has(x.call)) results.push({ ok: false, text: `The label ${x.call} is missing.` })
