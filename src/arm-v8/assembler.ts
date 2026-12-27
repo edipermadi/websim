@@ -467,9 +467,11 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
 
 // ---- program ---------------------------------------------------------------
 
+export const startsComment = (line: string, at: number) => line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim())
+
 export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
-  const statements: SourceStatement[] = parseSource(source, errors, (line, at) => line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim()), { isRegister: (t) => !!register(t) || !!scalarRegister(t) || /^v([12]?\d|3[01])$/i.test(t) })
+  const statements: SourceStatement[] = parseSource(source, errors, startsComment, { isRegister: (t) => !!register(t) || !!scalarRegister(t) || /^v([12]?\d|3[01])$/i.test(t) })
   /** Names defined by .equ and .set, with their expressions. */
   const equs = new Map<string, string[]>()
   const defined = new Map<string, number>()

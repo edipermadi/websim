@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import { lintGutter } from '@codemirror/lint'
 import { RangeSet, StateEffect, StateField, type Text } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, drawSelection, gutter, keymap, lineNumbers, type DecorationSet } from '@codemirror/view'
@@ -8,11 +8,15 @@ import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
 import { editorHelp } from '../editor-help'
 import { diagnostics } from '../editor-language'
+import { format, lineChanges } from '../format'
 import { watchHex, watchSigned } from '../watch'
+import ToolIcon from './ToolIcon.vue'
 
 const sim = useSimulator()
 const host = ref<HTMLElement>()
 let view: EditorView | null = null
+const canUndo = ref(false)
+const canRedo = ref(false)
 
 // Breakpoints live in the document so that they follow their line while editing.
 const toggle = StateEffect.define<number>()
@@ -70,6 +74,15 @@ function valueOf(name: string): string {
   return `at 0x${hex(at)}${word}`
 }
 
+/** Lays out the program in columns, as one step that can be undone. */
+function tidy(v: EditorView): boolean {
+  const text = v.state.doc.toString()
+  const changes = lineChanges(text, format(text, sim.arch.startsComment))
+  if (changes.length) v.dispatch({ changes, userEvent: 'format' })
+  return true
+}
+const run = (command: (v: EditorView) => boolean) => { if (view) command(view) }
+
 onMounted(() => {
   view = new EditorView({
     parent: host.value!,
@@ -85,10 +98,13 @@ onMounted(() => {
       lineNumbers(), lintGutter(), history(), drawSelection(), current, sim.arch.language, editorHelp(sim.arch.help, './', valueOf),
       keymap.of([
         { key: 'Mod-b', run: (v) => { v.dispatch({ effects: toggle.of(v.state.doc.lineAt(v.state.selection.main.head).from) }); return true } },
+        { key: 'Shift-Alt-f', run: tidy },
         ...defaultKeymap, ...historyKeymap, indentWithTab,
       ]),
       EditorView.contentAttributes.of({ 'aria-label': 'Assembly source' }),
       EditorView.updateListener.of((u) => {
+        canUndo.value = undoDepth(u.state) > 0
+        canRedo.value = redoDepth(u.state) > 0
         if (u.docChanged && u.state.doc.toString() !== sim.source.value) sim.setSource(u.state.doc.toString())
         const set = u.state.field(breakpoints)
         if (set !== u.startState.field(breakpoints)) sim.setBreakpoints(linesOf(set, u.state.doc))
@@ -121,4 +137,15 @@ watch(sim.errors, showErrors, { flush: 'post' })
 watch([sim.currentLine, sim.program], showCurrent, { flush: 'post' })
 </script>
 
-<template><div ref="host" class="editor" /></template>
+<template>
+  <section class="editor" aria-label="Program">
+    <!-- Pressing a button leaves the cursor in the program. -->
+    <div class="toolbar" role="toolbar" aria-label="Editor" @mousedown.prevent>
+      <button type="button" class="tool" aria-label="Undo" title="Undo (Ctrl Z)" :disabled="!canUndo" @click="run(undo)"><ToolIcon path="M5.5 2.5 2 6l3.5 3.5M2 6h7.5a4 4 0 0 1 0 8H6" /></button>
+      <button type="button" class="tool" aria-label="Redo" title="Redo (Ctrl Y)" :disabled="!canRedo" @click="run(redo)"><ToolIcon path="M10.5 2.5 14 6l-3.5 3.5M14 6H6.5a4 4 0 0 0 0 8H10" /></button>
+      <button type="button" class="tool wide" title="Line up labels, instructions, operands and comments (Shift Alt F)" @click="run(tidy)"><ToolIcon path="M2 3h12M5 6.5h9M5 10h6M2 13.5h9" />Format</button>
+      <slot />
+    </div>
+    <div ref="host" class="source" />
+  </section>
+</template>

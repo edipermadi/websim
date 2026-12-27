@@ -5,7 +5,7 @@ import CompareView from './components/CompareView.vue'
 import InstructionInspector from './components/InstructionInspector.vue'
 import ReferenceView from './components/ReferenceView.vue'
 import RegisterPanel from './components/RegisterPanel.vue'
-import { assemble, type Program } from './core/assembler'
+import { assemble, startsComment, type Program } from './core/assembler'
 import { hex } from './core/bits'
 import { decode } from './core/decoder'
 import { decodeArm } from './core/decoder-arm'
@@ -51,6 +51,7 @@ export const ARM_V7: Arch<Machine, Program> = {
   storageKey: 'websim.source',
   examples,
   language: assembly,
+  startsComment,
   help: ARM_HELP,
   codeBase: CODE_BASE,
   ramBase: RAM_BASE,

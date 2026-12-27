@@ -43,7 +43,7 @@ interface Statement extends SourceStatement {
 const IGNORED = new Set(('.syntax .cpu .arch .global .globl .extern .type .size .func .endfunc .file .ident ' +
   '.eabi_attribute .weak .fnstart .fnend .cantunwind .loc .arch_extension').split(' '))
 
-const startsComment = (line: string, at: number) => line[at] === '@' || line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim())
+export const startsComment = (line: string, at: number) => line[at] === '@' || line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim())
 
 /** From `.fpu` if present, else what the named CPU usually has, else whatever the code needs. */
 function chooseFpu(statements: Statement[], profile: Profile, errors: Diagnostic[]): FpuKind {

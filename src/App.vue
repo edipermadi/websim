@@ -166,8 +166,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
   <main v-if="ready" :style="sizes" :class="maximized && `max max-${maximized}`">
     <div class="left">
-      <CodeEditor class="panel" />
-      <MaximizeButton name="the editor" :on="maximized === 'editor'" @toggle="toggleMax('editor')" />
+      <CodeEditor class="panel">
+        <MaximizeButton name="the editor" :on="maximized === 'editor'" @toggle="toggleMax('editor')" />
+      </CodeEditor>
       <PaneDivider label="Height of the editor" :share="panes.output" :least="[100, 130]" @move="panes.output = $event" @done="keepPanes" />
       <section class="panel console" aria-label="Program output">
         <h2>Output</h2>

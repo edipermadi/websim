@@ -68,6 +68,8 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   course?: string
   examples: Example[]
   language: Extension
+  /** Whether a comment to the end of the line starts at a position. */
+  startsComment(line: string, at: number): boolean
   /** For suggestions and explanations in the editor. */
   help: Help
   codeBase: number

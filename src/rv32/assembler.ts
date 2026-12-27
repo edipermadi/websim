@@ -39,9 +39,11 @@ const LOW = (v: number) => (v << 20) >> 20
 /** Constants up to 0xffffffff stand for the negative number with the same bits. */
 const signed = (v: number) => (v > 0x7fffffff && v <= 0xffffffff ? v - 2 ** 32 : v)
 
+export const startsComment = (line: string, at: number) => line[at] === '#'
+
 export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
-  const statements: Statement[] = parseSource(source, errors, (line, at) => line[at] === '#', {}).map((st) => ({ ...st, size: 0 }))
+  const statements: Statement[] = parseSource(source, errors, startsComment, {}).map((st) => ({ ...st, size: 0 }))
   const equs = new Map<string, { expr: string; st: Statement }>()
   const defined = new Map<string, number>()
 

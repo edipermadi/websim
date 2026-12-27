@@ -39,8 +39,14 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280p
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
 .empty { color: var(--muted); margin: 0; padding: 12px; }
 
-.editor { flex: 1; min-height: 0; overflow: hidden; }
-.panel.editor:focus-within { border-color: var(--green); }
+.editor { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.source { flex: 1; min-height: 0; }
+.toolbar { flex: none; display: flex; align-items: center; gap: 2px; padding: 3px 5px; border-bottom: 1px solid var(--line); }
+.tool { display: grid; place-items: center; min-width: 28px; min-height: 28px; padding: 0; border-color: transparent; background: none; color: var(--muted); }
+.tool.wide { display: flex; gap: 6px; padding: 0 8px; }
+.tool:hover:not(:disabled) { color: var(--green); }
+.toolbar .maximize { margin-left: auto; }
+.panel.editor:has(.cm-focused) { border-color: var(--green); }
 .cm-editor .cm-pc { background: var(--copper-bg); box-shadow: inset 3px 0 var(--copper); }
 .cm-breakpoints .cm-gutterElement { width: 18px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .cm-breakpoints .cm-gutterElement:hover:not(:has(.bp-dot))::before { content: ''; width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--red); }
@@ -158,10 +164,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280p
 .reference dt { font: 13px/1.6 var(--mono); color: var(--green); }
 .reference dd { margin: 0; }
 
-.left, .tabs { position: relative; }
-.maximize { position: absolute; z-index: 5; top: 5px; right: 5px; display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border-color: transparent; color: var(--muted); }
-.left > .maximize { right: 20px; }
-.maximize:hover { color: var(--green); }
+.tabs { position: relative; }
+.tabs > .maximize { position: absolute; z-index: 5; top: 5px; right: 5px; }
 .tabs .tablist { padding-right: 38px; }
 main.max { grid-template-columns: minmax(0, 1fr); }
 .max > .divider, .max .divider, .max-editor > .right, .max-editor .console, .max-tabs > .left, .max-tabs .top { display: none; }
