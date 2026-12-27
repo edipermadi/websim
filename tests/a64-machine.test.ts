@@ -5,7 +5,7 @@ import { examples } from '../src/arm-v8/examples'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/arm-v8/machine'
 import { BY_NAME } from '../src/arm-v8/simd'
 import { VECTOR_GROUPS, describeOp } from '../src/arm-v8/reference'
-import { explainStatus, explainSyndrome } from '../src/arm-v8/syndrome'
+import { explainStatus, explainSyndrome, explainInterrupts, explainTimer } from '../src/arm-v8/syndrome'
 import { speedOf } from './speed'
 
 function load(source: string): Machine {
@@ -29,7 +29,8 @@ describe('A64 machine', () => {
     expect(m.stopped?.message).toMatch(/^Program (exited with code 0\.|returned\. x0 = 0)$/)
     expect(m.output).toBe(e.output)
     // The library ends the program from inside exit.
-    if (!m.libc) expect(m.sp).toBe(STACK_TOP)
+    // A kernel with several stacks ends on one of them.
+    if (!m.libc && e.id !== 'time-sharing') expect(m.sp).toBe(STACK_TOP)
   })
   it('encrypts and hashes like other programs do', () => {
     const source = (id: string) => examples.find((e) => e.id === id)!.source
@@ -52,7 +53,7 @@ describe('A64 machine', () => {
     for (const source of [...examples.map((e) => e.source), more]) {
       const m = load(source)
       const states: string[] = []
-      const state = () => JSON.stringify([[...m.r], [...m.systemWords()], m.system.el, m.system.spsel, m.system.daif, m.pc, m.nzcv, m.output, (m as unknown as { thread: bigint }).thread.toString(), (m as unknown as { monitor: unknown }).monitor, [...m.vectors.words], m.vectors.fpcr, m.vectors.fpsr, [...m.ram.subarray(0, 128)], [...m.ram.subarray(-700)]])
+      const state = () => JSON.stringify([[...m.r], [...m.systemWords()], m.system.el, m.system.spsel, m.system.daif, m.system.timers.map((t) => [t.control, String(t.compare)]), m.count, [...m.gic.save()], m.pc, m.nzcv, m.output, (m as unknown as { thread: bigint }).thread.toString(), (m as unknown as { monitor: unknown }).monitor, [...m.vectors.words], m.vectors.fpcr, m.vectors.fpsr, [...m.ram.subarray(0, 128)], [...m.ram.subarray(-700)]])
       do states.push(state()); while (m.step() && states.length < 3000)
       while (m.undo()) expect(state()).toBe(states[m.executed])
       expect(m.executed).toBe(0)
@@ -88,6 +89,61 @@ describe('A64 machine', () => {
   it('says what the system registers mean', () => {
     expect([0n, 0x56000003n, 0x92000046n, 0x9600004fn, 0x96000021n, 0x82000006n, 0x02000000n, 0x9a000000n].map(explainSyndrome)).toEqual(['', 'svc #3', 'failed store, from EL0: nothing is mapped there', 'failed store, from EL1: not allowed', 'failed load, from EL1: the address is not aligned', 'no instruction can be fetched, from EL0: nothing is mapped there', 'undefined instruction', 'sp is not a multiple of 16'])
     expect([0n, 0x3c5n, 0x84n, 9n].map(explainStatus)).toEqual(['eret goes to EL0, no masks', 'eret goes to EL1, masks DAIF', 'eret goes to EL1 with sp_el0, masks I', 'eret cannot use mode 9'])
+  })
+  const OPEN = 'ldr x0, =v\nmsr vbar_el1, x0\nldr x1, =0x08000000\nmov w0, #1\nstr w0, [x1]\nldr w0, =0x8000000\nstr w0, [x1, #0x100]\nmov w0, #2\nstr w0, [x1, #0x104]\nldr x2, =0x08010000\nmov w0, #0xff\nstr w0, [x2, #4]\nmov w0, #1\nstr w0, [x2]\n'
+  const TABLE = '\n.ltorg\n.balign 2048\nv: .space 0x280\nldr w20, [x2, #0xc]\nmrs x21, elr_el1\nmrs x22, cntvct_el0\nmov w0, #0x18\nhlt #0xf000'
+  const timer = (ticks: number) => `mov x0, #${ticks}\nmsr cntv_tval_el0, x0\nmov x0, #1\nmsr cntv_ctl_el0, x0\n`
+  it('waits for the timer without running every instruction', () => {
+    for (const wait of ['msr daifclr, #2\nwfi', 'msr daifclr, #2\nb .', 'wfi\nmsr daifclr, #2\nnop']) {
+      const m = run(`${OPEN}${timer(60000)}${wait}${TABLE}`)
+      expect([m.stopped?.message, m.x[20]], wait).toEqual(['Program exited (semihosting).', 27n])
+      expect(m.executed, wait).toBeLessThan(60)
+      expect(m.x[22], wait).toBeGreaterThan(60000n)
+      expect(m.x[22], wait).toBeLessThan(60050n)
+    }
+    // Two counts until the timer is set, then the 100, one to enter the handler, and two in it.
+    const m = run(`${OPEN}msr daifclr, #2\nmrs x9, cntvct_el0\n${timer(100)}${'nop\n'.repeat(200)}${TABLE}`)
+    expect(Number(m.x[22] - m.x[9])).toBe(2 + 100 + 1 + 2)
+  })
+  it('stops when nothing can wake the program', () => {
+    const message = (source: string) => run(source).stopped
+    expect(message(`${OPEN}wfi${TABLE}`)).toEqual({ kind: 'loop', message: 'wfi waits for an interrupt, but none can arrive.' })
+    expect(message(`${OPEN}${timer(100)}b .${TABLE}`)?.kind).toBe('loop') // masked
+    expect(message(`${OPEN}${timer(100)}mov x0, #3\nmsr cntv_ctl_el0, x0\nwfi${TABLE}`)?.kind).toBe('loop')
+    expect(message(`${OPEN}mov x0, #-1\nmsr cntv_cval_el0, x0\nmov x0, #1\nmsr cntv_ctl_el0, x0\nwfi${TABLE}`)?.kind).toBe('loop')
+    expect(message('wfi\nmov x0, #1\nret')?.message).toBe('Program returned. x0 = 1')
+  })
+  it('waits for the keyboard', () => {
+    for (const wait of ['wfi', 'b .']) {
+      const m = load(`${OPEN}ldr x3, =0x09000000\nmov w0, #0x10\nstr w0, [x3, #0x38]\nmsr daifclr, #2\n${wait}${TABLE}`)
+      while (m.step());
+      expect(m.stopped?.kind, wait).toBe('input')
+      m.type('x')
+      while (m.step());
+      expect([m.stopped?.message, m.x[20]], wait).toEqual(['Program exited (semihosting).', 33n])
+    }
+  })
+  it('explains mistakes with interrupts', () => {
+    const message = (source: string) => run(source).stopped?.message
+    const gic = (code: string) => message(`mrs x9, daif\nldr x1, =0x08000000\nldr x2, =0x08010000\nmov w0, #1\n${code}`)
+    expect(message(`${OPEN.replace('msr vbar_el1, x0\n', '')}${timer(1)}msr daifclr, #2\nnop${TABLE}`)).toMatch(/nothing handles it.*vbar_el1/)
+    expect(gic('str w0, [x1, #0x80]')).toMatch(/does not have this part of the interrupt controller: 0x00000001 for 0x08000080/)
+    expect(gic('ldr w0, [x1, #0xf00]')).toMatch(/reading 4 bytes at 0x08000f00/)
+    expect(gic('ldrb w0, [x2]')).toMatch(/reading 1 bytes? at 0x08010000/)
+    expect(gic('mov w0, #0x200\nstr w0, [x2]')).toMatch(/does not have this part/)
+    expect(gic('ldr x0, [x1]')).toMatch(/32 bits. Use a w register/)
+    expect(gic('ldr w0, [x1, #2]!')).toMatch(/multiple of 4/)
+    expect(message('ldr x1, =0x08000000\nldr w0, [x1]')).toMatch(/nothing is mapped at 0x08000000/)
+    expect(error('msr cntvct_el0, x0')).toBeTruthy()
+  })
+  it('has the counter in all programs, and the timer at EL1', () => {
+    const m = run('mrs x0, cntvct_el0\nmrs x1, cntvct_el0\nmrs x2, cntfrq_el0\nret')
+    expect([m.privileged, m.x[1] - m.x[0], m.x[2]]).toEqual([false, 1n, 62500000n])
+    expect(load('mrs x0, cntv_ctl_el0').privileged).toBe(true)
+  })
+  it('says what timers and interrupts do', () => {
+    expect([null, 0, 1, 1234].map(explainTimer)).toEqual(['off', 'has fired', 'fires in 1 count', 'fires in 1,234 counts'])
+    expect([explainInterrupts(false, 1023, []), explainInterrupts(true, 1023, []), explainInterrupts(true, 27, []), explainInterrupts(true, 3, [33])]).toEqual(['the controller is off', 'none waits', '27 (virtual timer) waits', 'handling 33 (serial port); 3 waits'])
   })
   it('steps back at most 20,000 instructions', () => {
     const m = load('mov x0, #30000\n1: subs x0, x0, #1\nb.ne 1b\nret')

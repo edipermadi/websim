@@ -843,6 +843,320 @@ user_stack_end:
 `,
   },
   {
+    id: 'time-sharing', title: 'Time sharing with a timer', output: '1a2b3c4d5e\n',
+    source: `// Two programs run in turn, although neither ever gives up the CPU. A timer interrupts them.
+// They wait for each other in loops, so without the interrupts the first would wait forever.
+
+        .equ    SLICE, 5000             // counts of the timer until the other one gets its turn
+        .equ    CALL_END, 0
+        .equ    CALL_PRINT, 1           // x0 = character
+
+        // A frame has all that a program needs to continue: x0 to x30, elr, spsr and sp.
+        .equ    FRAME, 272
+
+        .text
+        .global _start
+_start:
+        ldr     x0, =vectors
+        msr     vbar_el1, x0
+
+        ldr     x1, =0x08000000         // interrupt controller: the distributor
+        mov     w0, #1
+        str     w0, [x1]                // on
+        mov     w0, #1 << 27
+        str     w0, [x1, #0x100]        // allow number 27, the timer
+        ldr     x1, =0x08010000         // and its interface to the CPU
+        mov     w0, #0xff
+        str     w0, [x1, #4]            // every priority may pass
+        mov     w0, #1
+        str     w0, [x1]                // on
+
+        ldr     x0, =frame_1            // two programs that have not started yet
+        ldr     x1, =program_1
+        ldr     x2, =user_stack_1
+        bl      make_frame
+        ldr     x0, =frame_2
+        ldr     x1, =program_2
+        ldr     x2, =user_stack_2
+        bl      make_frame
+
+        mov     x0, #SLICE
+        msr     cntv_tval_el0, x0       // the timer fires after so many counts
+        mov     x0, #1
+        msr     cntv_ctl_el0, x0        // on
+        ldr     x0, =frame_1
+        mov     sp, x0
+        b       continue                // interrupts are on as soon as it runs
+
+// x0 = frame, x1 = where the program starts, x2 = its stack. The rest of the frame is 0.
+make_frame:
+        str     x1, [x0, #248]
+        str     x2, [x0, #264]
+        ret
+
+// ---- exceptions: each program has a stack in the kernel, where its frame is ----
+
+        .macro  save
+        sub     sp, sp, #FRAME
+        stp     x0, x1, [sp]
+        stp     x2, x3, [sp, #16]
+        stp     x4, x5, [sp, #32]
+        stp     x6, x7, [sp, #48]
+        stp     x8, x9, [sp, #64]
+        stp     x10, x11, [sp, #80]
+        stp     x12, x13, [sp, #96]
+        stp     x14, x15, [sp, #112]
+        stp     x16, x17, [sp, #128]
+        stp     x18, x19, [sp, #144]
+        stp     x20, x21, [sp, #160]
+        stp     x22, x23, [sp, #176]
+        stp     x24, x25, [sp, #192]
+        stp     x26, x27, [sp, #208]
+        stp     x28, x29, [sp, #224]
+        mrs     x0, elr_el1
+        mrs     x1, spsr_el1
+        mrs     x2, sp_el0
+        stp     x30, x0, [sp, #240]
+        stp     x1, x2, [sp, #256]
+        .endm
+
+timer:
+        save
+        ldr     x1, =0x08010000
+        ldr     w19, [x1, #0x0c]        // accept the interrupt: its number is 27
+        mov     x0, #SLICE
+        msr     cntv_tval_el0, x0       // the next one. This also ends the signal
+        str     w19, [x1, #0x10]        // finished
+        bl      switch
+        b       continue
+
+service:
+        save
+        mrs     x9, esr_el1
+        lsr     x9, x9, #26
+        cmp     x9, #0x15
+        b.ne    end                     // a fault ends the program, too
+        cmp     x8, #CALL_PRINT
+        b.ne    end
+        ldr     x0, [sp]                // the x0 of the program
+        ldr     x1, =0x09000000
+        str     w0, [x1]
+
+continue:                               // go on with the program whose frame is at sp
+        ldp     x30, x0, [sp, #240]
+        ldp     x1, x2, [sp, #256]
+        msr     elr_el1, x0
+        msr     spsr_el1, x1
+        msr     sp_el0, x2
+        ldp     x0, x1, [sp]
+        ldp     x2, x3, [sp, #16]
+        ldp     x4, x5, [sp, #32]
+        ldp     x6, x7, [sp, #48]
+        ldp     x8, x9, [sp, #64]
+        ldp     x10, x11, [sp, #80]
+        ldp     x12, x13, [sp, #96]
+        ldp     x14, x15, [sp, #112]
+        ldp     x16, x17, [sp, #128]
+        ldp     x18, x19, [sp, #144]
+        ldp     x20, x21, [sp, #160]
+        ldp     x22, x23, [sp, #176]
+        ldp     x24, x25, [sp, #192]
+        ldp     x26, x27, [sp, #208]
+        ldp     x28, x29, [sp, #224]
+        add     sp, sp, #FRAME
+        eret
+
+// change sp to the frame of the other program, if that still runs
+switch:
+        ldr     x9, =current
+        ldr     x10, [x9]
+        ldr     x11, =frames
+        mov     x12, sp
+        str     x12, [x11, x10, lsl #3]
+        eor     x10, x10, #1
+        ldr     x12, [x11, x10, lsl #3]
+        cbz     x12, 1f
+        str     x10, [x9]
+        mov     sp, x12
+1:      ret
+
+end:
+        ldr     x0, =running
+        ldr     x1, [x0]
+        subs    x1, x1, #1
+        str     x1, [x0]
+        b.eq    finished
+        bl      switch
+        ldr     x10, [x9]               // forget the one that ended
+        eor     x10, x10, #1
+        str     xzr, [x11, x10, lsl #3]
+        b       continue
+finished:
+        mov     w0, #'\\n'
+        ldr     x1, =0x09000000
+        str     w0, [x1]
+        mov     w0, #0x20               // semihosting: end with the code in this block
+        ldr     x1, =exit_block
+        hlt     #0xf000
+
+        .balign 2048
+vectors:
+        .rept   8                       // from the kernel itself: a mistake in here
+        b       .
+        .balign 128
+        .endr
+        b       service                 // svc and faults from EL0
+        .balign 128
+        b       timer                   // interrupts from EL0
+        .balign 128
+        .rept   6
+        b       .
+        .balign 128
+        .endr
+
+// ---- the programs. "turn" says whose turn it is to print. ----
+
+program_1:                              // 1 to 5
+        ldr     x19, =turn
+        mov     x20, #'1'
+1:      ldr     x0, [x19]
+        cbnz    x0, 1b                  // wait, without telling anybody
+        mov     x0, x20
+        mov     x8, #CALL_PRINT
+        svc     #0
+        mov     x0, #1
+        str     x0, [x19]
+        add     x20, x20, #1
+        cmp     x20, #'5'
+        b.ls    1b
+        mov     x8, #CALL_END
+        svc     #0
+
+program_2:                              // a to e
+        ldr     x19, =turn
+        mov     x20, #'a'
+1:      ldr     x0, [x19]
+        cbz     x0, 1b
+        mov     x0, x20
+        mov     x8, #CALL_PRINT
+        svc     #0
+        str     xzr, [x19]
+        add     x20, x20, #1
+        cmp     x20, #'e'
+        b.ls    1b
+        mov     x8, #CALL_END
+        svc     #0
+
+        .data
+        .balign 8
+frames: .xword  frame_1, frame_2        // 0 when a program has ended
+current: .xword 0
+running: .xword 2
+turn:   .xword  0
+exit_block: .xword 0x20026, 0           // a normal end, with code 0
+
+        .bss
+        .balign 16
+        .space  256
+frame_1: .space FRAME                   // the end of its kernel stack
+        .space  256
+frame_2: .space FRAME
+        .space  256
+user_stack_1:
+        .space  256
+user_stack_2:
+`,
+  },
+  {
+    id: 'keyboard', title: 'Interrupts from the keyboard', input: 'Good morning, 7!\n', output: 'Type a line: GOOD MORNING, 7!\n',
+    source: `// The keyboard interrupts the program, which sleeps until then. Type a line, and it comes back in capitals.
+
+        .equ    SERIAL, 0x09000000
+
+        .text
+        .global _start
+_start:
+        ldr     x0, =vectors
+        msr     vbar_el1, x0
+        ldr     x0, =question
+        bl      print
+
+        ldr     x1, =0x08000000         // interrupt controller: the distributor
+        mov     w0, #1
+        str     w0, [x1]                // on
+        mov     w0, #1 << (33 - 32)
+        str     w0, [x1, #0x104]        // allow number 33, the serial port
+        ldr     x1, =0x08010000         // and its interface to the CPU
+        mov     w0, #0xff
+        str     w0, [x1, #4]            // every priority may pass
+        mov     w0, #1
+        str     w0, [x1]                // on
+        ldr     x1, =SERIAL
+        mov     w0, #0x10
+        str     w0, [x1, #0x38]         // interrupt when a character arrives
+
+sleep:
+        wfi                             // ends when an interrupt waits, although it is masked
+        msr     daifclr, #2             // now it comes
+        isb
+        msr     daifset, #2             // so none can come between here and wfi
+        ldr     x0, =finished
+        ldr     w0, [x0]
+        cbz     w0, sleep
+
+        mov     w0, #0x20               // semihosting: end with the code in this block
+        ldr     x1, =exit_block
+        hlt     #0xf000
+
+keyboard:
+        stp     x0, x1, [sp, #-32]!
+        stp     x2, x3, [sp, #16]
+        ldr     x1, =0x08010000
+        ldr     w3, [x1, #0x0c]         // accept: w3 is the number of the interrupt
+        ldr     x1, =SERIAL
+1:      ldr     w0, [x1, #0x18]
+        tbnz    w0, #4, 3f              // nothing left
+        ldr     w0, [x1]
+        cmp     w0, #'\\n'
+        b.ne    2f
+        ldr     x2, =finished
+        str     w0, [x2]
+2:      sub     w2, w0, #'a'
+        cmp     w2, #26
+        b.hs    4f
+        sub     w0, w0, #32             // a small letter
+4:      str     w0, [x1]
+        b       1b
+3:      ldr     x1, =0x08010000
+        str     w3, [x1, #0x10]         // finished with this interrupt
+        ldp     x2, x3, [sp, #16]
+        ldp     x0, x1, [sp], #32
+        eret
+
+// print the string at x0
+print:
+        ldr     x1, =SERIAL
+1:      ldrb    w2, [x0], #1
+        cbz     w2, 2f
+        str     w2, [x1]
+        b       1b
+2:      ret
+
+        .balign 2048
+vectors:
+        .space  0x280
+        b       keyboard                // an interrupt during EL1
+
+        .section .rodata
+question: .asciz "Type a line: "
+
+        .data
+        .balign 8
+exit_block: .xword 0x20026, 0           // a normal end, with code 0
+finished: .word 0
+`,
+  },
+  {
     id: 'float', title: 'Floating point: mean and deviation', output: 'mean 5\ndeviation 2\n',
     source: `// The mean and standard deviation of eight numbers, in double precision.
 // Choose "Floating point and vectors" above the registers to watch d0-d31.

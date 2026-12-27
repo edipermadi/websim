@@ -167,7 +167,9 @@ table1:
 table2:
         .fill   2, 8, 0                 // nothing at 0, to catch null pointers
         .quad   table3_code + 3         // 0x00400000
-        .fill   69, 8, 0
+        .fill   61, 8, 0
+        .quad   table3_gic + 3          // 0x08000000
+        .fill   7, 8, 0
         .quad   table3_uart + 3         // 0x09000000
         .fill   183, 8, 0
         .quad   table3_data + 3         // 0x20000000
@@ -181,6 +183,12 @@ table3_data:                            // data and stack, and the memory of the
         pages   0x40400000, 32, 0x703 + USER
 table3_uart:                            // the serial port: not for EL0, and never code
         pages   0x09000000, 1, 0x60000000000407
+
+table3_gic:                             // the two parts of the interrupt controller
+        .quad   0x08000000 + 0x60000000000407
+        .fill   15, 8, 0
+        .quad   0x08010000 + 0x60000000000407
+        .fill   495, 8, 0
 
         .space  16384
 exception_stack:

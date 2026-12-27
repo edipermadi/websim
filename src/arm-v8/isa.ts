@@ -10,12 +10,13 @@ export const BARRIERS: Record<string, number> = { oshld: 1, oshst: 2, osh: 3, ns
 export const PREFETCHES: string[] = ['pld', 'pli', 'pst'].flatMap((t) => ['l1', 'l2', 'l3', ''].flatMap((l) => ['keep', 'strm'].map((p) => (l ? t + l + p : ''))))
 /** System registers by op0, op1, CRn, CRm and op2, packed as in the instruction. */
 export const SYSTEM_REGISTERS: Record<string, number> = { nzcv: 0xda10, tpidr_el0: 0xde82, tpidrro_el0: 0xde83, fpcr: 0xda20, fpsr: 0xda21,
-  currentel: 0xc212, daif: 0xda11, spsel: 0xc210, sp_el0: 0xc208, vbar_el1: 0xc600, elr_el1: 0xc201, spsr_el1: 0xc200, esr_el1: 0xc290, far_el1: 0xc300, tpidr_el1: 0xc684, mpidr_el1: 0xc005 }
-export const READ_ONLY = ['tpidrro_el0', 'currentel', 'mpidr_el1']
+  currentel: 0xc212, daif: 0xda11, spsel: 0xc210, sp_el0: 0xc208, vbar_el1: 0xc600, elr_el1: 0xc201, spsr_el1: 0xc200, esr_el1: 0xc290, far_el1: 0xc300, tpidr_el1: 0xc684, mpidr_el1: 0xc005,
+  isr_el1: 0xc608, cntfrq_el0: 0xdf00, cntvct_el0: 0xdf02, cntv_tval_el0: 0xdf18, cntv_ctl_el0: 0xdf19, cntv_cval_el0: 0xdf1a, cntpct_el0: 0xdf01, cntp_tval_el0: 0xdf10, cntp_ctl_el0: 0xdf11, cntp_cval_el0: 0xdf12, cntkctl_el1: 0xc708 }
+export const READ_ONLY = ['tpidrro_el0', 'currentel', 'mpidr_el1', 'isr_el1', 'cntfrq_el0', 'cntvct_el0', 'cntpct_el0']
 /** Parts of the processor state that msr can set to a constant: op1 and op2 of the instruction. */
 export const STATE_FIELDS: Record<string, [op1: number, op2: number]> = { spsel: [0, 5], daifset: [3, 6], daifclr: [3, 7] }
 /** Whether a program with this instruction is meant to start at EL1. */
-export const isPrivileged = (i: Instr): boolean => i.kind === 'eret' || i.kind === 'pstate' || (i.kind === 'sysreg' && (((i.imm >> 11) & 7) === 0 || i.imm === SYSTEM_REGISTERS.daif))
+export const isPrivileged = (i: Instr): boolean => i.kind === 'eret' || i.kind === 'pstate' || (i.kind === 'sysreg' && (((i.imm >> 11) & 7) === 0 || i.imm === SYSTEM_REGISTERS.daif || (i.imm >= SYSTEM_REGISTERS.cntp_tval_el0 && i.imm <= SYSTEM_REGISTERS.cntv_cval_el0)))
 
 /** What the atomic instructions do to memory, by opc. */
 export const ATOMICS = ['ldadd', 'ldclr', 'ldeor', 'ldset', 'ldsmax', 'ldsmin', 'ldumax', 'ldumin']

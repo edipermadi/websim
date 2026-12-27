@@ -72,7 +72,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     cbz: 'Branch if the register is zero', cbnz: 'Branch if the register is not zero', tbz: 'Branch if one bit is 0', tbnz: 'Branch if one bit is 1',
   } },
   { title: 'System', entries: {
-    svc: 'Call the system for a service', brk: 'Stop at a breakpoint', hlt: 'Call the debugger: hlt #0xf000 is semihosting', udf: 'Always undefined', nop: 'Do nothing', 'yield, wfe, wfi, sev, sevl, hint': 'Hints for the processor; no effect here',
+    svc: 'Call the system for a service', brk: 'Stop at a breakpoint', hlt: 'Call the debugger: hlt #0xf000 is semihosting', udf: 'Always undefined', nop: 'Do nothing', 'yield, wfe, wfi, sev, sevl, hint': 'Hints for the processor. Only wfi has an effect here: in programs for EL1, it waits for an interrupt',
     mrs: 'Read a system register, such as nzcv or, at EL1, esr_el1', msr: 'Write a system register, or a constant to daifset, daifclr or spsel', eret: 'Return from an exception: continue at elr_el1 with the state in spsr_el1',
   } },
 ]

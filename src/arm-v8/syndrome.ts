@@ -1,3 +1,5 @@
+import { IRQ, NOTHING } from './gic'
+
 /** What esr_el1 and spsr_el1 say, in words. */
 const CLASSES: Record<number, string> = {
   0x00: 'undefined instruction', 0x15: 'svc', 0x18: 'system register that EL0 may not use', 0x20: 'no instruction can be fetched, from EL0', 0x21: 'no instruction can be fetched, from EL1',
@@ -23,4 +25,13 @@ export function explainStatus(spsr: bigint): string {
   const v = Number(spsr & 0xffffffffn)
   const level = { 0: 'EL0', 4: 'EL1 with sp_el0', 5: 'EL1' }[v & 31]
   return level ? `eret goes to ${level}, ${explainMasks(v & 0x3c0)}` : `eret cannot use mode ${v & 31}`
+}
+
+const SOURCES: Record<number, string> = { [IRQ.timer]: 'virtual timer', [IRQ.physical]: 'physical timer', [IRQ.uart]: 'serial port' }
+const irq = (n: number) => (SOURCES[n] ? `${n} (${SOURCES[n]})` : String(n))
+/** Counts until the next timer fires. */
+export const explainTimer = (left: number | null): string => (left === null ? 'off' : left ? `fires in ${left.toLocaleString('en')} count${left > 1 ? 's' : ''}` : 'has fired')
+export function explainInterrupts(on: boolean, waiting: number, active: number[]): string {
+  if (!on) return 'the controller is off'
+  return [active.length ? `handling ${active.map(irq).join(', ')}` : '', waiting === NOTHING ? '' : `${irq(waiting)} waits`].filter(Boolean).join('; ') || 'none waits'
 }

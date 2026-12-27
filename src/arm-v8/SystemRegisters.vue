@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import RegisterCell from '../components/RegisterCell.vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex64, type Machine } from './machine'
-import { explainMasks, explainStatus, explainSyndrome } from './syndrome'
+import { explainInterrupts, explainMasks, explainStatus, explainSyndrome, explainTimer } from './syndrome'
 
 const emit = defineEmits<{ inspect: [address: number] }>()
 const { machine, tick, previous } = useSimulator<Machine>()
@@ -22,11 +22,13 @@ const regs = computed(() => {
 })
 const notes = computed(() => {
   void tick.value
-  const s = machine.system
+  const s = machine.system, left = machine.untilTimer, { waiting, active } = machine.interrupts
+  const used = left !== null || machine.gic.on
   return [
     ['Now', `EL${s.el}${s.el && !s.spsel ? ' with sp_el0' : ''}, ${explainMasks(s.daif)}`],
     ['spsr_el1', explainStatus(s.spsr)],
     ['esr_el1', explainSyndrome(s.esr) || 'no exception yet'],
+    ...(used ? [['Timer', explainTimer(left)], ['Interrupts', explainInterrupts(machine.gic.on, waiting, active)]] : []),
   ]
 })
 </script>

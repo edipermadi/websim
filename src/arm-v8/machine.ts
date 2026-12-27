@@ -3,6 +3,7 @@ import { hex } from '../core/bits'
 import { Uart, UART_STATE } from '../core/uart'
 import { formatFloat } from '../core/vfp'
 import { ATOMICS, SYSTEM_REGISTERS, decode, systemRegister, type Instr } from './isa'
+import { Gic, IRQ, MASK_FIQ, NoRegister, type Lines } from './gic'
 import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, libcAddress, libcImage, libcName } from './libc'
 import { VectorUnit, type Host } from './vector-unit'
 
@@ -29,6 +30,10 @@ class Fault extends Error {
 }
 const UNDEFINED: Cause = { ec: CLASS.undefined, iss: 0 }
 const WRITES = 0x40, ALIGNMENT = 0x21, PERMISSION = 0x0f
+/** Counts per second of the timer, as in QEMU. Here each instruction is one count. */
+export const TIMER_HZ = 62500000
+/** Waiting for longer than this is waiting forever. */
+const FOREVER = 2 ** 52
 /** Stops an instruction that needs input which has not arrived. It runs again later. */
 class NeedsInput extends Error {}
 
@@ -41,7 +46,9 @@ export interface Image {
   /** Has instructions for EL1, and starts there. */
   privileged: boolean
 }
-/** The state that belongs to exceptions. It is replaced as a whole when it changes. */
+/** One of the two timers. It compares the counter with a value. */
+export interface Timer { control: number; compare: bigint }
+/** The state that belongs to exceptions and timers. It is replaced as a whole when it changes. */
 export interface System {
   el: 0 | 1
   /** Whether EL1 uses its own stack pointer. */
@@ -56,14 +63,20 @@ export interface System {
   esr: bigint
   far: bigint
   tpidr: bigint
+  /** Counts that wfi has skipped, since nothing happens in them. */
+  skipped: number
+  /** The virtual timer, cntv, and the physical one, cntp. */
+  timers: readonly [Timer, Timer]
+  /** cntkctl_el1: what EL0 may use of the timers. */
+  access: number
 }
 /** What vbar_el1 holds at the start: the vectors of the start code in QEMU. As long as they are in use, the simulator answers svc and stops at faults. */
 export const FIRST_VECTORS = 0x40080800n
 const MASKED = 0x3c0
-const START: System = { el: 0, spsel: 0, daif: 0, stacks: [0n, 0n], vbar: FIRST_VECTORS, elr: 0n, spsr: 0n, esr: 0n, far: 0n, tpidr: 0n }
+const START: System = { el: 0, spsel: 0, daif: 0, stacks: [0n, 0n], vbar: FIRST_VECTORS, elr: 0n, spsr: 0n, esr: 0n, far: 0n, tpidr: 0n, skipped: 0, timers: [{ control: 0, compare: 0n }, { control: 0, compare: 0n }], access: 0 }
 /** The system registers that hold a value of this state. */
 const HELD: Record<number, 'vbar' | 'elr' | 'spsr' | 'esr' | 'far' | 'tpidr'> = Object.fromEntries((['vbar', 'elr', 'spsr', 'esr', 'far', 'tpidr'] as const).map((k) => [SYSTEM_REGISTERS[`${k}_el1`], k]))
-interface Undo { pc: number; nzcv: number; system: System; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number; vectors: BigUint64Array | null; uart: Uint32Array | null }
+interface Undo { pc: number; nzcv: number; system: System; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number; vectors: BigUint64Array | null; uart: Uint32Array | null; gic: Uint32Array | null }
 /** What the last exclusive load has reserved. */
 interface Monitor { address: number; size: number }
 const NONE: MemWrite[] = []
@@ -127,6 +140,8 @@ export class Machine implements CoreMachine, Host {
   private readonly uart = new Uart(this.uartState)
   /** The state of the serial port before an instruction that changes it. */
   private savedUart: Uint32Array | null = null
+  readonly gic = new Gic()
+  private savedGic: Uint32Array | null = null
 
   get sp(): number { return Number(this.x[SP]) }
   /** Where the program returns to. With the C library that is exit, as after the start code of a C program. */
@@ -155,6 +170,7 @@ export class Machine implements CoreMachine, Host {
       this.ram.set(data, RAM_SIZE)
     }
     this.uart.reset('virt')
+    this.gic.reset()
     this.cache = []
     this.x.fill(0n)
     this.x[LR] = BigInt(this.returnAddress)
@@ -181,22 +197,29 @@ export class Machine implements CoreMachine, Host {
     this.stopped = null
     const { pc } = this
     this.writes = NONE
-    this.savedUart = null
+    this.savedUart = this.savedGic = null
     this.asUser = false
-    const undo: Undo = { pc, nzcv: this.nzcv, system: this.system, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length, vectors: null, uart: null }
+    const undo: Undo = { pc, nzcv: this.nzcv, system: this.system, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length, vectors: null, uart: null, gic: null }
     const slot = this.executed % HISTORY
     try {
       this.saved.set(this.x, 32 * slot)
+      if (this.privileged && this.gic.on && this.interrupt(pc)) { this.lastWrites = NONE; this.commit(undo); return true }
       const i = this.fetch(pc)
       this.next = pc + 4
       if (i.kind === 'vector' || i.kind[0] === 'f' || i.kind === 'sysreg') undo.vectors = this.vectors.save()
       this.execute(i, pc)
       undo.writes = this.lastWrites = this.writes
       undo.uart = this.savedUart
+      undo.gic = this.savedGic
       if (this.libc && this.inLibrary(this.next) && !this.inLibrary(pc)) this.libraryCall = { from: pc, to: this.next }
       this.commit(undo)
       const halt = this.stopped as StopReason | null
-      if (!halt && this.next === pc) this.stopped = { kind: 'loop', message: 'Reached a branch to itself (idle loop).' }
+      if (!halt && this.next === pc) {
+        // Only an interrupt can end this. The time until then has no effect, so it is skipped.
+        const wait = this.idle(false)
+        if (wait === 'input') this.stopped = { kind: 'input', message: 'Waiting for input.' }
+        else if (wait === 'never') this.stopped = { kind: 'loop', message: 'Reached a branch to itself (idle loop).' }
+      }
       if (!halt && this.next === RETURN_ADDRESS && !this.user) this.stopped = { kind: 'exit', message: `Program returned. x0 = ${BigInt.asIntN(64, this.x[0])}` }
     } catch (e) {
       if (e instanceof NeedsInput) {
@@ -237,6 +260,7 @@ export class Machine implements CoreMachine, Host {
     this.system = u.system
     if (u.vectors) this.vectors.restore(u.vectors)
     if (u.uart) this.uartState.set(u.uart)
+    if (u.gic) this.gic.restore(u.gic)
     this.thread = u.thread
     this.monitor = u.monitor
     for (let k = u.writes.length - 1; k >= 0; k--) this.ram.set(u.writes[k].old, u.writes[k].address - RAM_BASE)
@@ -276,6 +300,61 @@ export class Machine implements CoreMachine, Host {
     this.switchTo(1, 1, { ...this.describe(c, back), daif: MASKED })
     this.next = Number(vbar) + (el ? spsel * 0x200 : 0x400)
   }
+  /** The counter of both timers. */
+  get count(): number { return this.executed + this.system.skipped }
+  /** What control reads as: bit 2 tells that the time has come. */
+  private timerState({ control, compare }: Timer): number { return control & 1 && this.count >= compare ? control | 4 : control }
+  /** The signals that reach the interrupt controller. */
+  private get lines(): Lines {
+    const [virtual, physical] = this.system.timers
+    return [(this.timerState(virtual) === 5 ? 1 << IRQ.timer : 0) | (this.timerState(physical) === 5 ? 1 << IRQ.physical : 0), this.uart.interrupts ? 2 : 0]
+  }
+  /** What waits to interrupt the CPU, for the page. */
+  get interrupts(): { waiting: number; active: number[] } { return { waiting: this.gic.waiting(this.lines), active: this.gic.active } }
+  /** Counts until the next timer fires, or null if none will. */
+  get untilTimer(): number | null {
+    const left = this.system.timers.filter((t) => (t.control & 3) === 1).map((t) => (t.compare > this.count + FOREVER ? Infinity : Math.max(0, Number(t.compare) - this.count)))
+    const least = Math.min(...left)
+    return least < Infinity ? least : null
+  }
+  /** Takes an interrupt that is not masked, before the instruction at pc. */
+  private interrupt(pc: number): boolean {
+    const { daif, el, spsel, vbar } = this.system
+    const kind = this.gic.signal(this.lines)
+    if (!kind || daif & kind) return false
+    if (!this.handles) throw new Fault('An interrupt has arrived, but nothing handles it. Put the address of a vector table into vbar_el1 first')
+    this.switchTo(1, 1, { elr: this.exact(pc), spsr: this.status, daif: MASKED })
+    this.next = Number(vbar) + (el ? spsel * 0x200 : 0x400) + (kind === MASK_FIQ ? 0x100 : 0x80)
+    return true
+  }
+  /** Waits for an interrupt: goes to the time when the next one comes. wfi also ends for one that daif masks. */
+  private idle(alsoMasked: boolean): 'ready' | 'input' | 'never' {
+    if (!this.privileged || !this.gic.on) return 'never'
+    const reaches = ([a, b]: Lines) => { const kind = this.gic.signal([a, b]); return kind !== 0 && (alsoMasked || !(this.system.daif & kind)) }
+    const [low, high] = this.lines
+    if (reaches([low, high])) return 'ready'
+    const { timers, skipped } = this.system, now = this.count
+    const times = timers.flatMap(({ control, compare }, k) => ((control & 3) === 1 && compare > now && compare < now + FOREVER && reaches([low | (1 << (k ? IRQ.physical : IRQ.timer)), high]) ? [Number(compare)] : []))
+    if (times.length) { this.system = { ...this.system, skipped: skipped + Math.min(...times) - now }; return 'ready' }
+    return this.uart.inputInterrupts && reaches([low, high | 2]) ? 'input' : 'never'
+  }
+  /** The timer registers. */
+  private timerRegister(n: number, name: string, read: boolean, t: number): void {
+    const s = this.system
+    const which = (n >> 3) & 3
+    if (this.user) {
+      // Bits of cntkctl_el1: 0 and 1 for the counters, 8 and 9 for the timers.
+      const needed = name === 'cntfrq_el0' ? 3 : name === 'cntpct_el0' ? 1 : name === 'cntvct_el0' ? 2 : which === 3 ? 0x100 : 0x200
+      if (!(s.access & needed)) this.trapRegister(name, n, t, read)
+    }
+    if (!which && !read) throw new Fault(`Undefined instruction: msr cannot change ${name}`, UNDEFINED)
+    if (!which) { this.set(t, true, BigInt(name === 'cntfrq_el0' ? TIMER_HZ : this.count)); return }
+    const k = which === 3 ? 0 : 1, timer = s.timers[k], v = this.get(t, true)
+    const field = n & 3
+    if (read) { this.set(t, true, field === 0 ? BigInt.asUintN(32, timer.compare - BigInt(this.count)) : field === 1 ? BigInt(this.timerState(timer)) : timer.compare); return }
+    const changed: Timer = field === 1 ? { ...timer, control: Number(v & 3n) } : { ...timer, compare: field === 2 ? v : BigInt.asUintN(64, BigInt(this.count) + BigInt.asIntN(32, v)) }
+    this.system = { ...s, timers: k ? [s.timers[0], changed] : [changed, s.timers[1]] }
+  }
   /** The registers after the start code has answered an exception. It uses them itself. */
   private answered(c: Cause, pc: number): void { if (this.privileged) this.system = { ...this.system, ...this.describe(c, BigInt(pc + 4)) } }
 
@@ -303,8 +382,9 @@ export class Machine implements CoreMachine, Host {
     // Clearing memory by cache lines (dc zva) is not allowed here; the C library asks.
     if (read && n === DCZID) { this.set(t, true, 16n); return }
     const name = systemRegister(n)
+    if (n >= SYSTEM_REGISTERS.cntfrq_el0 && n <= SYSTEM_REGISTERS.cntv_cval_el0) { if (this.privileged || n <= SYSTEM_REGISTERS.cntvct_el0) { this.timerRegister(n, name, read, t); return } }
     if (this.user) {
-      if (n === DAIF) this.trap(name, 3, 3, 1, 4, 2, t, read)
+      if (n === DAIF) this.trapRegister(name, n, t, read)
       if (((n >> 11) & 7) === 0) throw new Fault(`Undefined instruction: ${i.op} cannot use ${name} at EL0`, UNDEFINED)
     }
     if (this.system.el) {
@@ -318,6 +398,8 @@ export class Machine implements CoreMachine, Host {
       switch (name) {
         case 'currentel': if (read) { this.set(t, true, 4n); return } break
         case 'mpidr_el1': if (read) { this.set(t, true, 0x80000000n); return } break
+        case 'isr_el1': if (read) { this.set(t, true, BigInt(this.gic.signal(this.lines))); return } break
+        case 'cntkctl_el1': if (read) this.set(t, true, BigInt(s.access)); else this.system = { ...s, access: Number(get() & 0x3ffn) }; return
         case 'daif': if (read) this.set(t, true, BigInt(s.daif)); else this.system = { ...s, daif: Number(get() & 0x3c0n) }; return
         case 'spsel': if (read) this.set(t, true, BigInt(s.spsel)); else this.switchTo(1, get() & 1n ? 1 : 0); return
         case 'sp_el0':
@@ -339,6 +421,7 @@ export class Machine implements CoreMachine, Host {
     if (op1 === 0) this.switchTo(1, CRm ? 1 : 0)
     else this.system = { ...this.system, daif: op2 === 6 ? daif | (CRm << 6) : daif & ~(CRm << 6) }
   }
+  private trapRegister(name: string, n: number, t: number, read: boolean): never { this.trap(name, n >> 14, (n >> 11) & 7, n & 7, (n >> 7) & 15, (n >> 3) & 15, t, read) }
   /** EL0 used something that EL1 has not allowed. */
   private trap(name: string, op0: number, op1: number, op2: number, CRn: number, CRm: number, t: number, read: boolean): never {
     throw new Fault(`EL0 cannot use ${name}. Only EL1 can`, { ec: CLASS.system, iss: (op0 << 20) | (op2 << 17) | (op1 << 14) | (CRn << 10) | (t << 5) | (CRm << 1) | (read ? 1 : 0) })
@@ -347,11 +430,12 @@ export class Machine implements CoreMachine, Host {
   private missing(address: bigint): number {
     if (address >> 39n) return 4
     if (address >> 30n) return address >> 30n === 1n ? 6 : 5
-    return [2n, 0x48n, 0x100n].includes(address >> 21n) ? 7 : 6
+    return [2n, 0x40n, 0x48n, 0x100n].includes(address >> 21n) ? 7 : 6
   }
   private dataAbort(message: string, address: bigint, iss: number): Fault { return new Fault(`Data abort: ${message}`, { ec: CLASS.data, iss, far: address }) }
-  private checkUart(address: bigint, iss: number): void {
-    if (this.user || (this.privileged && this.asUser)) throw this.dataAbort(`EL0 cannot use the serial port at ${at(address)}. Only EL1 can`, address, iss | PERMISSION)
+  private isDevice(address: number): boolean { return this.uart.has(address) || (this.privileged && this.gic.has(address)) }
+  private checkDevice(address: bigint, iss: number): void {
+    if (this.user || (this.privileged && this.asUser)) throw this.dataAbort(`EL0 cannot use the ${this.uart.has(Number(address)) ? 'serial port' : 'interrupt controller'} at ${at(address)}. Only EL1 can`, address, iss | PERMISSION)
   }
 
   // ---- memory -------------------------------------------------------------
@@ -365,10 +449,11 @@ export class Machine implements CoreMachine, Host {
   private read(address: bigint, size: number): bigint {
     const a = Number(address)
     if (this.uart.has(a)) {
-      this.checkUart(address, 0)
+      this.checkDevice(address, 0)
       if (this.uart.takes(a)) this.keepUart()
       return BigInt(this.uart.read(a, Math.min(size, 4)))
     }
+    if (this.privileged && this.gic.has(a)) return BigInt(this.controller(address, size, null))
     let v = 0n
     for (let k = size - 1; k >= 0; k--) {
       const b = this.peek(a + k)
@@ -381,11 +466,12 @@ export class Machine implements CoreMachine, Host {
   private write(address: bigint, size: number, value: bigint): void {
     const a = Number(address)
     if (this.uart.has(a)) {
-      this.checkUart(address, WRITES)
+      this.checkDevice(address, WRITES)
       this.keepUart()
       this.output += this.uart.write(a, Number(value & M32))
       return
     }
+    if (this.privileged && this.gic.has(a)) { this.controller(address, size, Number(value & M32)); return }
     this.checkWrite(address, size)
     const o = a - RAM_BASE
     this.writes = [{ address: a, old: this.ram.slice(o, o + size) }]
@@ -406,6 +492,24 @@ export class Machine implements CoreMachine, Host {
     return this.dataAbort(`nothing is mapped at ${at(address)}`, first, iss | this.missing(first))
   }
 
+  /** Reads or writes a register of the interrupt controller. */
+  private controller(address: bigint, size: number, value: number | null): number {
+    const a = Number(address), iss = value === null ? 0 : WRITES
+    this.checkDevice(address, iss)
+    if (a % size) throw this.dataAbort(`the interrupt controller needs an address that is a multiple of ${size}, but got ${at(address)}`, address, iss | ALIGNMENT)
+    if (size > 4) throw new Fault(`The registers of the interrupt controller have 32 bits. Use a w register for ${at(address)}`)
+    if (value !== null || this.gic.takes(a)) this.savedGic ??= this.gic.save()
+    try {
+      if (value === null) return this.gic.read(a, size, this.lines)
+      this.gic.write(a, size, value)
+      return 0
+    } catch (e) {
+      if (!(e instanceof NoRegister)) throw e
+      this.gic.restore(this.savedGic ?? this.gic.save())
+      throw new Fault(`The simulator does not have this part of the interrupt controller: ${value === null ? `reading ${size} byte${size > 1 ? 's' : ''} at ${at(address)}` : `0x${hex(value)} for ${at(address)}`}`)
+    }
+  }
+
   /** Keeps the state of the serial port before it changes, for undo. */
   private keepUart(): void { this.savedUart ??= this.uartState.slice() }
 
@@ -424,7 +528,7 @@ export class Machine implements CoreMachine, Host {
     const cached = o >= 0 && o < this.code.length ? this.cache[o / 4] : undefined
     if (cached) return cached
     if (o >= this.codeLength && o < CODE_SIZE) throw new Fault('Execution ran past the end of the program. End with an exit call (mov x8, #93 and svc #0), or return with ret')
-    if (this.peek(pc) === null) throw new Fault(`Instruction abort: nothing is mapped at ${at(this.exact(pc))}`, { ec: CLASS.fetch, iss: this.uart.has(pc) ? PERMISSION : this.missing(this.exact(pc)), far: this.exact(pc) })
+    if (this.peek(pc) === null) throw new Fault(`Instruction abort: nothing is mapped at ${at(this.exact(pc))}`, { ec: CLASS.fetch, iss: this.isDevice(pc) ? PERMISSION : this.missing(this.exact(pc)), far: this.exact(pc) })
     // Data can be executed, but it can also change, so only code is cached.
     const i = decode(this.word(pc))
     if (o >= 0 && o < this.code.length) this.cache[o / 4] = i
@@ -593,7 +697,15 @@ export class Machine implements CoreMachine, Host {
       case 'eret': this.exceptionReturn(); return
       case 'barrier': if (i.op === 'clrex') this.monitor = null; return
       // The library yields while it waits for the serial port.
-      case 'hint': if (i.op === 'yield' && this.uart.empty && this.inLibrary(pc)) throw new NeedsInput(); return
+      case 'hint':
+        if (i.op === 'yield' && this.uart.empty && this.inLibrary(pc) && this.idle(false) !== 'ready') throw new NeedsInput()
+        // Without EL1, wfi does nothing, as in a program under Linux.
+        if (i.op === 'wfi' && this.privileged) {
+          const wait = this.idle(true)
+          if (wait === 'input') throw new NeedsInput()
+          if (wait === 'never') this.stopped = { kind: 'loop', message: 'wfi waits for an interrupt, but none can arrive.' }
+        }
+        return
       case 'svc': {
         const cause = { ec: CLASS.svc, iss: i.imm }
         if (this.handles) { this.enter(cause, BigInt(pc + 4)); return }
