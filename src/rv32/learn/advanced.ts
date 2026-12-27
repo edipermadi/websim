@@ -128,7 +128,7 @@ export const ADVANCED: Unit[] = [
       '**Multiplication** needs care. The product counts units of 1/65536 of 1/65536, so shift it right by 16. But it has 64 bits. [[mulh]] gives the upper half and [[mul]] the lower one. The result is made from the middle:',
       demo('li t0, 0x18000          # 1.5\nli t1, 0x24000          # 2.25\nmulh t2, t0, t1         # upper half\nmul t3, t0, t1          # lower half\nslli t2, t2, 16\nsrli t3, t3, 16\nor a0, t2, t3           # a0 = 0x36000'),
       '`0x36000` is 3.375, as it should be.',
-      'The largest number is just below 32768, and the smallest step about 0.000015. If you need other limits, choose another place for the point. **Floating point** moves it by itself. It needs the F extension, or library functions that are much slower.',
+      'The largest number is just below 32768, and the smallest step about 0.000015. If you need other limits, choose another place for the point. **Floating point** moves it by itself, as you saw in the unit about it. But it needs the F extension, or library functions that are much slower.',
     ], [
       '**Smooth movement.** A figure in a game moves 1.25 dots per frame. The position is kept in 16.16, and only the whole part is used for drawing. After 10 frames it has moved by 12 dots, and the half is not lost:',
       demo('li s0, 0                # position\nli s1, 0x14000          # 1.25\nli s2, 10\n1:\nadd s0, s0, s1\naddi s2, s2, -1\nbnez s2, 1b\nsrai a0, s0, 16\nli a7, 1\necall                   # print 12'),
@@ -278,9 +278,9 @@ export const ADVANCED: Unit[] = [
     ], quiz: [
       ['Why does `ecall` not print anything here?', 'There is no operating system to answer it. The CPU jumps to the address for traps, and nothing useful is there.'],
     ], exercises: [] },
-    { id: 'next', title: 'Where to go from here', goal: 'Know what lies beyond RV32IM.', blocks: [
-      'You now know the whole of RV32IM. That is a good base, because RISC-V grows by adding **extensions**. What you learned stays valid in all of them. [[extensions|The reference]] has the list.',
-      { table: [['Name', 'Adds'], ['C', 'instructions of 16 bits for the most common cases. Code gets about a quarter smaller, and the assembler does it for you'], ['A', 'atomic instructions, for several cores that share data'], ['F, D', 'floating point, with registers of its own'], ['Zicsr', 'access to the control registers, for timers, interrupts and modes'], ['Zbb', 'bit tricks as instructions: counting bits, rotating, smaller and larger'], ['V', 'vectors: one instruction for many elements']] },
+    { id: 'next', title: 'Where to go from here', goal: 'Know what else there is.', blocks: [
+      'You now know the whole of RV32IM, and the extensions for floating point (F and D), bit manipulation (Zba, Zbb, Zbs and Zicond) and short instructions (C). RISC-V grows by adding such **extensions**. What you learned stays valid in all of them. [[extensions|The reference]] has the list.',
+      { table: [['Name', 'Adds'], ['A', 'atomic instructions, for several cores that share data'], ['Zicsr', 'all control registers, for timers, interrupts and modes. You have met those for floating point'], ['V', 'vectors: one instruction for many elements']] },
       '**64 bits.** RV64 is the same instruction set with wider registers. `ld` and `sd` load and store 8 bytes, and names with a `w` at the end, such as `addw`, calculate with 32 bits. Computers that run Linux use this version.',
       '**Things to do next:**',
       { list: ['Read the output of a compiler. Write a small C function and build it with `-O2 -S`. You can now follow every line.', 'Get a small board with a RISC-V microcontroller, and let a lamp blink without any library.', 'Take the interpreter from this course, and extend it until it runs a few RV32 instructions. You know all of their fields.', 'If you know ARM or want to, [[from-arm|compare the two]].'] },

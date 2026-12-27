@@ -12,10 +12,13 @@ export type Word = number | { to: number }
 export interface Case {
   /** The first four go in r0-r3, and numbers after that on the stack. RV32 has eight registers for them, a0-a7. */
   args: Arg[]
-  /** Single-precision numbers for s0, s1 and so on. */
+  /** Single-precision numbers for s0, s1 and so on. On RV32, for fa0, fa1 and so on. */
   floats?: number[]
-  /** The result in s0, which may differ by a rounding error. */
+  /** The result in s0, or fa0, which may differ by a rounding error. */
   float?: number
+  /** The same for double-precision numbers, on RV32 only. */
+  doubles?: number[]
+  double?: number
   /** The result in r0, or a0. */
   result?: number
   /** The result in r1, or a1, for 64-bit values. */

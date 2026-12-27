@@ -1,11 +1,13 @@
 import { hex } from '../../core/bits'
+import { formatFloat } from '../../core/vfp'
 import type { Case, Exercise, Report, Result, Trial } from '../../learn/types'
 import { bytesOf, describe, list, quote, unpack } from '../../learn/values'
 import { assemble, type Program } from '../assembler'
 import { RV32_BOOK } from '../book'
-import { REGISTERS } from '../isa'
+import { formatRegister, isBoxed, toNumber } from '../float'
+import { FLOATS, REGISTERS } from '../isa'
 import { Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from '../machine'
-import { IN_REGISTERS, junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
+import { IN_REGISTERS, floatRegisters, junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
 
 const MAX_STEPS = 200_000
 /** Arguments go in the upper half of RAM, away from .data and the stack. */
@@ -13,6 +15,7 @@ const ARGUMENTS = RAM_BASE + 0x8000
 const [SP, A0] = [2, 10]
 /** gp, tp and s0-s11, which a function must leave alone. */
 const KEPT = REGISTERS.flatMap((name, k) => (/^(gp|tp|s\d+)$/.test(name) ? [k] : []))
+const KEPT_FLOATS = FLOATS.flatMap((name, k) => (/^fs/.test(name) ? [k] : []))
 const machine = new Machine()
 
 /** Runs until the machine stops. Returns what went wrong, or '' if it ended normally. */
@@ -32,6 +35,7 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   m.load(program)
   // Registers that are not arguments hold junk, as they would in a real program.
   for (let k = 3; k < 32; k++) m.r[k] = junk(k)
+  m.f.set(floatRegisters(c))
   const onStack = c.args.slice(IN_REGISTERS) as number[]
   m.r[SP] = STACK_TOP - stackSpace(onStack.length)
   const memory = new DataView(m.ram.buffer)
@@ -50,7 +54,10 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   })
   m.pc = program.symbols.get(name)!
   const before = m.r.slice()
-  const call = `${name}(${c.args.map((a) => describe(a, !!x.hex)).join(', ')})`
+  const floatsBefore = m.f.slice()
+  const real = (v: number, single: boolean) => formatFloat(single ? Math.fround(v) : v, single)
+  const given = [...(c.floats ?? []).map((v) => real(v, true)), ...(c.doubles ?? []).map((v) => real(v, false))].map((v, k) => `fa${k} = ${v}`)
+  const call = `${name}(${[...c.args.map((a) => describe(a, !!x.hex)), ...given].join(', ')})`
   const fail = (text: string): Result => ({ ok: false, text: `${call}: ${text}` })
   const show = (v: number) => (x.hex ? `0x${hex(v)}` : String(v | 0))
 
@@ -63,6 +70,16 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
     const text = (lo: number, hi: number) => (long ? `a1 = ${show(hi)}, a0 = ${show(lo)}` : show(lo))
     if (m.r[A0] !== c.result >>> 0 || (long && m.r[A0 + 1] !== c.high! >>> 0)) return fail(`should return ${text(c.result, c.high ?? 0)}, but returned ${text(m.r[A0], m.r[A0 + 1])}.`)
     want.push(`returns ${text(c.result, c.high ?? 0)}`)
+  }
+  const number = c.float ?? c.double
+  if (number !== undefined) {
+    const single = c.float !== undefined
+    const got = m.f[A0]
+    const kind = single ? 'single' : 'double'
+    if (isBoxed(got) !== single) return fail(`should return fa0 = ${real(number, single)} in ${kind} precision, but fa0 holds ${formatRegister(got)} in ${single ? 'double' : 'single'} precision.`)
+    const wanted = single ? Math.fround(number) : number
+    if (!Object.is(toNumber(got), wanted) && !(Math.abs(toNumber(got) - number) <= Math.abs(number) * (single ? 1e-6 : 1e-14))) return fail(`should return fa0 = ${real(number, single)}, but returned ${formatRegister(got)}.`)
+    want.push(`returns fa0 = ${real(number, single)}`)
   }
   for (const [k, v] of Object.entries(c.after ?? {})) {
     const expected = bytesOf(v, 0)
@@ -78,6 +95,9 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
   if (m.r[SP] !== before[SP]) return fail(`sp moved by ${(m.r[SP] - before[SP]) | 0} bytes. Add back what you subtracted from it.`)
   const lost = KEPT.find((k) => m.r[k] !== before[k])
   if (lost !== undefined) return fail(`the result is right, but ${REGISTERS[lost]} was changed. A function must leave s0-s11, gp and tp as it found them; the a and t registers are free to use.`)
+  const lostFloat = KEPT_FLOATS.find((k) => m.f[k] !== floatsBefore[k])
+  if (lostFloat !== undefined) return fail(`the result is right, but ${FLOATS[lostFloat]} was changed. A function must leave fs0-fs11 as it found them; the fa and ft registers are free to use.`)
+  if (m.fcsr >> 5) return fail('the result is right, but the rounding mode in frm was changed. A function must put the old one back.')
   if (x.steps && executed > x.steps) return fail(`the result is right, but it took ${executed} instructions; the goal is ${x.steps} or fewer.`)
   return { ok: true, text: `${call} ${want.join(' and ')}${x.steps || x.steady ? `, in ${executed} instructions` : ''}` }
 }
@@ -129,6 +149,13 @@ export function check(x: Exercise, source: string): Report {
   for (const t of x.trials ?? []) {
     const r = checkTrial(program, t)
     results.push(r.ok ? r : { ...r, program: reproduceTrial(source, t) })
+  }
+  if (x.bytes && x.call) {
+    const from = program.symbols.get(x.call)!
+    // Up to the next label with a name, or the end of the code.
+    const to = Math.min(...[...program.symbols.values()].filter((a) => a > from))
+    const size = program.listing.filter((e) => e.kind === 'code' && e.line && e.address >= from && e.address < to).reduce((n, e) => n + e.size, 0)
+    results.push(size <= x.bytes ? { ok: true, text: `${size} bytes of code` } : { ok: false, text: `The function takes ${size} bytes; the goal is ${x.bytes} or fewer.` })
   }
   const used = instructions(source)
   for (const n of x.avoid ?? []) if (used.has(n)) results.push({ ok: false, text: `This exercise is about doing it without ${n}.` })

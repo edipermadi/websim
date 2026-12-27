@@ -12,6 +12,8 @@ export const layout = (code: string): string => code.split('\n').map((l) => {
 /** Prints a0 as a number, and ends the program. */
 export const PRINT = 'li a7, 1\necall                   # print a0'
 export const HEX = 'li a7, 34\necall                   # print a0 in hexadecimal'
+export const PRINT_FLOAT = 'li a7, 2\necall                   # print fa0'
+export const PRINT_DOUBLE = 'li a7, 3\necall                   # print fa0'
 export const END = 'li a7, 10\necall'
 
 interface Parts {
@@ -34,7 +36,7 @@ interface Parts {
   cases: Case[]
 }
 /** An exercise to write one function, with a small program that calls it. */
-export function task(p: Parts & Pick<Exercise, 'hex' | 'avoid' | 'needs' | 'steps' | 'steady'>): Exercise {
+export function task(p: Parts & Pick<Exercise, 'hex' | 'avoid' | 'needs' | 'steps' | 'steady' | 'bytes'>): Exercise {
   const { doc, sample, then = p.hex ? HEX : PRINT, begin = '# your code here\nret', body, extra, ...rest } = p
   const program = (code: string) => `${layout(`${sample ? `${sample}\n` : ''}call ${p.call}\n${then}\n${END}\n\n# ${doc}\n${p.call}:\n${code}${extra ? `\n\n${extra}` : ''}`)}\n`
   return { ...rest, starter: program(begin), solution: program(body) }

@@ -1,12 +1,25 @@
 import { hex } from '../../core/bits'
 import { setTrial, restore as restoreFrom } from '../../learn/reproduce'
 import type { Arg, Case, Exercise, Trial } from '../../learn/types'
+import { doubleBits, formatFloat, singleBits } from '../../core/vfp'
 import { assemble } from '../assembler'
-import { REGISTERS } from '../isa'
+import { box } from '../float'
+import { FLOATS, REGISTERS } from '../isa'
 import { layout } from './frame'
 
 /** What a register holds in a check unless it is an argument, as it would in a real program. */
 export const junk = (register: number) => 0xbad00000 + register * 0x1111
+const FA0 = 10
+/** Whether a function takes or returns floating-point numbers. */
+const usesFloats = (c: Case) => Boolean(c.floats || c.doubles || c.float !== undefined || c.double !== undefined)
+/** The contents of f0-f31 at the call. Those that are not arguments hold junk of the same precision, so that saving only half of a double is noticed. */
+export function floatRegisters(c: Case): bigint[] {
+  const wide = c.doubles !== undefined || c.double !== undefined
+  const f = FLOATS.map((_, k) => (wide ? doubleBits(-12345.678 - k) : box(singleBits(-12345.75 - k))))
+  c.floats?.forEach((v, k) => { f[FA0 + k] = box(singleBits(v)) })
+  c.doubles?.forEach((v, k) => { f[FA0 + k] = doubleBits(v) })
+  return f
+}
 /** The bytes for a number of words on the stack, which stays aligned to 16. */
 export const stackSpace = (words: number) => (4 * words + 15) & ~15
 /** Arguments that go in registers. */
@@ -41,6 +54,7 @@ export function reproduceCase(source: string, x: Exercise, c: Case, failure: str
     'unimp                   # stop here if your code has no return',
     '_start:',
     ...(space ? [`addi sp, sp, -${space}`] : []),
+    ...(usesFloats(c) ? ['la t6, check_floats     # floating-point registers', ...FLOATS.map((name, k) => `fld ${name}, ${8 * k}(t6)`)] : []),
     ...onStack.flatMap((v, k) => [`li t0, ${number(v)}`, `sw t0, ${4 * k}(sp)          # argument ${k + 1 + IN_REGISTERS}`]),
     'la t6, check_junk       # junk in all other registers',
     ...filled.map(({ name, k }) => `lw ${name}, ${4 * k}(t6)`),
@@ -55,6 +69,10 @@ export function reproduceCase(source: string, x: Exercise, c: Case, failure: str
     '.balign 4',
     'check_junk:',
     ...REGISTERS.map((_, k) => `.word 0x${hex(junk(k))}`),
+    ...(usesFloats(c) ? ['.balign 8', 'check_floats:', ...floatRegisters(c).map((bits, k) => {
+      const given = c.floats?.[k - FA0] ?? c.doubles?.[k - FA0]
+      return `.word 0x${hex(Number(bits & 0xffffffffn))}, 0x${hex(Number(bits >> 32n))}${given === undefined ? '' : `  # ${FLOATS[k]} = ${formatFloat(c.floats ? Math.fround(given) : given, !!c.floats)}`}`
+    })] : []),
     ...c.args.flatMap(data),
   ].join('\n'))}\n`)
 }

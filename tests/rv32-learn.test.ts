@@ -8,7 +8,9 @@ import type { Lesson } from '../src/learn/types'
 import { RV32 } from '../src/rv32/arch'
 import { assemble } from '../src/rv32/assembler'
 import { RV32_BOOK } from '../src/rv32/book'
-import { regNumber } from '../src/rv32/isa'
+import { floatRegisters } from '../src/rv32/learn/reproduce'
+import { isBoxed, toNumber } from '../src/rv32/float'
+import { floatNumber, regNumber } from '../src/rv32/isa'
 import { check } from '../src/rv32/learn/check'
 import { RV32_COURSE, UNITS } from '../src/rv32/learn/course'
 import { layout } from '../src/rv32/learn/frame'
@@ -71,8 +73,11 @@ describe('RV32 course', () => {
       for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) for (const line of source.split('\n')) { const w = /^\s+([a-z][\w.]*)/.exec(line); if (w) { used.add(RV32_BOOK.lookup(w[1])?.id ?? ''); named.add(w[1]) } }
       for (const t of blocksOf(l).flatMap(strings)) for (const x of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (x[1] ?? x[2]).match(/[a-z][a-z0-9.]*/g) ?? []) named.add(w)
     }
-    // The course is about RV32IM. The reference has more.
     const taught = RV32_BOOK.articles.filter((x) => !/^(Z|C |F |D )|\(/.test(x.since ?? ''))
+    // The extensions: every article is named, and all but some of the compressed instructions, which the assembler chooses, and rare ones are used.
+    const added = RV32_BOOK.articles.filter((x) => !taught.includes(x))
+    expect(added.filter((x) => !x.names.some((n) => named.has(n)) && !x.id.startsWith('c.')).map((x) => x.id)).toEqual([])
+    expect(added.filter((x) => /^Z(b|icond)|^F /.test(x.since ?? '') && !used.has(x.id)).map((x) => x.id)).toEqual([])
     expect(taught.map((x) => x.id).filter((id) => !used.has(id) && !onlyExplained.includes(id))).toEqual([])
     expect(taught.flatMap((x) => x.names).filter((n) => !named.has(n))).toEqual([])
   })
@@ -86,7 +91,7 @@ describe('RV32 course', () => {
     }
     for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) {
       const lines = source.split('\n')
-      const claims = lines.map((t) => /^[^#]*\S *# ([ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+))$/.exec(t))
+      const claims = lines.map((t) => /^[^#]*\S *# (f?[ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+(?:\.\d+)?))$/.exec(t))
       if (!claims.some(Boolean)) continue
       const seen = new Set<number>()
       run(source, (line) => {
@@ -94,7 +99,9 @@ describe('RV32 course', () => {
         if (!c || seen.has(line)) return
         seen.add(line)
         const v = c[2].startsWith('-') ? -c[2].slice(1) : +c[2]
-        expect(m.r[regNumber(c[1])], lines[line - 1].trim()).toBe(v >>> 0)
+        const f = m.f[floatNumber(c[1])]
+        if (f !== undefined) expect(toNumber(f), lines[line - 1].trim()).toBe(isBoxed(f) ? Math.fround(v) : v)
+        else expect(m.r[regNumber(c[1])], lines[line - 1].trim()).toBe(v >>> 0)
       })
       claims.forEach((c, k) => { if (c) expect(seen.has(k + 1), `never checked: ${lines[k].trim()}`).toBe(true) })
     }
@@ -124,9 +131,11 @@ describe('RV32 course', () => {
       const { program } = assemble(r.program!)
       m.load(program!)
       const stops: number[][] = []
-      for (let k = 0; k < 1000 && stops.length < 2 && m.stopped?.kind !== 'exit'; k++) { m.step(); if (m.stopped?.kind === 'breakpoint') { stops.push([...m.r]); m.stopped = null } }
+      let floats: bigint[] = []
+      for (let k = 0; k < 1000 && stops.length < 2 && m.stopped?.kind !== 'exit'; k++) { m.step(); if (m.stopped?.kind === 'breakpoint') { stops.push([...m.r]); floats = [...m.f]; m.stopped = null } }
       expect(stops.length, 'stops before the call and in the function').toBe(2)
       const r1 = stops[1]
+      if (c.floats || c.doubles || c.float !== undefined || c.double !== undefined) expect(floats).toEqual(floatRegisters(c))
       c.args.slice(0, 8).forEach((a, k) => { if (typeof a === 'number') expect(r1[10 + k]).toBe(a >>> 0) })
       const memory = new DataView(m.ram.buffer)
       c.args.slice(8).forEach((a, k) => expect(memory.getInt32(r1[2] - 0x20000000 + 4 * k, true)).toBe(a))
@@ -146,6 +155,15 @@ describe('RV32 course', () => {
     expect(altered('total', 'sw      a0, 0(t0)', 'nop')).toMatch(/total should be 84, but is 1/)
     expect(failure(check(exercise('same-secret'), exercise('same-secret').starter))).toMatch(/time depends on the data/)
     expect(failure(check(exercise('fast-sum'), exercise('fast-sum').starter))).toMatch(/the goal is 90 or fewer/)
+  })
+  it('explains what is wrong with floating-point numbers and with size', () => {
+    expect(altered('point-distance', 'fsqrt.s fa0, ft0', 'fsqrt.s ft1, ft0\n        fmv.s   fa0, ft0')).toMatch(/fa0 = 3, fa1 = 4\): should return fa0 = 5, but returned 25/)
+    expect(altered('dot-product', /ft1/g, 'fs1')).toMatch(/fs1 was changed/)
+    expect(altered('round-down', 'fcvt.w.s a0, fa0, rdn', 'fsrmi   2\n        fcvt.w.s a0, fa0')).toMatch(/rounding mode in frm was changed/)
+    expect(altered('mean-double', 'fdiv.d  fa0, fa0, ft1', 'fdiv.d  fa0, fa0, ft1\n        fcvt.s.d fa0, fa0')).toMatch(/in double precision, but fa0 holds 2\.3333333 in single/)
+    // Saving only half of a register is noticed where doubles are used.
+    expect(altered('newton-root', /fld {5}ft1, half, t0([^]*)ret/, 'addi    sp, sp, -16\n        fsw     fs0, 0(sp)\n        fmv.d   fs0, fa0\n        fld     ft1, half, t0$1flw     fs0, 0(sp)\n        addi    sp, sp, 16\n        ret')).toMatch(/fs0 was changed/)
+    expect(failure(check(exercise('small-sum'), exercise('small-sum').starter))).toMatch(/takes 28 bytes; the goal is 16 or fewer/)
   })
   it('hands code over between the simulator and the exercise, apart from the other course', () => {
     const store = new Map<string, string>()
