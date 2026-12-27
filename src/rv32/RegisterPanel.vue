@@ -5,11 +5,16 @@ import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
 import FloatRegisters from './FloatRegisters.vue'
 import { REGISTERS } from './isa'
+import type { Machine } from './machine'
+import SystemRegisters from './SystemRegisters.vue'
 
 const emit = defineEmits<{ inspect: [address: number] }>()
-const { machine, tick, previous } = useSimulator()
+const { machine, tick, previous } = useSimulator<Machine>()
 
-const floats = ref(false)
+const chosen = ref<'integer' | 'floats' | 'system'>('integer')
+// Only a program that uses machine mode has something to see in the last one.
+const view = computed(() => { void tick.value; return chosen.value === 'system' && !machine.privileged ? 'integer' : chosen.value })
+const mode = computed(() => { void tick.value; return !machine.privileged ? '' : machine.system.user ? ', user mode' : ', machine mode' })
 const regs = computed(() => {
   void tick.value
   return REGISTERS.map((name, i) => ({ name, x: `x${i}`, value: machine.r[i], changed: machine.r[i] !== previous.value[i] }))
@@ -20,11 +25,13 @@ const pc = computed(() => { void tick.value; return machine.pc })
 <template>
   <section class="panel registers" aria-label="Registers">
     <div class="reg-switch">
-      <button type="button" :aria-pressed="!floats" @click="floats = false">Integer</button>
-      <button type="button" :aria-pressed="floats" @click="floats = true">Floating point</button>
-      <span class="state">RV32</span>
+      <button type="button" :aria-pressed="view === 'integer'" @click="chosen = 'integer'">Integer</button>
+      <button type="button" :aria-pressed="view === 'floats'" @click="chosen = 'floats'">Floating point</button>
+      <button v-if="mode" type="button" :aria-pressed="view === 'system'" @click="chosen = 'system'">System</button>
+      <span class="state">RV32{{ mode }}</span>
     </div>
-    <FloatRegisters v-if="floats" />
+    <FloatRegisters v-if="view === 'floats'" />
+    <SystemRegisters v-else-if="view === 'system'" @inspect="emit('inspect', $event)" />
     <template v-else>
     <div class="regs all32">
       <RegisterCell v-for="r in regs" :key="r.name" :name="r.name" :digits="hex(r.value)" :decimal="String(r.value | 0)" :title="`${r.name} is ${r.x} = ${r.value | 0}`" :changed="r.changed" :address="r.value" @inspect="emit('inspect', $event)" />

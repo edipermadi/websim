@@ -2,10 +2,11 @@ import { signExtend } from '../core/bits'
 
 /** RV32I and the extensions M, F, D, C, Zicsr, Zba, Zbb, Zbs and Zicond: names, encodings and bit layouts. */
 import { SHORT, packBits, shortFields, unpack } from './compressed'
-import { CSRS, DYNAMIC, ROUNDING } from './float'
+import { csrName, isMachine } from './csr'
+import { DYNAMIC, ROUNDING } from './float'
 
 export type Format = 'R' | 'I' | 'shift' | 'load' | 'S' | 'B' | 'U' | 'J' | 'fence' | 'system' | 'unary' | 'round' | 'roundUnary' | 'R4' | 'csr' | 'csrImm'
-export type Extension = 'M' | 'F' | 'D' | 'Zicsr' | 'Zba' | 'Zbb' | 'Zbs' | 'Zicond'
+export type Extension = 'M' | 'F' | 'D' | 'Zicsr' | 'Zba' | 'Zbb' | 'Zbs' | 'Zicond' | 'Machine mode'
 interface Definition { format: Format; opcode: number; f3?: number; /** For fmadd.s and so on, only the lowest two bits, which tell the precision. */ f7?: number; /** In place of funct7 and rs2, for instructions with one operand. */ f12?: number; extension?: Extension; /** Which registers are floating-point ones: d, 1 and 2 for rd, rs1 and rs2. */ floats?: string }
 
 export const REGISTERS = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6']
@@ -44,6 +45,8 @@ export const ISA = new Map<string, Definition>([
   ...group('fence', 0x0f, { fence: [0] }),
   ['ecall', { format: 'system', opcode: 0x73 }],
   ['ebreak', { format: 'system', opcode: 0x73 }],
+  ['mret', { format: 'system', opcode: 0x73, extension: 'Machine mode' }],
+  ['wfi', { format: 'system', opcode: 0x73, extension: 'Machine mode' }],
   ...extension('F', [
     ...floats('d', group('load', 0x07, { flw: [2] })), ...floats('2', group('S', 0x27, { fsw: [2] })),
     ...floats('d12', Object.entries({ 'fadd.s': 0, 'fsub.s': 4, 'fmul.s': 8, 'fdiv.s': 0xc }).map(([op, f7]): [string, Definition] => [op, { format: 'round', opcode: 0x53, f7 }])),
@@ -102,6 +105,11 @@ export interface Instr {
   short?: string
 }
 
+/** The whole encoding of instructions without operands. */
+const SYSTEM: Record<string, number> = { ecall: 0x00000073, ebreak: 0x00100073, wfi: 0x10500073, mret: 0x30200073 }
+/** Whether a program with this instruction uses machine mode. */
+export const isPrivileged = (i: Instr): boolean => i.op === 'mret' || i.op === 'wfi' || ((i.format === 'csr' || i.format === 'csrImm') && isMachine(i.imm))
+
 export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number; imm?: number; rs3?: number; rm?: number }): number {
   const { format, opcode, f3 = 0, f7 = 0, f12 = 0 } = ISA.get(op)!
   const { rd = 0, rs1 = 0, rs2 = 0, imm = 0, rs3 = 0, rm = DYNAMIC } = f
@@ -118,7 +126,7 @@ export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number;
     case 'B': return (opcode | (((imm >> 11) & 1) << 7) | (((imm >> 1) & 15) << 8) | (f3 << 12) | (rs1 << 15) | (rs2 << 20) | (((imm >> 5) & 63) << 25) | (((imm >> 12) & 1) << 31)) >>> 0
     case 'U': return (opcode | (rd << 7) | (imm & 0xfffff000)) >>> 0
     case 'J': return (opcode | (rd << 7) | (imm & 0xff000) | (((imm >> 11) & 1) << 20) | (((imm >> 1) & 0x3ff) << 21) | (((imm >> 20) & 1) << 31)) >>> 0
-    case 'system': return op === 'ebreak' ? 0x00100073 : 0x00000073
+    case 'system': return SYSTEM[op]
   }
 }
 
@@ -178,7 +186,8 @@ function decodeLong(raw: number): Instr {
   const f7 = raw >>> 25
   const i: Instr = { op: 'illegal', format: 'illegal', rd: (raw >>> 7) & 31, rs1: (raw >>> 15) & 31, rs2: (raw >>> 20) & 31, imm: 0, raw: raw >>> 0, size: 4 }
   if (opcode === 0x73) {
-    if (raw === 0x73 || raw === 0x00100073) { i.op = raw === 0x73 ? 'ecall' : 'ebreak'; i.format = 'system'; return i }
+    const plain = Object.keys(SYSTEM).find((op) => SYSTEM[op] === raw >>> 0)
+    if (plain) { i.op = plain; i.format = 'system'; return i }
     // unimp writes a counter that is read-only. It is meant to be illegal.
     if (raw >>> 0 === 0xc0001073) return i
   }
@@ -220,7 +229,7 @@ const fenceSet = (bits: number) => [...'iorw'].filter((_, k) => bits & (8 >> k))
 /** The name of the register that a field of an instruction selects. */
 export const registerOf = (i: Instr, field: string, n: number): string =>
   (field === 'rs3' || i.floats?.includes(field.replace(/^r|s|'/g, '')) ? FLOATS : REGISTERS)[n]
-const csrName = (n: number) => Object.keys(CSRS).find((k) => CSRS[k] === n) ?? `0x${n.toString(16)}`
+const csrText = (n: number) => csrName(n) ?? `0x${n.toString(16)}`
 
 /** The instruction itself, never a pseudo-instruction: what the CPU sees. */
 export function disassemble(i: Instr, address: number, symbol: (address: number) => string | undefined): { mnemonic: string; operands: string } {
@@ -238,8 +247,8 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
       case 'round': return `${d}, ${a}, ${b}${mode}`
       case 'roundUnary': return `${d}, ${a}${mode}`
       case 'R4': return `${d}, ${a}, ${b}, ${FLOATS[i.rs3!]}${mode}`
-      case 'csr': return `${d}, ${csrName(i.imm)}, ${a}`
-      case 'csrImm': return `${d}, ${csrName(i.imm)}, ${i.rs1}`
+      case 'csr': return `${d}, ${csrText(i.imm)}, ${a}`
+      case 'csrImm': return `${d}, ${csrText(i.imm)}, ${i.rs1}`
       case 'I': return i.op === 'jalr' ? `${d}, ${i.imm}(${a})` : `${d}, ${a}, ${i.imm}`
       case 'unary': return `${d}, ${a}`
       case 'shift': return `${d}, ${a}, ${i.imm}`

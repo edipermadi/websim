@@ -15,13 +15,13 @@ There is one simulator per architecture, and more are planned. `index.html` is t
 
 The ARM course is at `arm-v7/learn/`: 86 lessons in three levels, from beginner to advanced, that cover every instruction of both references: Thumb-2, ARM state, DSP, floating point and NEON. They come with exercises that are checked in the page, including bug hunts in broken code. Lessons and exercises are data in `src/learn/lessons.ts` and the `*-lessons.ts` files beside it, and the tests check that no instruction is left out and that the values in the comments are right. `check.ts` runs a learner's code on the simulator core. For a failed check, `reproduce.ts` builds a program that repeats it in the simulator, and a button there brings the fixed code back to the exercise. Progress stays in the browser. `src/learn/qemu` holds the files that the course offers for running a program with newlib's `printf` in QEMU and debugging it with GDB.
 
-The RV32 course at `rv32/learn/` has 50 lessons in the same three levels and 103 exercises, and covers all of RV32IM, floating point (F and D), bit manipulation and compressed instructions. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
+The RV32 course at `rv32/learn/` has 55 lessons in the same three levels and 113 exercises, and covers all of RV32IM, floating point (F and D), bit manipulation, compressed instructions, and writing a small kernel in machine mode. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts`, `kernel.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
 
 The A64 course at `arm-v8/learn/` has 60 lessons and 119 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
-The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions F, D, C, Zba, Zbb, Zbs and Zicond, and chapters on topics such as the calling convention, instruction formats and working without flags. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
+The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions F, D, C, Zba, Zbb, Zbs and Zicond, and chapters on topics such as the calling convention, instruction formats, working without flags, traps, memory protection and interrupts. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
 
 The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/book/`. It has articles for every instruction and alias that the assembler knows, floating point and NEON included, with chapters on topics such as constants, addressing, vectors, rounding and sharing memory between cores. Its syntax lines are filled in and assembled to draw the encodings, so a line that the assembler does not accept fails the tests. The syntax of vector instructions is made from the assembler's own table by `vector-forms.ts`.
 
@@ -34,6 +34,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - Executes the encoded machine code, not the source text
 - Run at several speeds, step, step over, **step back** (up to 20,000 instructions), breakpoints, and watches that pause when a register or a place in memory changes
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
+- On RV32, machine and user mode: trap handlers, memory protection, the timer and software interrupts of QEMU's `virt` board
 - Registers and memory can be edited while a program is paused, and step back undoes that too
 - On ARM v7 and v8, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
@@ -200,7 +201,17 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 
 `ebreak` pauses the program. Between `slli zero, zero, 0x1f` and `srai zero, zero, 7` it is a semihosting call instead, so the same program can run in QEMU.
 
-Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: atomics, control and status registers other than `fflags`, `frm` and `fcsr`, traps, privileged modes and timing.
+Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: atomics, supervisor mode, the PLIC and timing.
+
+Programs start in machine mode. Once a program writes the address of a handler to `mtvec`, all traps go there: `ecall`, `ebreak`, faults and interrupts. Until then, the simulator answers `ecall` and stops at faults. `mret` goes to user mode, which can use only the memory that `pmpcfg0` to `pmpcfg3` and `pmpaddr0` to `pmpaddr15` allow. The devices are at the addresses of QEMU's `virt` board:
+
+| Address | Device |
+| --- | --- |
+| `0x00100000` | Ends the program: store `0x5555`, or `0x3333` with a code in the upper half |
+| `0x02000000` | `msip`, `mtimecmp` (`+0x4000`) and `mtime` (`+0xbff8`); one count for each instruction |
+| `0x10000000` | Serial port, for output only |
+
+`wfi` skips ahead to the next timer interrupt. `src/rv32/csr.ts` has the registers and the rules of the memory protection. `tests/qemu-rv32-machine.test.ts` compares random kernels with QEMU; set `SEEDS` to run more of them. The simulator follows the specification where QEMU does not: `mret` to user mode without any memory protection succeeds, and the first instruction there fails.
 
 ## Development
 

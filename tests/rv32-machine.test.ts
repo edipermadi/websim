@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/rv32/assembler'
+import { explainCause, explainRules, explainStatus, explainTimer, explainWaiting, rulesOf } from '../src/rv32/csr'
 import { examples } from '../src/rv32/examples'
 import { ISA } from '../src/rv32/isa'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/rv32/machine'
@@ -21,7 +22,8 @@ describe('RV32 machine', () => {
     const m = run(e.source)
     expect(m.stopped?.message).toBe('Program exited.')
     expect(m.output).toBe(e.output)
-    expect(m.sp).toBe(STACK_TOP)
+    // Those for machine mode bring their own stacks.
+    if (!m.privileged) expect(m.sp).toBe(STACK_TOP)
   })
   it('steps back to exactly where it was', () => {
     for (const e of examples) {
@@ -93,6 +95,78 @@ describe('RV32 machine', () => {
     m.step(); m.step()
     expect(m.r[10]).toBe(RAM_BASE + 8)
   })
+  const OPEN = 'li t0, -1\ncsrw pmpaddr0, t0\nli t0, 0x1f\ncsrw pmpcfg0, t0\n'
+  const USER = `${OPEN}la t0, user\ncsrw mepc, t0\nmret\n.balign 4\nuser:\n`
+  const STOP = 'li t0, 0x100000\nli t1, 0x5555\nsw t1, 0(t0)\n'
+  it('knows which programs use machine mode', () => {
+    for (const s of ['csrr a0, mstatus', 'mret', 'wfi', 'csrw 0x305, t0', 'csrr a0, mhartid']) expect(load(s).privileged, s).toBe(true)
+    for (const s of ['csrr a0, fcsr', 'rdcycle a0', 'ecall', 'li a0, 1', '.word 0x30200073']) expect(load(s).privileged, s).toBe(false)
+  })
+  it('explains mistakes in machine mode', () => {
+    const message = (s: string) => run(s).stopped?.message
+    expect(message(`${USER}csrr a0, mstatus`)).toMatch(/^Illegal instruction 0x30002573: user mode cannot use the registers of machine mode/)
+    expect(message(`${USER}mret`)).toMatch(/mret works only in machine mode/)
+    expect(message(`${USER}rdtime a0`)).toMatch(/mcounteren does not allow/)
+    expect(message('csrw cycle, a0')).toMatch(/read-only/)
+    expect(message('la t0, x\ncsrw mtvec, t0\n.balign 4\nnop\n.balign 4\nx:\nnop')).toMatch(/past the end/)
+    expect(message('li t0, 0x10002\ncsrw mtvec, t0')).toMatch(/multiple of 4, but got 0x00010002/)
+    expect(message('li t0, 0x40\ncsrw mtvec, t0\necall')).toMatch(/handler causes the same exception again.*nothing is mapped at 0x00000040/)
+    expect(message('csrw mstatus, zero\nfadd.s fa0, fa0, fa0')).toMatch(/floating point is off/)
+    expect(message('li t0, 0x80\ncsrw mie, t0\ncsrsi mstatus, 8\nnop')).toMatch(/nothing handles it/)
+    expect(message('wfi')).toMatch(/none can arrive/)
+    expect(message('li t0, 0x2000001\nlb a0, 0(t0)')).toMatch(/no register of 1 byte at 0x02000001/)
+    expect(message('li t0, 0x100000\nsw zero, 0(t0)')).toMatch(/does not end the program/)
+    expect(message('li t0, 0x100000\nli t1, 0x33333\nsw t1, 0(t0)')).toBe('Program exited with code 3.')
+  })
+  it('lets mret succeed without any memory protection, and fails after it', () => {
+    // QEMU raises the fault at mret instead.
+    const m = run('la t0, user\ncsrw mepc, t0\nmret\n.balign 4\nuser: nop')
+    expect(m.stopped?.message).toMatch(/does not allow user mode at 0x\w+\. Without any entry in pmpcfg0, user mode can use no memory at all/)
+    expect([m.system.user, m.pc]).toEqual([true, m.system.mepc])
+  })
+  it('answers ecall until the program has a handler', () => {
+    expect(run(`${USER}li a0, 7\nli a7, 1\necall\nli a7, 10\necall`).output).toBe('7')
+    const m = run(`la t0, x\ncsrw mtvec, t0\n${USER}li a7, 1\necall\n.balign 4\nx:\ncsrr a1, mcause\n${STOP}`)
+    expect([m.output, m.r[11]]).toEqual(['', 8])
+  })
+  it('steps back over traps, interrupts and changed registers', () => {
+    for (const e of examples.filter((x) => /mtvec/.test(x.source))) {
+      const m = load(e.source)
+      const states: string[] = []
+      const state = () => JSON.stringify([m.systemValues(), m.system.user, m.system.config, m.system.addresses, m.system.trapped, String(m.time), String(m.system.compare)])
+      do states.push(state()); while (m.step() && states.length < 15000)
+      while (m.undo()) expect(state()).toBe(states[m.executed])
+      expect(m.executed).toBe(0)
+    }
+  })
+  it('skips the time until the timer fires, in wfi and in an endless loop', () => {
+    const setup = (rest: string) => `la t0, x\ncsrw mtvec, t0\nli t0, 0x2004000\nsw zero, 4(t0)\nli t1, 90000000\nsw t1, 0(t0)\nli t0, 0x80\ncsrw mie, t0\ncsrsi mstatus, 8\n${rest}\n.balign 4\nx:\ncsrr a0, mcause\ncsrr a1, mepc\nrdtime a2\n${STOP}`
+    for (const wait of ['wfi', 'j .']) {
+      const m = run(setup(wait))
+      expect(m.stopped?.message, wait).toBe('Program exited.')
+      expect(m.r[10]).toBe(0x80000007)
+      expect(m.r[12] - 90000000).toBeLessThan(5)
+      expect(m.executed).toBeLessThan(40)
+    }
+  })
+  it('counts instructions and time, and lets a program set them', () => {
+    const m = run('rdinstret a0\nnop\nnop\nrdinstret a1\nli t0, 500\ncsrw mcycle, t0\nrdcycle a2\nli t0, 0x200bff8\nli t1, 9\nsw t1, 0(t0)\nrdtime a3\nrdtimeh a4\nret')
+    expect([m.r[11] - m.r[10], ...m.r.slice(12, 15)]).toEqual([3, 500, 9, 0])
+  })
+  it('sends text in UTF-8 through the serial port', () => {
+    const m = run('la a1, s\nli a2, 0x10000000\n1:\nlbu a0, 0(a1)\nbeqz a0, 2f\nsb a0, 0(a2)\naddi a1, a1, 1\nj 1b\n2:\nret\n.data\ns: .asciz "Zoë → ok"')
+    expect(m.output).toBe('Zoë → ok')
+  })
+  it('puts the state of machine mode in words', () => {
+    expect([0, 2, 8, 11, 0x80000003, 0x80000007, 24].map(explainCause)).toEqual(['jump to a misaligned address', 'illegal instruction', 'ecall from user mode', 'ecall from machine mode', 'software interrupt', 'timer interrupt', 'cause 0x18'])
+    expect([0, 0x1888].map(explainStatus)).toEqual(['interrupts off; mret goes to user mode, interrupts off', 'interrupts on; mret goes to machine mode, interrupts on'])
+    expect([0, 0x88].map(explainWaiting)).toEqual(['none', 'software interrupt, timer interrupt'])
+    expect([null, 0, 12].map(explainTimer)).toEqual(['never', 'the time has come', 'in 12 counts'])
+    const rules = (config: number[], addresses: number[]) => explainRules(rulesOf(config, addresses))
+    expect(rules([0], [0])).toBe('user mode can use none')
+    expect(rules([0x1f], [0xffffffff])).toBe('rwx everywhere')
+    expect(rules([0x0d, 0x91, 0x18], [0x4000, 0x8000000, 0x80005ff])).toBe('r-x 0x0 to 0xffff; r-- 0x20000000 to 0x20000003, locked; --- 0x20001000 to 0x20001fff')
+  })
   it('keeps the floating-point state', () => {
     const m = run('li t0, 1\nfcvt.s.w fa0, t0\nfmv.w.x fa1, zero\nfsrmi 1\nfdiv.s fa0, fa0, fa1\nfrcsr a0\nret')
     expect([m.f[10], m.r[10]]).toEqual([0xffffffff7f800000n, 0x28])
@@ -100,7 +174,7 @@ describe('RV32 machine', () => {
     expect([m.f[10], m.fcsr]).toEqual([0xffffffff3f800000n, 0x20])
     expect(run('fsrmi 5\nfadd.s fa0, fa0, fa0').stopped?.message).toMatch(/5 is not a mode/)
     expect(run('fsrmi 5\nfadd.s fa0, fa0, fa0, rtz\nret').stopped?.kind).toBe('exit')
-    expect(run('csrr a0, 0x300').stopped?.message).toMatch(/no control and status register 0x300/)
+    expect(run('csrr a0, 0x5c0').stopped?.message).toMatch(/no control and status register 0x5c0/)
     expect(run('li t0, -1\ncsrw fcsr, t0\nfrcsr a0\nfrrm a1\nfrflags a2\nret').r.slice(10, 13)).toEqual(Uint32Array.of(255, 7, 31))
   })
   it('keeps numbers of both precisions apart', () => {

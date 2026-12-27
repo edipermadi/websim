@@ -86,12 +86,15 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   { title: 'System', entries: {
     ecall: 'Ask the system for a service, chosen by a7', ebreak: 'Stop at a breakpoint', fence: 'Order memory accesses; no effect here',
   } },
+  { title: 'Machine mode', entries: {
+    mret: 'Return from a trap: go to mepc, in the mode that mstatus tells', wfi: 'Sleep until an interrupt comes',
+  } },
   { title: 'Pseudo-instructions', entries: {
     'li rd, n': 'Load any 32-bit constant: addi, lui, or both', 'la rd, label': 'Load an address: auipc and addi', 'mv rd, rs': 'Copy a register: addi with 0', 'nop': 'Do nothing: addi zero, zero, 0',
     'not, neg': 'Invert all bits: xori with -1; negate: sub from zero', 'seqz, snez': 'Set rd to 1 if rs is zero, or not zero', 'sltz, sgtz': 'Set rd to 1 if rs is negative, or positive',
     'j label': 'Jump: jal zero', 'jr rs': 'Jump to an address: jalr zero', 'call label': 'Call a function: jal ra', 'ret': 'Return: jalr zero, 0(ra)', 'tail label': 'Jump to a function that returns to your caller',
     'beqz, bnez': 'Compare with zero and branch; also blez, bgez, bltz, bgtz', 'bgt, ble': 'blt and bge with the registers swapped; also bgtu, bleu', 'lw rd, label': 'Load from a label: auipc and lw', 'sw rs, label, t0': 'Store to a label, using t0 for the address',
-    'fmv.s, fneg.s, fabs.s': 'Copy a floating-point number, change its sign, or remove it; also with .d', 'fgt.s, fge.s': 'flt.s and fle.s with the registers swapped; also with .d', 'csrr, csrw': 'Read or write a control and status register; also csrs, csrc', 'frflags, fsflags': 'Read or write the exception flags; also frrm, fsrm, frcsr, fscsr',
+    'fmv.s, fneg.s, fabs.s': 'Copy a floating-point number, change its sign, or remove it; also with .d', 'fgt.s, fge.s': 'flt.s and fle.s with the registers swapped; also with .d', 'csrr, csrw': 'Read or write a control and status register; also csrs, csrc', 'frflags, fsflags': 'Read or write the exception flags; also frrm, fsrm, frcsr, fscsr', 'rdcycle, rdtime': 'Read a counter; also rdinstret, and with h at the end the upper half',
     'sext.b, zext.b': 'Extend a byte to 32 bits, signed or unsigned; also sext.h, zext.h',
   } },
 ]

@@ -2,8 +2,9 @@ import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, splitOperands, type ExprEnv } from '../core/expr'
 import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
 import { SHORT } from './compressed'
-import { CSRS, ROUNDING } from './float'
-import { ISA, compress, encode, floatNumber, pack, regNumber } from './isa'
+import { CSRS } from './csr'
+import { ROUNDING } from './float'
+import { ISA, compress, decode, encode, floatNumber, isPrivileged, pack, regNumber } from './isa'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
@@ -30,6 +31,7 @@ const ALIASES: Record<string, string> = {
   'fmv.s': 'fsgnj.s $0, $1, $1', 'fneg.s': 'fsgnjn.s $0, $1, $1', 'fabs.s': 'fsgnjx.s $0, $1, $1', 'fgt.s': 'flt.s $0, $2, $1', 'fge.s': 'fle.s $0, $2, $1', 'fmv.x.s': 'fmv.x.w $0, $1', 'fmv.s.x': 'fmv.w.x $0, $1',
   csrr: 'csrrs $0, $1, zero', csrw: 'csrrw zero, $0, $1', csrs: 'csrrs zero, $0, $1', csrc: 'csrrc zero, $0, $1', csrwi: 'csrrwi zero, $0, $1', csrsi: 'csrrsi zero, $0, $1', csrci: 'csrrci zero, $0, $1',
   frcsr: 'csrrs $0, fcsr, zero', frrm: 'csrrs $0, frm, zero', frflags: 'csrrs $0, fflags, zero',
+  rdcycle: 'csrrs $0, cycle, zero', rdcycleh: 'csrrs $0, cycleh, zero', rdtime: 'csrrs $0, time, zero', rdtimeh: 'csrrs $0, timeh, zero', rdinstret: 'csrrs $0, instret, zero', rdinstreth: 'csrrs $0, instreth, zero',
 }
 /** Compressed instructions are their long form with a smaller encoding. */
 for (const [name, { long }] of Object.entries(SHORT)) ALIASES[name] = long.includes(' ') ? long : `${long} `
@@ -101,6 +103,7 @@ export function assemble(source: string, short?: boolean): { program: Program | 
     let rvc = short === true
     /** Whether instructions may now be at any even address. */
     let halves = false
+    let privileged = false
     const archStack: [zbb: boolean, rvc: boolean][] = []
 
     const here = () => bases[section] + bytes[section].length
@@ -323,7 +326,7 @@ export function assemble(source: string, short?: boolean): { program: Program | 
           return [encode('jalr', { rd, rs1, imm: all[2] ? imm12(all[2]) : 0 })]
         }
         case 'unimp': count(0, ''); return [shrink ? 0 : 0xc0001073]
-        case 'ecall': case 'ebreak': count(0, ''); return [encode(op, {})]
+        case 'ecall': case 'ebreak': case 'mret': case 'wfi': count(0, ''); return [encode(op, {})]
         case 'fence': {
           if (!args.length) return [encode(op, { imm: 0xff })]
           count(2, 'before, after')
@@ -351,7 +354,7 @@ export function assemble(source: string, short?: boolean): { program: Program | 
           count(3, `rd, csr, ${format === 'csr' ? 'rs1' : 'constant'}`)
           if (format === 'csr' && regNumber(args[2]) < 0) return instruction(`${op}i`, args, size)
           const csr = CSRS[args[1].toLowerCase()] ?? (/^[a-z]\w*$/i.test(args[1]) && !equs.has(args[1]) ? -1 : value(args[1]))
-          if (csr < 0 || csr > 4095) throw new AsmError(`"${args[1]}" is not a control and status register that the simulator has. It has fflags, frm and fcsr`)
+          if (csr < 0 || csr > 4095) throw new AsmError(`"${args[1]}" is not a control and status register that the simulator has. It has ${Object.keys(CSRS).filter((n) => !/\d$/.test(n)).join(', ')}, pmpcfg0 to pmpcfg3 and pmpaddr0 to pmpaddr15`)
           const v = format === 'csr' ? reg(2) : value(args[2])
           if (v < 0 || v > 31) throw new AsmError(`${op} takes 0 to 31. Put larger constants in a register`)
           return [encode(op, { rd: reg(0), rs1: v, imm: csr })]
@@ -434,6 +437,7 @@ export function assemble(source: string, short?: boolean): { program: Program | 
           const words = encoded(st.op, splitOperands(st.args), st.size)
           if (bytesOf(words) > st.size) { st.size = bytesOf(words); changed = true }
           for (const w of words) {
+            privileged ||= (w & 0x7f) === 0x73 && isPrivileged(decode(w))
             const size = (w & 3) === 3 ? 4 : 2
             listing.push({ address: here(), size, line: st.line, kind: 'code' })
             lineOf.set(here(), st.line)
@@ -456,11 +460,11 @@ export function assemble(source: string, short?: boolean): { program: Program | 
     locals = newLocals
     places = newPlaces
     anchors = newAnchors
-    return { changed, sections: bytes, listing, lineOf, halves }
+    return { changed, sections: bytes, listing, lineOf, halves, privileged }
   }
 
   for (let pass = 0; pass < 50 && run(false).changed; pass++);
-  const { sections: { text, rodata, data, bss }, listing, lineOf, halves } = run(true)
+  const { sections: { text, rodata, data, bss }, listing, lineOf, halves, privileged } = run(true)
   if (!text.length && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
   const code = joinCode(text, rodata, ROM_ALIGN)
   if (code.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
@@ -470,5 +474,5 @@ export function assemble(source: string, short?: boolean): { program: Program | 
   symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
-  return { program: { compressed: halves, code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols, listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
+  return { program: { compressed: halves, privileged, code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols, listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
 }

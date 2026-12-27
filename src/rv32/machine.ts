@@ -1,5 +1,6 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
+import { CAUSE, FS, MIE, MPIE, MPP, MPRV, SOFTWARE, TIMER, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isMachine, isReadOnly, permits, rulesOf, type Rule } from './csr'
 import { DYNAMIC, ROUNDING, box, calculate, formatDouble, formatSingle } from './float'
 import { decode, isShort, type Instr } from './isa'
 
@@ -16,11 +17,58 @@ const RA = 1, SP = 2, A0 = 10, A1 = 11, A2 = 12, A7 = 17
 /** These around an ebreak make it a semihosting call, by convention. */
 const SEMIHOST_BEFORE = 0x01f01013, SEMIHOST_AFTER = 0x40705013
 
-class Fault extends Error {}
+/** What the CPU tells the handler: the number of the cause, and a value that says more. */
+interface Cause { cause: number; value: number }
+class Fault extends Error {
+  /** Without a cause it only exists in the simulator, and always stops the program. */
+  constructor(message: string, readonly trap?: Cause) { super(message) }
+}
 
-export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; code: Uint8Array; data: Uint8Array; entry: number }
+/** The devices of QEMU's virt board: the timer with software interrupts, the serial port, and the one that ends the emulation. */
+export const CLINT = 0x02000000, UART = 0x10000000, FINISHER = 0x00100000
+const MSIP = CLINT, MTIMECMP = CLINT + 0x4000, MTIME = CLINT + 0xbff8
+/** Counts per second of the timer, as in QEMU. Here each instruction is one count. */
+export const TIMER_HZ = 10000000
+/** Waiting for longer than this is waiting forever. */
+const FOREVER = 2n ** 52n
+const M64 = (1n << 64n) - 1n
+/** The bits of mstatus that exist here. */
+const STATUS = MIE | MPIE | MPP | FS | MPRV | TW
 
-interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; writes: MemWrite[]; outLen: number }
+/** The state of machine mode and its devices. It is replaced as a whole when it changes. */
+export interface System {
+  /** Whether the program is in user mode. All programs start in machine mode. */
+  user: boolean
+  mstatus: number
+  mie: number
+  mtvec: number
+  mscratch: number
+  mepc: number
+  mcause: number
+  mtval: number
+  mcounteren: number
+  /** One byte for each of the 16 entries of the memory protection. */
+  config: readonly number[]
+  addresses: readonly number[]
+  software: boolean
+  compare: bigint
+  /** Counts that wfi has skipped, since nothing happens in them. */
+  skipped: number
+  /** Instructions that caused an exception, and interrupts. They do not count as executed. */
+  trapped: number
+  /** What writing to mtime, mcycle and minstret has added. */
+  time: bigint
+  cycles: bigint
+  retired: bigint
+  /** The first bytes of a character in UTF-8 that is not complete. */
+  partial: readonly number[]
+}
+/** Floating point is on from the start, unlike on a real CPU. The timer interrupt waits from the start, as in QEMU: mtimecmp is 0. */
+const START: System = { user: false, mstatus: 1 << 13, mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [] }
+
+export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; /** Whether it uses machine mode. */ privileged: boolean; code: Uint8Array; data: Uint8Array; entry: number }
+
+interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; system: System; writes: MemWrite[]; outLen: number }
 const NONE: MemWrite[] = []
 
 /** The high 32 bits of the product of two unsigned numbers. */
@@ -31,7 +79,7 @@ function mulhu(a: number, b: number): number {
   return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) >>> 0
 }
 
-/** An RV32IM hart with F, D, C, Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
+/** An RV32IM hart with F, D, C, Zba, Zbb, Zbs and Zicond with machine and user mode. */
 export class Machine implements CoreMachine {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
@@ -45,12 +93,20 @@ export class Machine implements CoreMachine {
   codeLength = 0
   /** Whether it has the C extension. */
   compressed = false
+  /** Whether the program has instructions for machine mode. */
+  privileged = false
+  system: System = START
   output = ''
   executed = 0
   stopped: StopReason | null = null
   lastWrites: MemWrite[] = NONE
 
   private next = 0
+  /** The regions of the memory protection, computed when they change. */
+  private rules: Rule[] = []
+  private rulesFor: System['config'] | null = null
+  private rulesAt: System['addresses'] | null = null
+  private locked = false
   private cache: (Instr | undefined)[] = []
   private readonly history: Undo[] = new Array(HISTORY)
   private depth = 0
@@ -64,6 +120,8 @@ export class Machine implements CoreMachine {
     this.code.set(image.code)
     this.codeLength = image.code.length
     this.compressed = image.compressed
+    this.privileged = image.privileged
+    this.system = START
     this.ram.fill(0)
     this.ram.set(image.data)
     this.cache = []
@@ -82,7 +140,7 @@ export class Machine implements CoreMachine {
 
   /** The instruction at an address; null when it cannot be fetched. */
   instructionAt(address: number): Instr | null {
-    try { return this.fetch(address) } catch { return null }
+    try { return this.instruction(address) } catch { return null }
   }
 
   step(): boolean {
@@ -90,27 +148,41 @@ export class Machine implements CoreMachine {
     this.stopped = null
     const { pc } = this
     this.writes = NONE
+    const undo: Undo = { pc, rd: 0, old: 0, oldFloat: this.f[0], fcsr: this.fcsr, system: this.system, writes: NONE, outLen: this.output.length }
     try {
+      if (this.system.mie && this.interrupt(pc)) { this.lastWrites = NONE; this.commit(undo); return true }
       const i = this.fetch(pc)
       this.next = (pc + i.size) >>> 0
-      const undo = { pc, rd: i.rd, old: this.r[i.rd], oldFloat: this.f[i.rd], fcsr: this.fcsr, writes: NONE, outLen: this.output.length }
+      undo.rd = i.rd
+      undo.old = this.r[i.rd]
+      undo.oldFloat = this.f[i.rd]
       this.execute(i, pc)
       this.r[0] = 0
       undo.writes = this.lastWrites = this.writes
-      this.history[this.executed % HISTORY] = undo
-      this.executed++
-      this.depth = Math.min(this.depth + 1, HISTORY)
-      this.pc = this.next
+      this.commit(undo)
       const halt = this.stopped as StopReason | null
-      if (!halt && this.next === pc) this.stopped = { kind: 'loop', message: 'Reached a jump to itself (idle loop).' }
-      if (!halt && this.next === RETURN_ADDRESS) this.stopped = { kind: 'exit', message: `Program returned. a0 = ${this.r[A0] | 0}` }
+      // Only an interrupt can end this. The time until then has no effect, so it is skipped.
+      if (!halt && this.next === pc && !this.idle(false)) this.stopped = { kind: 'loop', message: 'Reached a jump to itself (idle loop).' }
+      if (!halt && this.next === RETURN_ADDRESS && !this.system.user) this.stopped = { kind: 'exit', message: `Program returned. a0 = ${this.r[A0] | 0}` }
     } catch (e) {
       if (!(e instanceof Fault)) throw e
       // Every check comes before the first change, so a faulting instruction has done nothing.
       this.lastWrites = NONE
-      this.stopped = { kind: 'fault', message: `${e.message} (at 0x${hex(pc)})` }
+      if (e.trap && this.handles) {
+        this.enter(e.trap, pc)
+        this.commit(undo)
+        if (this.next !== pc) return true
+      }
+      this.stopped = { kind: 'fault', message: `${e.trap && this.handles ? 'The trap handler causes the same exception again. Check mtvec. ' : ''}${e.message} (at 0x${hex(pc)})` }
     }
     return this.stopped === null
+  }
+
+  private commit(undo: Undo): void {
+    this.history[this.executed % HISTORY] = undo
+    this.executed++
+    this.depth = Math.min(this.depth + 1, HISTORY)
+    this.pc = this.next
   }
 
   undo(): boolean {
@@ -122,11 +194,209 @@ export class Machine implements CoreMachine {
     if (u.rd) this.r[u.rd] = u.old
     this.f[u.rd] = u.oldFloat
     this.fcsr = u.fcsr
+    this.system = u.system
     for (let k = u.writes.length - 1; k >= 0; k--) this.ram.set(u.writes[k].old, u.writes[k].address - RAM_BASE)
     this.output = this.output.slice(0, u.outLen)
     this.lastWrites = NONE
     this.stopped = null
     return true
+  }
+
+  // ---- machine mode -------------------------------------------------------
+
+  /** Whether the program handles traps itself. Until then, the simulator answers ecall and stops at faults. */
+  get handles(): boolean { return this.system.mtvec > 3 }
+  /** The clock of the timer. */
+  get time(): bigint { return (BigInt(this.executed + this.system.skipped) + this.system.time) & M64 }
+  /** mip: the interrupts that wait. */
+  get waiting(): number { return (this.system.software ? 1 << SOFTWARE : 0) | (this.time >= this.system.compare ? 1 << TIMER : 0) }
+  /** Counts until the timer interrupts, or null if it will not. */
+  get untilTimer(): number | null {
+    const left = this.system.compare - this.time
+    return left > FOREVER ? null : left > 0n ? Number(left) : 0
+  }
+  /** The registers of machine mode for the page. */
+  systemValues(): [string, number][] {
+    return ['mstatus', 'mtvec', 'mepc', 'mcause', 'mtval', 'mscratch', 'mie', 'mip'].map((name) => [name, this.csr(CSRS[name])!])
+  }
+
+  /** Goes to the handler, and writes down what has happened. */
+  private enter({ cause, value }: Cause, pc: number, interrupt = false): void {
+    const s = this.system, { mstatus, mtvec } = s
+    this.system = {
+      ...s, user: false, mepc: pc, mcause: (interrupt ? cause + 2 ** 31 : cause), mtval: value >>> 0, trapped: s.trapped + 1,
+      mstatus: (mstatus & ~(MIE | MPIE | MPP)) | (mstatus & MIE ? MPIE : 0) | (s.user ? 0 : MPP),
+    }
+    this.next = ((mtvec & ~3) + (interrupt && mtvec & 1 ? 4 * cause : 0)) >>> 0
+  }
+  /** Whether interrupts can come now. User mode cannot turn them off. */
+  private get open(): boolean { return this.system.user || (this.system.mstatus & MIE) !== 0 }
+  private interrupt(pc: number): boolean {
+    if (!this.open) return false
+    const ready = this.waiting & this.system.mie
+    if (!ready) return false
+    if (!this.handles) throw new Fault('An interrupt has arrived, but nothing handles it. Put the address of a handler into mtvec first')
+    this.enter({ cause: ready & (1 << SOFTWARE) ? SOFTWARE : TIMER, value: 0 }, pc, true)
+    return true
+  }
+  /** Goes to the time of the next interrupt. False if none can come. wfi also ends for one that mstatus holds back. */
+  private idle(alsoHeldBack: boolean): boolean {
+    const s = this.system
+    if (!alsoHeldBack && !this.open) return false
+    if (this.waiting & s.mie) return true
+    const left = s.compare - this.time
+    if (!(s.mie & (1 << TIMER)) || left > FOREVER) return false
+    this.system = { ...s, skipped: s.skipped + Number(left) }
+    return true
+  }
+  private machineReturn(i: Instr): void {
+    const s = this.system, { mstatus } = s
+    if (s.user) throw this.illegal(i, 'mret works only in machine mode')
+    const machine = (mstatus & MPP) !== 0
+    this.system = { ...s, user: !machine, mstatus: (mstatus & ~(MIE | MPP | (machine ? 0 : MPRV))) | (mstatus & MPIE ? MIE : 0) | MPIE }
+    this.next = this.returnAddress
+  }
+  private get returnAddress(): number { return (this.system.mepc & (this.compressed ? ~1 : ~3)) >>> 0 }
+
+  private illegal(i: Instr, why = ''): Fault { return new Fault(`Illegal instruction 0x${hex(i.raw, 2 * i.size)}${why && `: ${why}`}`, { cause: CAUSE.illegal, value: i.raw }) }
+
+  /** The regions of the memory protection. */
+  get regions(): Rule[] { return rulesOf(this.system.config, this.system.addresses) }
+
+  private prepareRules(): void {
+    const { config, addresses } = this.system
+    if (this.rulesFor === config && this.rulesAt === addresses) return
+    this.rules = rulesOf(config, addresses)
+    this.locked = this.rules.some((r) => r.locked)
+    this.rulesFor = config
+    this.rulesAt = addresses
+  }
+  private checkRules(address: number, size: number, right: number): boolean {
+    const s = this.system
+    this.prepareRules()
+    // With MPRV, loads and stores have the rights of the mode that mret goes to.
+    const user = right !== EXECUTE && s.mstatus & MPRV && !s.user ? !(s.mstatus & MPP) : s.user
+    return permits(this.rules, user, address, size, right)
+  }
+  private protect(address: number, size: number, right: number): void {
+    if (this.checkRules(address, size, right)) return
+    const what = right === READ ? 'Load' : right === WRITE ? 'Store' : 'Instruction'
+    throw new Fault(`${what} access fault: the memory protection does not allow ${this.system.user ? 'user mode' : 'this'} at 0x${hex(address)}${this.rules.length ? '' : '. Without any entry in pmpcfg0, user mode can use no memory at all'}`, { cause: right === READ ? CAUSE.load : right === WRITE ? CAUSE.store : CAUSE.fetch, value: address })
+  }
+
+  /** The value of a control and status register, or null if there is none with this number. */
+  private csr(n: number): number | null {
+    const s = this.system
+    const low = (v: bigint) => Number(v & 0xffffffffn), high = (v: bigint) => Number((v >> 32n) & 0xffffffffn)
+    const cycles = () => BigInt(this.executed + s.skipped) + s.cycles, retired = () => BigInt(this.executed - s.trapped) + s.retired
+    if (n >= CSRS.pmpaddr0 && n <= CSRS.pmpaddr15) return s.addresses[n - CSRS.pmpaddr0]
+    if (n >= CSRS.pmpcfg0 && n <= CSRS.pmpcfg3) return s.config.slice(4 * (n - CSRS.pmpcfg0), 4 * (n - CSRS.pmpcfg0) + 4).reduceRight((v, b) => v * 256 + b, 0)
+    switch (n) {
+      case 1: return this.fcsr & 31
+      case 2: return this.fcsr >> 5
+      case 3: return this.fcsr
+      case CSRS.cycle: case CSRS.mcycle: return low(cycles())
+      case CSRS.cycleh: case CSRS.mcycleh: return high(cycles())
+      case CSRS.instret: case CSRS.minstret: return low(retired())
+      case CSRS.instreth: case CSRS.minstreth: return high(retired())
+      case CSRS.time: return low(this.time)
+      case CSRS.timeh: return high(this.time)
+      // Bit 31 tells that floating-point registers have changed.
+      case CSRS.mstatus: return (s.mstatus | ((s.mstatus & FS) === FS ? 1 << 31 : 0)) >>> 0
+      // 32 bits, and the letters F, D, I, M, U and perhaps C.
+      case CSRS.misa: return 0x40101128 + (this.compressed ? 4 : 0)
+      case CSRS.mie: return s.mie
+      case CSRS.mtvec: return s.mtvec
+      case CSRS.mcounteren: return s.mcounteren
+      case CSRS.mscratch: return s.mscratch
+      case CSRS.mepc: return this.returnAddress
+      case CSRS.mcause: return s.mcause
+      case CSRS.mtval: return s.mtval
+      case CSRS.mip: return this.waiting
+      case CSRS.mstatush: case CSRS.mvendorid: case CSRS.marchid: case CSRS.mimpid: case CSRS.mhartid: return 0
+      default: return null
+    }
+  }
+  private setCsr(n: number, v: number): void {
+    const s = this.system
+    /** Changes one half of a counter. The instruction that writes it is not counted. */
+    const half = (now: bigint, added: bigint, upper: boolean) => { const w = BigInt(v); return added + (upper ? (w << 32n) | (now & 0xffffffffn) : ((now >> 32n) << 32n) | w) - now - 1n }
+    if (n >= CSRS.pmpaddr0 && n <= CSRS.pmpaddr15) {
+      const k = n - CSRS.pmpaddr0
+      if (!isAddressLocked(s.config, k)) this.system = { ...s, addresses: s.addresses.map((a, j) => (j === k ? v : a)) }
+      return
+    }
+    if (n >= CSRS.pmpcfg0 && n <= CSRS.pmpcfg3) {
+      const first = 4 * (n - CSRS.pmpcfg0)
+      this.system = { ...s, config: s.config.map((c, k) => (k >= first && k < first + 4 && !isLocked(s.config, k) ? (v >>> (8 * (k - first))) & 0x9f : c)) }
+      return
+    }
+    switch (n) {
+      case 1: this.fcsr = (this.fcsr & ~31) | (v & 31); break
+      case 2: this.fcsr = (this.fcsr & 31) | ((v & 7) << 5); break
+      case 3: this.fcsr = v & 255; break
+      case CSRS.mstatus: {
+        // There are only the modes 0 and 3.
+        const mode = v & MPP
+        this.system = { ...s, mstatus: (v & STATUS & ~MPP) | (mode === 0 || mode === MPP ? mode : s.mstatus & MPP) }
+        return
+      }
+      case CSRS.mie: this.system = { ...s, mie: v & ((1 << SOFTWARE) | (1 << TIMER) | (1 << 11)) }; return
+      case CSRS.mtvec:
+        if (v & 2) throw new Fault(`mtvec needs an address that is a multiple of 4, but got 0x${hex(v)}. Put .balign 4 before the handler. Bit 0 may be 1 for a table of handlers`)
+        this.system = { ...s, mtvec: v }
+        return
+      case CSRS.mcounteren: this.system = { ...s, mcounteren: v & 7 }; return
+      case CSRS.mscratch: this.system = { ...s, mscratch: v }; return
+      case CSRS.mepc: this.system = { ...s, mepc: v & ~1 }; return
+      case CSRS.mcause: this.system = { ...s, mcause: v }; return
+      case CSRS.mtval: this.system = { ...s, mtval: v }; return
+      case CSRS.mcycle: case CSRS.mcycleh: this.system = { ...s, cycles: half(BigInt(this.executed + s.skipped) + s.cycles, s.cycles, n === CSRS.mcycleh) }; return
+      case CSRS.minstret: case CSRS.minstreth: this.system = { ...s, retired: half(BigInt(this.executed - s.trapped) + s.retired, s.retired, n === CSRS.minstreth) }; return
+      // The others can be written, but do not change.
+      default: return
+    }
+    this.system = { ...s, mstatus: s.mstatus | FS }
+  }
+
+  // ---- devices ------------------------------------------------------------
+
+  private isDevice(a: number): boolean { return (a >= CLINT && a < CLINT + 0x10000) || (a >= UART && a < UART + 0x100) || (a >= FINISHER && a < FINISHER + 0x1000) }
+  private noRegister(address: number, size: number): Fault { return new Fault(`The simulator has no register of ${size} byte${size > 1 ? 's' : ''} at 0x${hex(address)}. It has msip, mtimecmp and mtime of the timer, the output of the serial port, and the word that ends the program`) }
+  private readDevice(a: number, size: number): number {
+    const s = this.system, half = (v: bigint) => Number((a & 4 ? v >> 32n : v) & 0xffffffffn)
+    if (size === 4) {
+      if (a === MSIP) return s.software ? 1 : 0
+      if (a >> 3 === MTIMECMP >> 3) return half(s.compare)
+      if (a >> 3 === MTIME >> 3) return half(this.time)
+    }
+    // Nothing ever arrives at the serial port, and it is always ready to send.
+    if (size === 1 && a === UART) return 0
+    if (size === 1 && a === UART + 5) return 0x60
+    throw this.noRegister(a, size)
+  }
+  private writeDevice(a: number, size: number, v: number): void {
+    const s = this.system
+    const half = (old: bigint) => (a & 4 ? (BigInt(v) << 32n) | (old & 0xffffffffn) : ((old >> 32n) << 32n) | BigInt(v))
+    if (size === 4) {
+      if (a === MSIP) { this.system = { ...s, software: (v & 1) !== 0 }; return }
+      if (a >> 3 === MTIMECMP >> 3) { this.system = { ...s, compare: half(s.compare) }; return }
+      if (a >> 3 === MTIME >> 3) { const now = this.time; this.system = { ...s, time: (s.time + half(now) - now - 1n) & M64 }; return }
+      if (a === FINISHER) {
+        const code = (v & 0xffff) === 0x5555 ? 0 : (v & 0xffff) === 0x3333 ? v >>> 16 : null
+        if (code !== null) { this.stopped = { kind: 'exit', message: code ? `Program exited with code ${code}.` : 'Program exited.' }; return }
+        throw new Fault(`0x${hex(v)} does not end the program. Store 0x5555, or 0x3333 with a code in the upper half`)
+      }
+    }
+    if (a === UART) {
+      const bytes = [...s.partial, v & 0xff]
+      const length = bytes[0] >= 0xf0 ? 4 : bytes[0] >= 0xe0 ? 3 : bytes[0] >= 0xc0 ? 2 : 1
+      const more = bytes.length < length && (bytes.length === 1 || (v & 0xc0) === 0x80)
+      if (!more) this.output += new TextDecoder().decode(Uint8Array.from(bytes))
+      if (more || s.partial.length) this.system = { ...s, partial: more ? bytes : [] }
+      return
+    }
+    throw this.noRegister(a, size)
   }
 
   // ---- memory -------------------------------------------------------------
@@ -139,15 +409,17 @@ export class Machine implements CoreMachine {
   }
 
   private aligned(address: number, size: number, what: string): void {
-    if (address % size) throw new Fault(`${what} address misaligned: 0x${hex(address)} is not a multiple of ${size}`)
+    if (address % size) throw new Fault(`${what} address misaligned: 0x${hex(address)} is not a multiple of ${size}`, { cause: what === 'Load' ? CAUSE.loadAlign : CAUSE.storeAlign, value: address })
   }
 
   private read(address: number, size: number): number {
     this.aligned(address, size, 'Load')
+    this.protect(address, size, READ)
+    if (this.isDevice(address)) return this.readDevice(address, size)
     let v = 0
     for (let k = size - 1; k >= 0; k--) {
       const b = this.peek(address + k)
-      if (b === null) throw new Fault(`Load access fault: nothing is mapped at 0x${hex(address)}`)
+      if (b === null) throw new Fault(`Load access fault: nothing is mapped at 0x${hex(address)}`, { cause: CAUSE.load, value: address })
       v = (v << 8) | b
     }
     return v >>> 0
@@ -156,9 +428,11 @@ export class Machine implements CoreMachine {
   /** Of 8 bytes, the upper four come from `high`. */
   private write(address: number, size: number, value: number, high = 0): void {
     this.aligned(address, size, 'Store')
+    this.protect(address, size, WRITE)
+    if (this.isDevice(address)) { this.writeDevice(address, size, value); return }
     if (address < RAM_BASE || address + size > STACK_TOP) {
       const code = address >= CODE_BASE && address < CODE_BASE + CODE_SIZE
-      throw new Fault(`Store access fault: ${code ? `0x${hex(address)} is in the program, which is read-only` : `nothing is mapped at 0x${hex(address)}`}`)
+      throw new Fault(`Store access fault: ${code ? `0x${hex(address)} is in the program, which is read-only` : `nothing is mapped at 0x${hex(address)}`}`, { cause: CAUSE.store, value: address })
     }
     const o = address - RAM_BASE
     this.writes = [{ address, old: this.ram.slice(o, o + size) }]
@@ -166,6 +440,18 @@ export class Machine implements CoreMachine {
   }
 
   private fetch(pc: number): Instr {
+    // In machine mode, only locked entries matter.
+    this.prepareRules()
+    if (this.system.user || this.locked) {
+      const short = this.compressed && this.checkRules(pc, 2, EXECUTE)
+      if (!short) this.protect(pc, this.compressed ? 2 : 4, EXECUTE)
+      const i = this.instruction(pc)
+      if (short && i.size === 4) this.protect(pc + 2, 2, EXECUTE)
+      return i
+    }
+    return this.instruction(pc)
+  }
+  private instruction(pc: number): Instr {
     const o = pc - CODE_BASE
     const cached = this.cache[o >>> 1]
     if (cached && o >= 0 && o < CODE_SIZE) return cached
@@ -176,7 +462,7 @@ export class Machine implements CoreMachine {
     const size = this.compressed && isShort(this.peek(pc) ?? 3) ? 2 : 4
     for (let k = size - 1; k >= 0; k--) {
       const b = this.peek(pc + k)
-      if (b === null) throw new Fault(`Instruction access fault: nothing is mapped at 0x${hex(pc)}`)
+      if (b === null) throw new Fault(`Instruction access fault: nothing is mapped at 0x${hex(pc)}`, { cause: CAUSE.fetch, value: pc })
       raw = (raw << 8) | b
     }
     const i: Instr = size === 4 && isShort(raw) ? { op: 'illegal', format: 'illegal', rd: 0, rs1: 0, rs2: 0, imm: 0, raw: raw >>> 0, size } : decode(raw)
@@ -200,7 +486,7 @@ export class Machine implements CoreMachine {
   }
 
   private jump(target: number): void {
-    if (target & 3 && !this.compressed) throw new Fault(`Instruction address misaligned: 0x${hex(target)} is not a multiple of 4, and the program does not use the C extension`)
+    if (target & 3 && !this.compressed) throw new Fault(`Instruction address misaligned: 0x${hex(target)} is not a multiple of 4, and the program does not use the C extension`, { cause: CAUSE.jump, value: target >>> 0 })
     this.next = target >>> 0
   }
 
@@ -283,44 +569,67 @@ export class Machine implements CoreMachine {
       case 'czero.eqz': r[rd] = b ? a : 0; return
       case 'czero.nez': r[rd] = b ? 0 : a; return
       case 'fence': return
-      case 'flw': this.f[rd] = box(this.read((a + imm) >>> 0, 4)); return
-      case 'fsw': this.write((a + imm) >>> 0, 4, Number(this.f[i.rs2] & 0xffffffffn)); return
+      case 'flw': this.checkFloat(i); this.f[rd] = box(this.read((a + imm) >>> 0, 4)); this.markFloat(); return
+      case 'fsw': this.checkFloat(i); this.write((a + imm) >>> 0, 4, Number(this.f[i.rs2] & 0xffffffffn)); return
       case 'fld': {
+        this.checkFloat(i)
         const at = (a + imm) >>> 0
         this.aligned(at, 8, 'Load')
+        this.protect(at, 8, READ)
         const low = this.read(at, 4)
         this.f[rd] = (BigInt(this.read(at + 4, 4)) << 32n) | BigInt(low)
+        this.markFloat()
         return
       }
-      case 'fsd': { const v = this.f[i.rs2]; this.write((a + imm) >>> 0, 8, Number(v & 0xffffffffn), Number(v >> 32n)); return }
+      case 'fsd': { this.checkFloat(i); const v = this.f[i.rs2]; this.write((a + imm) >>> 0, 8, Number(v & 0xffffffffn), Number(v >> 32n)); return }
       case 'csrrw': case 'csrrs': case 'csrrc': case 'csrrwi': case 'csrrsi': case 'csrrci': this.control(i); return
-      case 'ecall': this.service(); return
+      case 'ecall':
+        if (this.handles) throw new Fault('ecall', { cause: this.system.user ? CAUSE.userCall : CAUSE.machineCall, value: 0 })
+        this.service()
+        return
+      case 'mret': this.machineReturn(i); return
+      case 'wfi':
+        if (this.system.user && this.system.mstatus & TW) throw this.illegal(i, 'wfi in user mode, which TW in mstatus forbids')
+        if (!this.idle(true)) this.stopped = { kind: 'loop', message: 'wfi waits for an interrupt, but none can arrive.' }
+        return
       case 'ebreak':
-        if (i.size === 4 && this.word(pc - 4) === SEMIHOST_BEFORE && this.word(pc + 4) === SEMIHOST_AFTER) this.semihost()
+        if (i.size === 4 && !this.system.user && this.word(pc - 4) === SEMIHOST_BEFORE && this.word(pc + 4) === SEMIHOST_AFTER) this.semihost()
+        else if (this.handles) throw new Fault('ebreak', { cause: CAUSE.breakpoint, value: pc })
         else this.stopped = { kind: 'breakpoint', message: 'Hit ebreak.' }
         return
-      default: if (i.floats) { this.float(i); return } throw new Fault(`Illegal instruction 0x${hex(i.raw, 2 * i.size)}`)
+      default: if (i.floats) { this.float(i); return } throw this.illegal(i)
     }
   }
 
   private float(i: Instr): void {
     const { f, r } = this
+    this.checkFloat(i)
     const rounding = i.rm === DYNAMIC ? this.fcsr >> 5 : i.rm ?? 0
-    if (rounding >= ROUNDING.length) throw new Fault(`Illegal instruction 0x${hex(i.raw)}: it rounds with the mode in frm, and ${rounding} is not a mode`)
+    if (rounding >= ROUNDING.length) throw this.illegal(i, `it rounds with the mode in frm, and ${rounding} is not a mode`)
     const { value, flags } = calculate(i.op, i.floats!.includes('1') ? f[i.rs1] : BigInt(r[i.rs1]), f[i.rs2], f[i.rs3 ?? 0], rounding)
     if (i.floats!.includes('d')) f[i.rd] = value; else r[i.rd] = Number(value)
     this.fcsr |= flags
+    this.markFloat()
   }
+  private checkFloat(i: Instr): void { if (!(this.system.mstatus & FS)) throw this.illegal(i, 'floating point is off. Bits 13 and 14 of mstatus turn it on') }
+  /** Notes in mstatus that floating-point registers have changed. */
+  private markFloat(): void { if ((this.system.mstatus & FS) !== FS) this.system = { ...this.system, mstatus: this.system.mstatus | FS } }
 
-  /** Control and status registers. There are only those for floating point: fcsr, and frm and fflags, which are parts of it. */
+  /** Reads and changes a control and status register. */
   private control(i: Instr): void {
-    const { op, imm: csr } = i
-    if (csr < 1 || csr > 3) throw new Fault(`Illegal instruction 0x${hex(i.raw)}: the simulator has no control and status register 0x${hex(csr, 3)}, only fflags, frm and fcsr`)
-    const [shift, mask] = csr === 2 ? [5, 7] : [0, csr === 1 ? 31 : 255]
-    const old = (this.fcsr >> shift) & mask
-    const v = i.format === 'csrImm' ? i.rs1 : this.r[i.rs1]
-    const next = /^csrrw/.test(op) ? v : /^csrrs/.test(op) ? old | v : old & ~v
-    this.fcsr = (this.fcsr & ~(mask << shift)) | ((next & mask) << shift)
+    const { op, imm: n } = i, { user, mcounteren } = this.system
+    if (user && isMachine(n)) throw this.illegal(i, 'user mode cannot use the registers of machine mode')
+    const old = this.csr(n)
+    if (old === null) throw this.illegal(i, `the simulator has no control and status register 0x${hex(n, 3)}`)
+    if (n <= 3) this.checkFloat(i)
+    // The registers of user mode for counting come one after the other, as do the bits that allow them.
+    if (user && n >= CSRS.cycle && !(mcounteren & (1 << (n & 3)))) throw this.illegal(i, 'mcounteren does not allow user mode to read this counter')
+    // Setting or clearing nothing is only reading.
+    if (/^csrrw/.test(op) || i.rs1) {
+      if (isReadOnly(n)) throw this.illegal(i, 'this register is read-only')
+      const v = i.format === 'csrImm' ? i.rs1 : this.r[i.rs1]
+      this.setCsr(n, (/^csrrw/.test(op) ? v : /^csrrs/.test(op) ? old | v : old & ~v) >>> 0)
+    }
     this.r[i.rd] = old
   }
 

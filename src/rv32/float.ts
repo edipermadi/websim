@@ -9,7 +9,6 @@ const MODES = [ROUND.nearest, ROUND.zero, ROUND.down, ROUND.up, ROUND.away]
 export const EXCEPTIONS: [name: string, title: string, flag: number][] = [
   ['NV', 'Invalid operation', FLAG.invalid], ['DZ', 'Division by zero', FLAG.divideByZero], ['OF', 'Overflow', FLAG.overflow], ['UF', 'Underflow', FLAG.underflow], ['NX', 'Inexact result', FLAG.inexact],
 ]
-export const CSRS: Record<string, number> = { fflags: 1, frm: 2, fcsr: 3 }
 
 const LOW = 0xffffffffn
 const BOXED = 0xffffffff00000000n

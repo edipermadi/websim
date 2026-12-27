@@ -226,7 +226,7 @@ export const ADVANCED: Unit[] = [
       demoWhole(SWITCHING),
       'It prints `1a2b3c`. Both tasks use `s0`, and neither disturbs the other. Step through a switch and watch `sp` and `ra`.',
       '**The first time** needs preparation, because the new task has never called `switch`. So its stack is filled as if it had, with the start of the task in the place of `ra`.',
-      'This is **cooperative**: a task that never calls `switch` keeps the CPU forever. Real systems let a timer interrupt the running task. Since that can happen at any instruction, they must store all 31 registers.',
+      'This is **cooperative**: a task that never calls `switch` keeps the CPU forever. Real systems let a timer interrupt the running task. Since that can happen at any instruction, they must store all 31 registers. You will do that in the lessons of the next unit.',
     ], [
       '**Go and async.** Languages with very light tasks, such as the goroutines of Go, do exactly this in their libraries. A switch costs some 30 instructions, and no call to the operating system. A program can have a hundred thousand of them, each waiting for a different network connection. The price is mostly memory for the stacks:',
       demo('li a0, 100000           # tasks\nsrli a1, a0, 10\nslli a1, a1, 1          # MB with 2 KB each, about\nmv a0, a1\nli a7, 1\necall                   # print 194'),
@@ -240,7 +240,7 @@ export const ADVANCED: Unit[] = [
     lesson('system', 'Asking the system', 'Understand what happens at ecall, and what the remaining instructions are for.', [
       'You have used [[ecall]] since the first lesson. Now to what it really does. A CPU has several **modes**. Your program runs in user mode, where it cannot touch the devices or the memory of other programs. The operating system runs in a mode that may do everything.',
       '`ecall` is the door between them. The CPU changes the mode and jumps to a fixed address in the system, which looks at `a7`, does the work, and returns to the instruction after the `ecall`. Such a planned interruption is a **trap**. The program cannot choose where to enter, and this is what keeps the system safe.',
-      'The simulator plays the operating system. Two of its services are the same as in Linux: 64 writes bytes and 93 ends the program with a code. For 64, `a0` is 1 for the screen, `a1` the address, and `a2` the number of bytes:',
+      'The simulator plays the operating system here; in the next unit, you will. Two of its services are the same as in Linux: 64 writes bytes and 93 ends the program with a code. For 64, `a0` is 1 for the screen, `a1` the address, and `a2` the number of bytes:',
       demo('li a0, 1\nla a1, text\nli a2, 5\nli a7, 64\necall                   # print Hello\nli a0, 0                # 0 means: all went well\nli a7, 93\necall', '.data\ntext: .ascii "Hello, world"'),
       '**Faults are traps too.** If a program loads from a bad address, the CPU also jumps into the system. The system can stop the program, or repair the cause and try again. This is how a computer can pretend to have more memory than it has.',
       '**Three instructions are left:**',

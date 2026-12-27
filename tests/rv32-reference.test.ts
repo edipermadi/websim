@@ -50,9 +50,9 @@ describe('RV32 reference', () => {
       const x = lookup(op) as Article
       expect(x.names, op).toContain(op)
       if (!extension || extension === 'M') expect(x.id).toBe(op)
-      expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : extension ? `${extension} extension` : 'RV32I base')
+      expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : extension === 'Machine mode' ? extension : extension ? `${extension} extension` : 'RV32I base')
     }
-    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? 'C extension' : /^csr/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^f.*\.d$/.test(x.id) ? 'Pseudo-instruction (D)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
+    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? 'C extension' : /^(csr|rd)/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^f.*\.d$/.test(x.id) ? 'Pseudo-instruction (D)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
   })
   it('has working links and unique names', () => {
     const ids = [...chapters, ...articles].map((x) => x.id)

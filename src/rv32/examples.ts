@@ -642,4 +642,422 @@ step_y: .float  0.2
 four:   .float  4
 `,
   },
+  {
+    id: 'kernel', title: 'A small kernel', output: 'The kernel runs in machine mode.\nHello from user mode! 6 * 7 = 42.\nProgram 1 ended with code 0.\nLet me look into the kernel.\nProgram 2 was stopped. mcause = 5.\nNothing left to run.\n',
+    source: `# A kernel in machine mode runs two programs in user mode, one after the other. It gives them
+# three system calls, with the number in a7, and survives the second program, which breaks a rule.
+
+        .equ    CALL_END, 0             # a0 = code
+        .equ    CALL_PRINT, 1           # a0 = string
+        .equ    CALL_NUMBER, 2          # a0 = number
+        .equ    FRAME, 64
+
+        .text
+        .globl  _start
+_start:
+        la      sp, kernel_stack_end    # a real board does not set sp for us
+        la      t0, trap                # from here on, all traps come to us
+        csrw    mtvec, t0
+
+        la      t0, code_end            # programs may read and run the code,
+        srli    t0, t0, 2
+        csrw    pmpaddr0, t0
+        la      t0, user_data           # and read and write their own data,
+        srli    t0, t0, 2
+        csrw    pmpaddr1, t0
+        la      t0, user_end
+        srli    t0, t0, 2
+        csrw    pmpaddr2, t0
+        li      t0, 0x0b000d            # but nothing else
+        csrw    pmpcfg0, t0
+
+        la      a0, hello
+        call    print
+
+next_program:
+        la      t1, running
+        lw      t2, 0(t1)
+        addi    t3, t2, 1
+        sw      t3, 0(t1)
+        la      t1, programs
+        slli    t2, t2, 2
+        add     t1, t1, t2
+        lw      t0, 0(t1)
+        beqz    t0, finished
+        csrw    mepc, t0                # where it starts
+        li      t0, 0x1800
+        csrc    mstatus, t0             # in user mode
+        csrw    mscratch, sp            # our stack, for the next trap
+        la      sp, user_end            # and that of the program
+        mret
+
+finished:
+        la      a0, nothing
+        call    print
+        li      t0, 0x100000            # end the emulation
+        li      t1, 0x5555
+        sw      t1, 0(t0)
+        j       .
+
+# ---- traps ----
+
+        .balign 4
+trap:
+        csrrw   sp, mscratch, sp        # now sp is ours, and mscratch that of the program
+        addi    sp, sp, -FRAME          # functions keep s0 to s11, so the others are enough
+        sw      ra, 0(sp)
+        sw      t0, 4(sp)
+        sw      t1, 8(sp)
+        sw      t2, 12(sp)
+        sw      t3, 16(sp)
+        sw      t4, 20(sp)
+        sw      t5, 24(sp)
+        sw      t6, 28(sp)
+        sw      a0, 32(sp)
+        sw      a1, 36(sp)
+        sw      a2, 40(sp)
+        sw      a3, 44(sp)
+        sw      a4, 48(sp)
+        sw      a5, 52(sp)
+        sw      a6, 56(sp)
+        sw      a7, 60(sp)
+
+        csrr    t0, mcause
+        li      t1, 8
+        bne     t0, t1, failed          # not an ecall from user mode
+        csrr    t0, mepc
+        addi    t0, t0, 4               # go on after the ecall
+        csrw    mepc, t0
+        beqz    a7, call_end
+        li      t0, CALL_PRINT
+        beq     a7, t0, call_print
+        li      t0, CALL_NUMBER
+        beq     a7, t0, call_number
+        j       failed
+
+call_print:
+        call    print                   # a0 still is what the program put there
+        j       back
+call_number:
+        call    print_number
+back:
+        lw      ra, 0(sp)
+        lw      t0, 4(sp)
+        lw      t1, 8(sp)
+        lw      t2, 12(sp)
+        lw      t3, 16(sp)
+        lw      t4, 20(sp)
+        lw      t5, 24(sp)
+        lw      t6, 28(sp)
+        lw      a0, 32(sp)
+        lw      a1, 36(sp)
+        lw      a2, 40(sp)
+        lw      a3, 44(sp)
+        lw      a4, 48(sp)
+        lw      a5, 52(sp)
+        lw      a6, 56(sp)
+        lw      a7, 60(sp)
+        addi    sp, sp, FRAME
+        csrrw   sp, mscratch, sp
+        mret
+
+call_end:
+        mv      s0, a0                  # the program is over, so its registers are free
+        la      a0, program
+        call    print
+        lw      a0, running
+        call    print_number
+        la      a0, ended
+        call    print
+        mv      a0, s0
+        call    print_number
+        la      a0, line_end
+        call    print
+        addi    sp, sp, FRAME
+        j       next_program
+
+failed:
+        la      a0, program
+        call    print
+        lw      a0, running
+        call    print_number
+        la      a0, crashed
+        call    print
+        csrr    a0, mcause
+        call    print_number
+        la      a0, line_end
+        call    print
+        addi    sp, sp, FRAME
+        j       next_program
+
+# ---- output: the serial port ----
+
+print:                                  # a0 = string
+        li      t0, 0x10000000
+1:      lbu     t1, 0(a0)
+        beqz    t1, 2f
+        sb      t1, 0(t0)
+        addi    a0, a0, 1
+        j       1b
+2:      ret
+
+print_number:                           # a0 = number without a sign
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        addi    t0, sp, 11              # the digits, from the last one
+        sb      zero, 0(t0)
+        li      t1, 10
+1:      remu    t2, a0, t1
+        addi    t2, t2, '0'
+        addi    t0, t0, -1
+        sb      t2, 0(t0)
+        divu    a0, a0, t1
+        bnez    a0, 1b
+        mv      a0, t0
+        call    print
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+# ---- two programs for user mode ----
+
+program_1:
+        la      a0, greeting
+        li      a7, CALL_PRINT
+        ecall
+        li      a0, 6
+        li      t0, 7
+        mul     a0, a0, t0
+        li      a7, CALL_NUMBER
+        ecall
+        la      a0, line_end
+        li      a7, CALL_PRINT
+        ecall
+        li      a0, 0
+        li      a7, CALL_END
+        ecall
+
+program_2:
+        la      a0, curious
+        li      a7, CALL_PRINT
+        ecall
+        lw      a0, running             # belongs to the kernel, so this fails
+        li      a7, CALL_NUMBER
+        ecall
+
+        .section .rodata
+hello:    .asciz "The kernel runs in machine mode.\\n"
+greeting: .asciz "Hello from user mode! 6 * 7 = "
+curious:  .asciz "Let me look into the kernel.\\n"
+program:  .asciz "Program "
+ended:    .asciz " ended with code "
+crashed:  .asciz " was stopped. mcause = "
+line_end: .asciz ".\\n"
+nothing:  .asciz "Nothing left to run.\\n"
+        .balign 4
+programs: .word program_1, program_2, 0
+code_end:
+
+        .data
+        .balign 4
+running:  .word 0                       # number of the program
+          .balign 16
+          .space 256
+kernel_stack_end:
+user_data:
+        .space  256                     # the stack of the programs
+user_end:
+`,
+  },
+  {
+    id: 'time-sharing', title: 'Time sharing with a timer', output: '1a2b3c4d5e\n',
+    source: `# Two programs run in turn, although neither ever gives up the CPU. A timer interrupts them.
+# They wait for each other in loops, so without the interrupts the first would wait forever.
+
+        .equ    SLICE, 5000             # counts of the timer until the other one gets its turn
+        .equ    MTIMECMP, 0x02004000
+        .equ    MTIME, 0x0200bff8
+        .equ    CALL_END, 0
+        .equ    CALL_PRINT, 1           # a0 = character
+
+        .text
+        .globl  _start
+_start:
+        la      t0, trap
+        csrw    mtvec, t0
+        li      t0, -1                  # user mode may use all memory
+        csrw    pmpaddr0, t0
+        li      t0, 0x1f
+        csrw    pmpcfg0, t0
+        call    set_timer
+        li      t0, 0x80                # the timer may interrupt user mode
+        csrw    mie, t0
+        la      t6, frame_1
+        j       continue
+
+set_timer:                              # interrupt in SLICE counts from now
+        li      t0, MTIME
+        lw      t1, 0(t0)
+        lw      t2, 4(t0)
+        li      t3, SLICE
+        add     t3, t1, t3
+        sltu    t1, t3, t1              # carry
+        add     t2, t2, t1
+        li      t0, MTIMECMP
+        li      t1, -1
+        sw      t1, 0(t0)               # not too early while the halves change
+        sw      t2, 4(t0)
+        sw      t3, 0(t0)
+        ret
+
+# ---- traps: mscratch has the frame of the program that runs, with x1 to x31 and mepc ----
+
+        .balign 4
+trap:
+        csrrw   t6, mscratch, t6
+        sw      ra, 4(t6)
+        sw      sp, 8(t6)
+        sw      gp, 12(t6)
+        sw      tp, 16(t6)
+        sw      t0, 20(t6)
+        sw      t1, 24(t6)
+        sw      t2, 28(t6)
+        sw      s0, 32(t6)
+        sw      s1, 36(t6)
+        sw      a0, 40(t6)
+        sw      a1, 44(t6)
+        sw      a2, 48(t6)
+        sw      a3, 52(t6)
+        sw      a4, 56(t6)
+        sw      a5, 60(t6)
+        sw      a6, 64(t6)
+        sw      a7, 68(t6)
+        sw      s2, 72(t6)
+        sw      s3, 76(t6)
+        sw      s4, 80(t6)
+        sw      s5, 84(t6)
+        sw      s6, 88(t6)
+        sw      s7, 92(t6)
+        sw      s8, 96(t6)
+        sw      s9, 100(t6)
+        sw      s10, 104(t6)
+        sw      s11, 108(t6)
+        sw      t3, 112(t6)
+        sw      t4, 116(t6)
+        sw      t5, 120(t6)
+        csrr    t0, mscratch            # the t6 of the program
+        sw      t0, 124(t6)
+        csrr    t0, mepc
+        sw      t0, 0(t6)
+
+        csrr    t0, mcause
+        bltz    t0, timer               # bit 31: an interrupt
+        li      t1, 8
+        bne     t0, t1, end             # a fault ends the program, too
+        li      t1, CALL_PRINT
+        bne     a7, t1, end
+        li      t1, 0x10000000
+        sb      a0, 0(t1)
+        lw      t0, 0(t6)
+        addi    t0, t0, 4               # go on after the ecall
+        sw      t0, 0(t6)
+        j       continue
+
+timer:
+        call    set_timer               # this also ends the signal
+        la      t0, frame_1             # the other program is next
+        la      t1, frame_2
+        xor     t0, t0, t1
+        xor     t6, t6, t0
+
+continue:                               # go on with the program whose frame is at t6
+        csrw    mscratch, t6
+        lw      t0, 0(t6)
+        csrw    mepc, t0
+        lw      ra, 4(t6)
+        lw      sp, 8(t6)
+        lw      gp, 12(t6)
+        lw      tp, 16(t6)
+        lw      t0, 20(t6)
+        lw      t1, 24(t6)
+        lw      t2, 28(t6)
+        lw      s0, 32(t6)
+        lw      s1, 36(t6)
+        lw      a0, 40(t6)
+        lw      a1, 44(t6)
+        lw      a2, 48(t6)
+        lw      a3, 52(t6)
+        lw      a4, 56(t6)
+        lw      a5, 60(t6)
+        lw      a6, 64(t6)
+        lw      a7, 68(t6)
+        lw      s2, 72(t6)
+        lw      s3, 76(t6)
+        lw      s4, 80(t6)
+        lw      s5, 84(t6)
+        lw      s6, 88(t6)
+        lw      s7, 92(t6)
+        lw      s8, 96(t6)
+        lw      s9, 100(t6)
+        lw      s10, 104(t6)
+        lw      s11, 108(t6)
+        lw      t3, 112(t6)
+        lw      t4, 116(t6)
+        lw      t5, 120(t6)
+        lw      t6, 124(t6)
+        mret
+
+end:
+        li      t0, 0x100000            # end the emulation
+        li      t1, 0x5555
+        sw      t1, 0(t0)
+        j       .
+
+# ---- two programs for user mode ----
+
+program_1:                              # prints the digits
+        li      s0, '1'
+        li      s1, '5'
+1:      lw      t0, turn                # wait until it is our turn
+        bnez    t0, 1b
+        mv      a0, s0
+        li      a7, CALL_PRINT
+        ecall
+        li      t0, 1
+        sw      t0, turn, t1
+        addi    s0, s0, 1
+        ble     s0, s1, 1b
+2:      j       2b                      # the other one ends it
+
+program_2:                              # prints the letters
+        li      s0, 'a'
+        li      s1, 'e'
+        li      s2, 1
+1:      lw      t0, turn
+        bne     t0, s2, 1b
+        mv      a0, s0
+        li      a7, CALL_PRINT
+        ecall
+        sw      zero, turn, t1
+        addi    s0, s0, 1
+        ble     s0, s1, 1b
+        li      a0, '\\n'
+        ecall
+        li      a7, CALL_END
+        ecall
+
+        .data
+        .balign 4
+turn:     .word 0
+frame_1:  .word program_1, 0, stack_1_end       # mepc, ra, sp; all others start as 0
+          .space 116
+frame_2:  .word program_2, 0, stack_2_end
+          .space 116
+          .balign 16
+          .space 128
+stack_1_end:
+          .space 128
+stack_2_end:
+`,
+  },
 ]
