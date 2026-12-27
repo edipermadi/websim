@@ -4,7 +4,7 @@ import { ARM_V7 } from '../src/arm-v7'
 import { A64 } from '../src/arm-v8/arch'
 import { createEdits, parseValue } from '../src/edits'
 import { RV32 } from '../src/rv32/arch'
-import { bytePlace, resolveWatch, type Watch } from '../src/watch'
+import { memoryPlace, resolveWatch, type Watch } from '../src/watch'
 
 const DATA = '\n.data\ntotal: .word 5\n'
 const PROGRAMS: [Arch, string, string][] = [
@@ -67,10 +67,10 @@ describe('edits by hand', () => {
     const [arch, , source] = PROGRAMS[0]
     const { program } = arch.assemble(source)
     arch.load(program!)
-    expect(bytePlace(arch.codeBase, arch.machine, arch.ramBase).write).toBeUndefined()
-    expect(bytePlace(0xe000ed08, arch.machine, arch.ramBase).write).toBeUndefined()
-    expect(bytePlace(arch.stackTop - 1, arch.machine, arch.ramBase).write).toBeDefined()
-    expect(bytePlace(arch.stackTop, arch.machine, arch.ramBase).write).toBeUndefined()
+    expect(memoryPlace(arch.codeBase, 1, arch.machine, arch.ramBase).write).toBeUndefined()
+    expect(memoryPlace(0xe000ed08, 1, arch.machine, arch.ramBase).write).toBeUndefined()
+    expect(memoryPlace(arch.stackTop - 1, 1, arch.machine, arch.ramBase).write).toBeDefined()
+    expect(memoryPlace(arch.stackTop, 1, arch.machine, arch.ramBase).write).toBeUndefined()
     expect(ARM_V7.register('pc')).toBeNull()
     expect(RV32.register('zero')).toBeNull()
     expect(A64.register('xzr')).toBeNull()

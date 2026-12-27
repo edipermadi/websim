@@ -74,7 +74,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280p
 .value-input { font: inherit; min-height: 0; min-width: 0; width: 100%; padding: 0 2px; border: 0; border-radius: 2px; outline: 2px solid var(--green); }
 .value-input[aria-invalid='true'] { outline-color: var(--red); color: var(--red); }
 .listing .value-input { width: 20ch; }
-.mem-bytes .value-input { width: 2ch; padding: 0; }
+.mem-bytes .value-input { width: 100%; padding: 0; text-align: right; }
 .mem-bytes .can { cursor: pointer; }
 .reg button.reg-name { grid-row: span 2; color: var(--muted); font-size: 13px; align-self: center; }
 .freg .reg-name { color: var(--muted); font-size: 13px; }
@@ -136,8 +136,9 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280p
 .mem-row { display: flex; gap: 14px; padding: 0 10px; font: 13px/1.6 var(--mono); white-space: pre; width: max-content; }
 .mem-addr, .mem-text { color: var(--muted); }
 .mem-bytes { display: flex; }
-.mem-bytes i { font-style: normal; padding: 0 3px; }
-.mem-bytes i:nth-child(8) { margin-right: 6px; }
+.mem-bytes i { font-style: normal; box-sizing: content-box; width: var(--digits); padding: 0 3px; text-align: right; }
+.mem-bytes.large i { padding: 0 5px; }
+.mem-bytes i.middle { margin-right: 6px; }
 .mem-bytes .none { color: var(--line); }
 .mem-bytes .target { box-shadow: inset 0 -2px var(--green); }
 .mem-bytes .hot { background: var(--copper-bg); color: var(--copper); font-weight: 600; }

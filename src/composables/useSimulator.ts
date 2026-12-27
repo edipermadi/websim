@@ -3,6 +3,7 @@ import type { Arch, CoreMachine, CoreProgram, Place, Row } from '../arch'
 import { hex } from '../core/bits'
 import type { Diagnostic } from '../core/source'
 import { createEdits, parseValue } from '../edits'
+import type { MemoryFormat } from '../memory-format'
 import { changedWatch, resolveWatch, watchHex, type Watch, type WatchSpec } from '../watch'
 import { exerciseFromHash, programFromHash, programHash } from '../share'
 
@@ -34,6 +35,7 @@ const breakpointLines = ref<number[]>([])
 const previous = shallowRef<Uint32Array>(new Uint32Array())
 const previousFp = shallowRef<Uint32Array>(new Uint32Array())
 const memoryAddress = ref(0)
+const memoryFormat = ref<MemoryFormat>({ size: 1, format: 'hex' })
 const watches = ref<WatchSpec[]>([])
 /** The watches in the loaded program, or what is wrong with them. */
 const watched = shallowRef<(Watch | string)[]>([])
@@ -314,7 +316,7 @@ export function useArch<M extends CoreMachine, P extends CoreProgram>(a: Arch<M,
 
 /** The one simulator of the page. Views for a single CPU name its machine type. */
 export const useSimulator = <M extends CoreMachine = CoreMachine>() => ({
-  arch, machine: machine as M, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
+  arch, machine: machine as M, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, memoryFormat, rows, currentLine, status,
   watches, watched, watchedBefore, addWatch, removeWatch, canEdit, canUndo, edit,
   type, assembled: flush, init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

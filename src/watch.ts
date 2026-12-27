@@ -24,23 +24,24 @@ export function resolveWatch(spec: WatchSpec, machine: CoreMachine, program: Cor
   const address = base + (m[3] ? Number(m[3]) * (m[2] === '-' ? -1 : 1) : 0)
   const { size } = spec
   for (let k = 0; k < size; k++) if (address < 0 || machine.peek(address + k) === null) return `Nothing is mapped at 0x${Math.max(0, address + k).toString(16)}.`
+  const place = memoryPlace(address, size, machine, arch.ramBase)
+  return { ...place, last: place.read() }
+}
+
+/** A little-endian value in memory. What is not mapped reads as 0. */
+export function memoryPlace(address: number, size: number, machine: CoreMachine, ramBase: number): Place {
   const part = (from: number, bytes: number) => {
     let v = 0
     for (let k = bytes - 1; k >= 0; k--) v = v * 256 + (machine.peek(address + from + k) ?? 0)
     return v
   }
   const read = size === 8 ? () => (BigInt(part(4, 4)) << 32n) | BigInt(part(0, 4)) : () => part(0, size)
-  return { ...memoryPlace(address, size, read, machine, arch.ramBase), last: read() }
-}
-
-function memoryPlace(address: number, size: number, read: Place['read'], { ram }: CoreMachine, ramBase: number): Place {
+  const { ram } = machine
   const at = address - ramBase
   // Only RAM can be changed: the program is read-only, and system registers have side effects.
   if (at < 0 || at + size > ram.length) return { read, size }
   return { read, size, write: (v) => { for (let k = 0; k < size; k++) ram[at + k] = Number((v >> BigInt(8 * k)) & 0xffn) } }
 }
-/** One byte of memory. */
-export const bytePlace = (address: number, machine: CoreMachine, ramBase: number) => memoryPlace(address, 1, () => machine.peek(address) ?? 0, machine, ramBase)
 
 /** Looks at all watches again. Returns the index of the first that changed, with its old value, or null. */
 export function changedWatch(watches: (Watch | string)[]): { index: number; from: number | bigint; to: number | bigint } | null {
