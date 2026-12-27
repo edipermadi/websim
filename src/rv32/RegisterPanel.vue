@@ -22,7 +22,7 @@ const pc = computed(() => { void tick.value; return machine.pc })
     </div>
     <div class="flags">
       <span class="flag" title="Program counter: the address of the next instruction">pc<b>{{ hex(pc) }}</b></span>
-      <span class="state">RV32IM</span>
+      <span class="state">RV32</span>
     </div>
   </section>
 </template>

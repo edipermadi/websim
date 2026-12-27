@@ -36,6 +36,19 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     mul: 'Multiply, keeping the low 32 bits', mulh: 'High 32 bits of a signed product', mulhu: 'High 32 bits of an unsigned product', mulhsu: 'High 32 bits of signed rs1 times unsigned rs2',
     div: 'Signed division, rounding toward zero; by zero gives -1', divu: 'Unsigned division; by zero gives 0xffffffff', rem: 'Signed remainder; by zero gives rs1', remu: 'Unsigned remainder; by zero gives rs1',
   } },
+  { title: 'Address calculation (Zba)', entries: { sh1add: 'Add rs1 * 2 to rs2', sh2add: 'Add rs1 * 4 to rs2', sh3add: 'Add rs1 * 8 to rs2' } },
+  { title: 'Bit manipulation (Zbb)', entries: {
+    andn: 'AND with the inverse of rs2', orn: 'OR with the inverse of rs2', xnor: 'Inverse of exclusive OR',
+    clz: 'Count the zeros above the highest 1 bit', ctz: 'Count the zeros below the lowest 1 bit', cpop: 'Count the bits that are 1',
+    min: 'Smaller of two signed numbers', minu: 'Smaller of two unsigned numbers', max: 'Larger of two signed numbers', maxu: 'Larger of two unsigned numbers',
+    rol: 'Rotate left by the low 5 bits of rs2', ror: 'Rotate right by the low 5 bits of rs2', rori: 'Rotate right by a constant',
+    rev8: 'Reverse the order of the bytes', 'orc.b': 'Set each byte that is not 0 to 0xff',
+    'sext.b': 'Extend the sign of the low byte', 'sext.h': 'Extend the sign of the low halfword', 'zext.h': 'Keep the low halfword and clear the upper bits',
+  } },
+  { title: 'Single bits (Zbs)', entries: {
+    bset: 'Set the bit that rs2 gives', bseti: 'Set one bit', bclr: 'Clear the bit that rs2 gives', bclri: 'Clear one bit', binv: 'Invert the bit that rs2 gives', binvi: 'Invert one bit', bext: 'Get the bit that rs2 gives, as 0 or 1', bexti: 'Get one bit, as 0 or 1',
+  } },
+  { title: 'Conditional zero (Zicond)', entries: { 'czero.eqz': 'Set rd to 0 if rs2 is 0, otherwise to rs1', 'czero.nez': 'Set rd to 0 if rs2 is not 0, otherwise to rs1' } },
   { title: 'System', entries: {
     ecall: 'Ask the system for a service, chosen by a7', ebreak: 'Stop at a breakpoint', fence: 'Order memory accesses; no effect here',
   } },
@@ -48,4 +61,4 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   } },
 ]
 const ALL = new Map(GROUPS.flatMap((g) => Object.entries(g.entries)))
-export const describeOp = (op: string): string => ALL.get(op) ?? 'Not an instruction of RV32IM'
+export const describeOp = (op: string): string => ALL.get(op) ?? 'Not an instruction that the simulator knows'

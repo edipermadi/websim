@@ -292,4 +292,96 @@ times:
 table:  .word   plus, minus, times
 `,
   },
+  {
+    id: 'orc', title: 'Zbb: length of a string', output: 'length = 38\n',
+    source: `# Finds the end of a string four bytes at a time. orc.b turns each byte
+# into 0xff, except one that is 0.
+_start:
+        la      a0, before
+        li      a7, 4
+        ecall
+
+        la      a0, text
+        call    length
+        li      a7, 1
+        ecall
+        li      a0, '\\n'
+        li      a7, 11
+        ecall
+        li      a7, 10
+        ecall
+
+# length(a0 = string that starts at a multiple of 4)
+length:
+        mv      t0, a0
+        li      t2, -1
+1:
+        lw      t1, 0(t0)
+        addi    t0, t0, 4
+        orc.b   t1, t1
+        beq     t1, t2, 1b      # all four bytes are characters
+
+        not     t1, t1          # now only the zero bytes are 0xff
+        ctz     t1, t1          # bits below the first of them
+        srli    t1, t1, 3       # bytes
+        sub     a0, t0, a0
+        add     a0, a0, t1
+        addi    a0, a0, -4      # t0 has already moved on
+        ret
+
+        .section .rodata
+before: .asciz  "length = "
+        .align  2
+text:   .asciz  "Four bytes are faster than one by one."
+`,
+  },
+  {
+    id: 'bitset', title: 'Zba, Zbs: a set in one register', output: '3 17 28 \n3 numbers\n',
+    source: `# Bit n of s0 tells whether n is in the set. The result is sorted, and
+# has no number twice.
+        .equ    COUNT, 5
+
+_start:
+        li      s0, 0           # the empty set
+        li      s1, 0           # index
+        la      s2, list
+add_next:
+        sh2add  t0, s1, s2      # s2 + 4 * s1
+        lw      t0, 0(t0)
+        bset    s0, s0, t0      # add the number
+        addi    s1, s1, 1
+        li      t1, COUNT
+        blt     s1, t1, add_next
+
+        bclri   s0, s0, 9       # remove 9
+
+        mv      s3, s0
+show_next:
+        ctz     s4, s3          # the smallest number that is left
+        mv      a0, s4
+        li      a7, 1
+        ecall
+        li      a0, ' '
+        li      a7, 11
+        ecall
+        bclr    s3, s3, s4
+        bnez    s3, show_next
+
+        li      a0, '\\n'
+        ecall
+        cpop    a0, s0          # how many
+        li      a7, 1
+        ecall
+        la      a0, after
+        li      a7, 4
+        ecall
+        li      a7, 10
+        ecall
+
+        .section .rodata
+        .align  2
+list:   .word   17, 3, 9, 28, 3
+after:  .asciz  " numbers\\n"
+`,
+  },
 ]

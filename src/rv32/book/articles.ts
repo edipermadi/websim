@@ -14,6 +14,7 @@ const SYNTAX: Record<Format, [operands: string, sample: string, limits?: string]
   B: ['rs1, rs2, label', 'a0, a1, 1b', 'label within -4096 to +4094 bytes; see [[branching]] for what happens beyond'],
   U: ['rd, imm', 'a0, 0x12345', '`imm` goes from 0 to `0xfffff`'],
   J: ['rd, label', 'a0, 1b', 'label within -1048576 to +1048574 bytes'],
+  unary: ['rd, rs1', 'a0, a1'],
   fence: ['pred, succ', 'rw, w'],
   system: ['', ''],
 }
@@ -25,11 +26,16 @@ const entry = (names: string, title: string, about: string, forms: Form[], opera
 }
 /** An instruction of the CPU. `forms` adds to the usual syntax of its format. */
 function real(op: string, title: string, about: string, operation: string, example: string, extra: Extra = {}): Article {
-  const { format, f7 } = ISA.get(op)!
+  const { format, extension } = ISA.get(op)!
   const [operands, sample, limits] = op === 'jalr' ? SYNTAX.load : SYNTAX[format]
   const label = format === 'B' || format === 'J' ? '1: ' : ''
   const forms: Form[] = [[`${op} ${operands}`.trim(), `${label}${op} ${sample}`.trim(), limits]]
-  return entry(op, title, about, [...forms, ...(extra.forms ?? [])], operation, example, format === 'R' && f7 === 1 ? 'M extension' : 'RV32I base', extra)
+  return entry(op, title, about, [...forms, ...(extra.forms ?? [])], operation, example, extension ? `${extension} extension` : 'RV32I base', extra)
+}
+/** Instructions of an extension that belong together. */
+function group(names: string, title: string, about: string, operation: string, example: string, extra: Extra = {}): Article {
+  const forms = names.split(' ').map((op): Form => { const [operands, sample, limits] = SYNTAX[ISA.get(op)!.format]; return [`${op} ${operands}`, `${op} ${sample}`, limits] })
+  return entry(names, title, about, forms, operation, example, `${ISA.get(names.split(' ')[0])!.extension} extension`, extra)
 }
 /** Another way to write an instruction, with what it stands for. */
 function short(syntax: string, sample: string, to: string[], limits?: string): Form {
@@ -182,10 +188,10 @@ const VALUES: Article[] = [
   pseudo('neg', 'Negate', 'Changes the sign of a number.', [short('neg rd, rs', 'neg a0, a1', ['sub rd, zero, rs'])], 'rd = -rs', 'li   a1, 5\nneg  a0, a1             # a0 = -5\nneg  a0, a0             # a0 = 5', { notes: ['The most negative number, -2147483648, has no positive partner and stays as it is.'], see: ['sub', 'not'] }),
   pseudo('sext.b sext.h', 'Sign-extend a byte or halfword', 'Takes the low 8 or 16 bits of a register as a signed number, and extends it to 32 bits.', [
     short('sext.b rd, rs', 'sext.b a0, a1', ['slli rd, rs, 24', 'srai rd, rd, 24']), short('sext.h rd, rs', 'sext.h a0, a1', ['slli rd, rs, 16', 'srai rd, rd, 16']),
-  ], 'rd = sext(rs[7:0])        sext.b\nrd = sext(rs[15:0])       sext.h', 'li   a1, 0x12fe\nsext.b a0, a1           # a0 = -2\nsext.h a2, a1           # a2 = 0x12fe', { notes: ['When the number comes from memory, [[lb]] and [[lh]] do this while loading.', 'With the Zbb extension, each is a single real instruction.'], see: ['zext.b', 'lb', 'lh', 'srai'] }),
+  ], 'rd = sext(rs[7:0])        sext.b\nrd = sext(rs[15:0])       sext.h', 'li   a1, 0x12fe\nsext.b a0, a1           # a0 = -2\nsext.h a2, a1           # a2 = 0x12fe', { notes: ['When the number comes from memory, [[lb]] and [[lh]] do this while loading.', 'After `.option arch, +zbb`, each is a single real instruction. See [[bit-manipulation]].'], see: ['zext.b', 'lb', 'lh', 'srai'] }),
   pseudo('zext.b zext.h', 'Zero-extend a byte or halfword', 'Keeps the low 8 or 16 bits of a register, and clears the others.', [
     short('zext.b rd, rs', 'zext.b a0, a1', ['andi rd, rs, 255']), short('zext.h rd, rs', 'zext.h a0, a1', ['slli rd, rs, 16', 'srli rd, rd, 16']),
-  ], 'rd = rs & 0xff            zext.b\nrd = rs & 0xffff          zext.h', 'li   a1, 0x123456fe\nzext.b a0, a1           # a0 = 0xfe\nzext.h a2, a1           # a2 = 0x56fe', { notes: ['The mask `0xffff` does not fit into [[andi]], so `zext.h` takes two shifts.', 'When the number comes from memory, [[lbu]] and [[lhu]] do this while loading.'], see: ['sext.b', 'andi', 'lbu', 'lhu'] }),
+  ], 'rd = rs & 0xff            zext.b\nrd = rs & 0xffff          zext.h', 'li   a1, 0x123456fe\nzext.b a0, a1           # a0 = 0xfe\nzext.h a2, a1           # a2 = 0x56fe', { notes: ['The mask `0xffff` does not fit into [[andi]], so `zext.h` takes two shifts. After `.option arch, +zbb`, it is a single real instruction; see [[bit-manipulation]].', 'When the number comes from memory, [[lbu]] and [[lhu]] do this while loading.'], see: ['sext.b', 'andi', 'lbu', 'lhu'] }),
   pseudo('nop', 'No operation', 'Does nothing. It fills space.', [short('nop', 'nop', ['addi zero, zero, 0'])], 'nothing', '', { notes: ['Every calculation with `zero` as its destination does nothing too, but this one is the official way.', 'The assembler uses it to fill gaps in code that `.align` makes.'], see: ['addi', 'unimp'] }),
 ]
 const SETS: Article[] = [
@@ -218,9 +224,46 @@ const FLOW: Article[] = [
   pseudo('tail', 'Tail call', 'Jumps to a function as the last act of another. The called function then returns directly to the first caller.', [short('tail label', '1: tail 1b', ['jal zero, label'], 'label within about 1 MB')], 'pc = address of label', 'li   a0, 5\ncall next_square\nmv   a1, a0             # a1 = 36\nli   a7, 10\necall\n\nnext_square:\naddi a0, a0, 1\ntail square             # instead of call and ret\n\nsquare:\nmul  a0, a0, a0\nret', { notes: ['Restore `sp`, `ra` and the `s` registers before it, as before a [[ret]].', 'GNU `as` may use `t1` for the address if the function is far away, so do not pass anything in `t1`.'], see: ['call', 'j', 'ret'] }),
 ]
 
+const BIT = 'Only the low 5 bits of `rs2` count, so bit 33 means bit 1.'
+const ADDRESSES: Article[] = [
+  group('sh1add sh2add sh3add', 'Shift and add', 'Multiplies the first register by 2, 4 or 8, and adds the second. With an index and the address of an array, this is the address of an element.', 'rd = (rs1 << 1) + rs2        sh1add\nrd = (rs1 << 2) + rs2        sh2add\nrd = (rs1 << 3) + rs2        sh3add', '# the word with index 2\nli   a1, 2\nla   a2, list\nsh2add a0, a1, a2\nlw   a0, 0(a0)          # a0 = 30\nret\n.data\nlist: .word 10, 20, 30', {
+    notes: ['The index comes first and the address second.', 'Use `sh1add` for halfwords, `sh2add` for words and `sh3add` for elements of 8 bytes.', 'They also multiply by small constants: `sh1add a0, a1, a1` is 3 times `a1`, `sh2add` gives 5 times and `sh3add` 9 times.'], see: ['slli', 'add', 'lw'] }),
+]
+const BITS: Article[] = [
+  group('andn orn xnor', 'Logic with an inverted operand', 'Inverts the second operand, then combines the two. For `xnor`, this is the same as inverting the result.', 'rd = rs1 & ~rs2        andn\nrd = rs1 | ~rs2        orn\nrd = ~(rs1 ^ rs2)      xnor', 'li   a1, 0x3c\nli   a2, 0x0f\nandn a0, a1, a2         # a0 = 0x30\norn  a3, a1, a2         # a3 = -4\nxnor a4, a1, a2         # a4 = -52', {
+    notes: ['`andn` clears the bits of `rs1` that are 1 in a mask, without a [[not]] before it.', 'They have no form with a constant. [[andi]] with the inverted constant does the same.'], see: ['and', 'or', 'xor', 'not', 'bclr'] }),
+  group('clz ctz', 'Count leading or trailing zeros', 'Counts the zero bits above the highest 1, or below the lowest 1.', 'rd = number of zeros at the top        clz\nrd = number of zeros at the bottom     ctz', 'li   a1, 0xf0\nclz  a0, a1             # a0 = 24\nctz  a2, a1             # a2 = 4\nclz  a3, zero           # a3 = 32', {
+    notes: ['Both give 32 for zero.', '31 minus `clz` is the number of the highest 1 bit, which is also the logarithm to base 2, rounded down.', '`ctz` is the number of the lowest 1 bit. Together with [[bclr]], it visits all bits of a set.'], see: ['cpop', 'bext', 'orc.b'] }),
+  group('cpop', 'Count the 1 bits', 'Counts how many bits of a register are 1. The name is short for "count population".', 'rd = number of bits that are 1', 'li   a1, 0b10110100\ncpop a0, a1             # a0 = 4', {
+    notes: ['The lowest bit of the result is the parity: 1 if the number of ones is odd.', 'A number is a power of two if its count is 1.'], see: ['clz'] }),
+  group('min minu max maxu', 'Minimum and maximum', 'Compares two numbers, and keeps the smaller or the larger one. `min` and `max` are for signed numbers, and `minu` and `maxu` for unsigned ones.', 'rd = signed(rs1) < signed(rs2) ? rs1 : rs2        min\nrd = rs1 < rs2 ? rs1 : rs2                        minu\nrd = signed(rs1) > signed(rs2) ? rs1 : rs2        max\nrd = rs1 > rs2 ? rs1 : rs2                        maxu', '# limit a number to 0..255\nli   a1, 300\nli   t0, 255\nmin  a0, a1, t0         # a0 = 255\nmax  a0, a0, zero       # a0 = 255\nli   a1, -7\nmin  a2, a1, t0         # a2 = -7\nmax  a2, a2, zero       # a2 = 0', {
+    notes: ['No branch is needed, so the CPU has nothing to guess.', 'The absolute value takes two instructions: `neg t0, a1` and `max a0, a1, t0`.'], see: ['slt', 'blt', 'czero.eqz'] }),
+  group('rol ror rori', 'Rotate', 'Shifts a register, and brings the bits that fall out at one end back in at the other. `rol` goes left, `ror` and `rori` go right.', 'rd = (rs1 << n) | (rs1 >> (32 - n))        rol\nrd = (rs1 >> n) | (rs1 << (32 - n))        ror, rori', 'li   a1, 0x12345678\nli   a2, 8\nrol  a0, a1, a2         # a0 = 0x34567812\nror  a3, a1, a2         # a3 = 0x78123456\nrori a4, a1, 4          # a4 = 0x81234567', {
+    notes: [DISTANCE, 'There is no `roli`. To rotate left by n, rotate right by 32 - n.', constant('ror', 'rori')], see: ['sll', 'srl', 'rev8'] }),
+  group('rev8', 'Reverse bytes', 'Puts the four bytes of a register in the opposite order.', 'rd = rs1[7:0] : rs1[15:8] : rs1[23:16] : rs1[31:24]', 'li   a1, 0x12345678\nrev8 a0, a1             # a0 = 0x78563412', {
+    notes: ['Data from networks and many file formats has the highest byte first. Load it with [[lw]], then use `rev8`.', 'To swap the bytes of a halfword, follow it with `srli a0, a0, 16`.'], see: ['rol', 'orc.b', 'lw'] }),
+  group('orc.b', 'Combine the bits of each byte', 'Looks at each byte on its own. A byte that is 0 stays 0, and any other becomes `0xff`.', 'for each byte: rd[byte] = rs1[byte] == 0 ? 0 : 0xff', '# where is the end of the text?\nli   a1, 0x00006948     # "Hi", 0, 0\norc.b a0, a1            # a0 = 0xffff\nnot  a0, a0\nctz  a0, a0             # a0 = 16\nsrli a0, a0, 3          # a0 = 2', {
+    notes: ['It finds the zero byte at the end of a string in four bytes at once, as in the example: invert the result, and [[ctz]] tells where the first zero byte is.', 'If the result is -1, there is no zero byte.'], see: ['ctz', 'rev8'] }),
+]
+const SINGLE: Article[] = [
+  group('bset bseti', 'Set a bit', 'Sets one bit to 1, and copies the others.', 'rd = rs1 | (1 << n)', 'li   a1, 5\nbset a0, zero, a1       # a0 = 32\nbseti a2, a0, 0         # a2 = 33', {
+    notes: [BIT, '`bset rd, zero, rs` is 2 to the power `rs`.', '`bseti` reaches every bit. [[ori]] only reaches bits 0 to 10 on their own.', constant('bset', 'bseti')], see: ['bclr', 'binv', 'bext', 'or'] }),
+  group('bclr bclri', 'Clear a bit', 'Sets one bit to 0, and copies the others.', 'rd = rs1 & ~(1 << n)', '# visit the bits of a set\nli   a1, 0b101000\nctz  a0, a1             # a0 = 3\nbclr a1, a1, a0\nctz  a2, a1             # a2 = 5\nbclri a3, a1, 5         # a3 = 0', {
+    notes: [BIT, constant('bclr', 'bclri')], see: ['bset', 'andn', 'ctz'] }),
+  group('binv binvi', 'Invert a bit', 'Changes one bit from 0 to 1 or from 1 to 0, and copies the others.', 'rd = rs1 ^ (1 << n)', 'li   a1, 5\nbinv a0, a1, zero       # a0 = 4\nbinvi a2, a1, 1         # a2 = 7', {
+    notes: [BIT, constant('binv', 'binvi')], see: ['bset', 'xor'] }),
+  group('bext bexti', 'Get a bit', 'Takes one bit of a register. The result is 0 or 1.', 'rd = (rs1 >> n) & 1', 'li   a1, 0b1010\nli   a2, 3\nbext a0, a1, a2         # a0 = 1\nbexti a3, a1, 2         # a3 = 0', {
+    notes: [BIT, 'Branch on the result with [[beqz]] or [[bnez]].', constant('bext', 'bexti')], see: ['bset', 'andi', 'srl'] }),
+]
+const CONDITIONAL: Article[] = [
+  group('czero.eqz czero.nez', 'Zero if a condition holds', 'Copies the first register, or gives 0, depending on whether the second register is zero.', 'rd = rs2 == 0 ? 0 : rs1        czero.eqz\nrd = rs2 != 0 ? 0 : rs1        czero.nez', '# a0 = a3 ? a1 : a2, without a branch\nli   a1, 10\nli   a2, 20\nli   a3, 1\nczero.eqz t0, a1, a3    # t0 = 10\nczero.nez t1, a2, a3    # t1 = 0\nor   a0, t0, t1         # a0 = 10', {
+    notes: ['The name says when the result is zero: `czero.eqz` gives 0 if the condition is equal to zero.', 'Two of them and an [[or]] choose between two values, as in the example.', 'With one, you can add only if a condition holds: `czero.eqz t0, a1, a3` and `add a0, a0, t0`.', 'Make the condition with [[slt]], [[sltu]], or [[xor]] for "not equal".'], see: ['slt', 'min', 'seqz'] }),
+]
+
 export const SECTIONS: Section[] = [
   { title: 'Arithmetic', articles: ARITHMETIC }, { title: 'Comparisons', articles: COMPARE }, { title: 'Logic', articles: LOGIC }, { title: 'Shifts', articles: SHIFTS },
   { title: 'Loads', articles: LOADS }, { title: 'Stores', articles: STORES }, { title: 'Branches', articles: BRANCHES }, { title: 'Jumps', articles: JUMPS },
   { title: 'Multiplication (M)', articles: MULTIPLY }, { title: 'Division (M)', articles: DIVIDE }, { title: 'System', articles: SYSTEM },
+  { title: 'Address calculation (Zba)', articles: ADDRESSES }, { title: 'Bit manipulation (Zbb)', articles: BITS }, { title: 'Single bits (Zbs)', articles: SINGLE }, { title: 'Conditional zero (Zicond)', articles: CONDITIONAL },
   { title: 'Pseudo: constants and registers', articles: VALUES }, { title: 'Pseudo: comparisons', articles: SETS }, { title: 'Pseudo: branches and calls', articles: FLOW },
 ]

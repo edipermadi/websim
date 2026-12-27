@@ -1,4 +1,4 @@
-// Differential test: random RV32IM instructions run on this simulator and on QEMU.
+// Differential test: random instructions of RV32IM, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
 // Skipped when qemu-system-riscv32 is not installed.
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -30,7 +30,7 @@ function randomInstruction(next: () => number): string {
   const d = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a5', 'zero'])
   const r = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'zero'])
   const imm = () => pick([0, 1, -1, 2047, -2048, n(4096) - 2048])
-  switch (n(12)) {
+  switch (n(17)) {
     case 0: case 1: return `${pick(['add', 'sub', 'sll', 'slt', 'sltu', 'xor', 'srl', 'sra', 'or', 'and'])} ${d()}, ${r()}, ${r()}`
     case 2: case 3: case 4: return `${pick(['mul', 'mulh', 'mulhsu', 'mulhu', 'div', 'divu', 'rem', 'remu'])} ${d()}, ${r()}, ${r()}`
     case 5: case 6: return `${pick(['addi', 'slti', 'sltiu', 'xori', 'ori', 'andi'])} ${d()}, ${r()}, ${imm()}`
@@ -38,6 +38,10 @@ function randomInstruction(next: () => number): string {
     case 8: { const [m, size] = pick([['lb', 1], ['lh', 2], ['lw', 4], ['lbu', 1], ['lhu', 2]] as const); return `${m} ${d()}, ${n(8 / size) * size}(a6)` }
     case 9: { const [m, size] = pick([['sb', 1], ['sh', 2], ['sw', 4]] as const); return `${m} ${r()}, ${n(8 / size) * size}(a6)` }
     case 10: return `${pick(['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu', 'bgt', 'ble', 'bgtu', 'bleu'])} ${r()}, ${r()}, 1f\naddi a0, a0, 1\n1: xori a1, a1, 1`
+    case 12: case 13: return `${pick(['sh1add', 'sh2add', 'sh3add', 'andn', 'orn', 'xnor', 'min', 'minu', 'max', 'maxu', 'rol', 'ror'])} ${d()}, ${r()}, ${r()}`
+    case 14: return `${pick(['clz', 'ctz', 'cpop', 'orc.b', 'rev8'])} ${d()}, ${r()}`
+    case 15: return pick([`${pick(['bset', 'bclr', 'binv', 'bext', 'czero.eqz', 'czero.nez'])} ${d()}, ${r()}, ${r()}`, `${pick(['rori', 'bseti', 'bclri', 'binvi', 'bexti'])} ${d()}, ${r()}, ${n(32)}`])
+    case 16: return `.option arch, +zbb\n${pick(['sext.b', 'sext.h', 'zext.h'])} ${d()}, ${r()}\n.option arch, -zbb`
     default: return pick([`lui ${d()}, ${n(0x100000)}`, `auipc ${d()}, ${n(0x100000)}`, `jal ${d()}, 1f\naddi a0, a0, 1\n1:`, `la a5, 1f\njalr ${d()}, 4(a5)\n1: addi a0, a0, 1\naddi a1, a1, 1`, `${pick(['seqz', 'snez', 'sltz', 'sgtz', 'neg', 'not', 'mv', 'sext.b', 'sext.h', 'zext.b', 'zext.h'])} ${d()}, ${r()}`,
       'fence', `sw a0, 0(a6)\nlbu a1, ${n(4)}(a6)`, `li ${d()}, ${next()}`])
   }
@@ -67,7 +71,7 @@ function buildSource(seed: number): { source: string; blocks: string[] } {
   return { source: lines.join('\n'), blocks }
 }
 
-describe.skipIf(!hasQemu)('RV32IM execution matches QEMU', () => {
+describe.skipIf(!hasQemu)('RV32 execution matches QEMU', () => {
   it.concurrent.each([1, 2, 3, 4, 5, 6])('random program %i', async (seed) => {
     const { source, blocks } = buildSource(seed)
     const { program, errors } = assemble(source)
@@ -76,7 +80,7 @@ describe.skipIf(!hasQemu)('RV32IM execution matches QEMU', () => {
     const file = join(dir, 'image.bin')
     writeFileSync(file, program!.code)
     // An empty board with flat RAM from address 0. QEMU exits cleanly on SIGTERM, which would make a timeout look like a short run.
-    const q = await promisify(execFile)('qemu-system-riscv32', ['-M', 'none', '-cpu', 'rv32', '-m', '600M', '-device', `loader,file=${file},addr=${CODE_BASE},force-raw=on`, '-device', `loader,addr=${CODE_BASE},cpu-num=0`,
+    const q = await promisify(execFile)('qemu-system-riscv32', ['-M', 'none', '-cpu', 'rv32,zba=true,zbb=true,zbs=true,zicond=true', '-m', '600M', '-device', `loader,file=${file},addr=${CODE_BASE},force-raw=on`, '-device', `loader,addr=${CODE_BASE},cpu-num=0`,
       '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', 'enable=on,target=native'], { encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL' })
     rmSync(dir, { recursive: true })
     const m = new Machine()

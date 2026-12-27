@@ -4,7 +4,7 @@ import { SERVICES } from '../reference'
 
 const program = (code: string): Block => ({ code: code.split('\n').map((l) => (!l || /^(\w+:|\.|#)/.test(l) ? l : `        ${l}`)).join('\n'), run: true })
 const binary = (n: number, width: number) => `\`${n.toString(2).padStart(width, '0')}\``
-const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I' }
+const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I' }
 
 /** Who must keep a register, by number. */
 const USE = (n: number): [use: string, keeps: string] => {
@@ -131,7 +131,26 @@ export const CHAPTERS: Chapter[] = [
     program('li   a1, 64\naddi t0, a1, -1\nand  t0, t0, a1\nseqz a0, t0             # a0 = 1\nret'),
     '**Count the 1 bits.** Each round clears the lowest one:',
     program('li   a1, 0b10110100\nli   a0, 0\nbeqz a1, 2f\n1:\naddi t0, a1, -1\nand  a1, a1, t0\naddi a0, a0, 1\nbnez a1, 1b\n2:\nmv   a2, a0             # a2 = 4\nret'),
-    'The [[extensions|Zbb extension]] has real instructions for most of these.',
+    '[[bit-manipulation]] has shorter answers to most of these.',
+  ] },
+  { id: 'bit-manipulation', title: 'Bit manipulation', blocks: [
+    'Four extensions add small instructions that replace two to ten others. Many newer CPUs have them, and compilers use them if they are told so.',
+    { table: [['Extension', 'For', 'Instructions'], ['Zba', 'addresses of array elements', '[[sh1add]], [[sh2add]], [[sh3add]]'], ['Zbb', 'everyday bit work', '[[andn]], [[orn]], [[xnor]], [[clz]], [[ctz]], [[cpop]], [[min]], [[minu]], [[max]], [[maxu]], [[rol]], [[ror]], [[rori]], [[rev8]], [[orc.b]], [[sext.b]], [[sext.h]], [[zext.h]]'], ['Zbs', 'single bits', '[[bset]], [[bclr]], [[binv]], [[bext]] and their forms with a constant'], ['Zicond', 'choosing without a branch', '[[czero.eqz]], [[czero.nez]]']] },
+    '**B** is short for Zba, Zbb and Zbs together.',
+    '**Turning them on.** The simulator always knows these instructions. GNU `as` needs to be told, with an option such as `-march=rv32im_zba_zbb_zbs_zicond` or with a line in the program:',
+    { code: '.option arch, +zba, +zbb, +zbs, +zicond' },
+    'That line changes one thing here too: [[sext.b]], [[sext.h]] and [[zext.h]] become single instructions of Zbb. Without it, each is two shifts, which run on every CPU.',
+    program('li   a1, 0x80\nsext.b a0, a1           # a0 = -128\n.option arch, +zbb\nsext.b a2, a1           # a2 = -128\nret'),
+    '**Array element.** Compare this with [[slli]] and [[add]]:',
+    program('li   a1, 3\nla   a2, squares\nsh2add t0, a1, a2\nlw   a0, 0(t0)          # a0 = 9\nret\n.data\nsquares: .word 0, 1, 4, 9, 16'),
+    '**Absolute value:**',
+    program('li   a1, -42\nneg  t0, a1\nmax  a0, a1, t0         # a0 = 42\nret'),
+    '**Highest bit.** This is the logarithm to base 2, rounded down:',
+    program('li   a1, 1000\nclz  t0, a1\nli   t1, 31\nsub  a0, t1, t0         # a0 = 9\nret'),
+    '**Choose without a branch.** A comparison gives the condition, and Zicond uses it:',
+    program('# the price is 80 from 10 pieces on, otherwise 100\nli   a1, 12\nli   t1, 80\nli   t2, 100\nslti t0, a1, 10         # t0 = 0\nczero.nez t1, t1, t0\nczero.eqz t2, t2, t0\nor   a0, t1, t2         # a0 = 80\nret'),
+    '**A set of small numbers** fits into one register, with one bit for each. [[bset]] adds a number, [[bclr]] removes it, [[bext]] asks for it, [[cpop]] counts them and [[ctz]] finds the smallest:',
+    program('li   a1, 0\nbseti a1, a1, 7\nbseti a1, a1, 20\nbexti a0, a1, 20        # a0 = 1\ncpop a2, a1             # a2 = 2\nctz  a3, a1             # a3 = 7\nret'),
   ] },
   { id: 'pseudo-instructions', title: 'Pseudo-instructions', blocks: [
     'The CPU does not know instructions such as [[li]] or [[ret]]. The assembler translates them to real ones, which is what you see in the machine code view and in a debugger.',
@@ -160,10 +179,12 @@ export const CHAPTERS: Chapter[] = [
     'The lowest two bits of a 32-bit instruction are always `11`. All other values mark the 16-bit instructions of the C extension. Words of only zeros or only ones are illegal on purpose: running into empty memory should stop a program.',
   ] },
   { id: 'encoding-table', title: 'Table of encodings', blocks: [
-    'The fixed bits of every instruction in RV32IM. [[formats]] shows where they go.',
-    { table: [['Instruction', 'Type', 'opcode', 'funct3', 'funct7'], ...[...ISA].map(([op, { format, opcode, f3, f7 }]) => [`[[${op}]]`, TYPE[format], binary(opcode, 7), f3 === undefined ? (format === 'system' ? binary(0, 3) : '') : binary(f3, 3), f7 === undefined ? '' : binary(f7, 7)])] },
+    'The fixed bits of every instruction. This is RV32I with the M extension. [[formats]] shows where they go.',
+    { table: [['Instruction', 'Type', 'opcode', 'funct3', 'funct7'], ...[...ISA].filter(([, d]) => !d.extension || d.extension === 'M').map(([op, { format, opcode, f3, f7 }]) => [`[[${op}]]`, TYPE[format], binary(opcode, 7), f3 === undefined ? (format === 'system' ? binary(0, 3) : '') : binary(f3, 3), f7 === undefined ? '' : binary(f7, 7)])] },
     '[[ecall]] and [[ebreak]] differ in bits 31 to 20, which are 0 and 1. All their other fields are 0.',
     'Immediate shifts such as [[slli]] hold the distance in the place of `rs2`, below funct7.',
+    'These are the instructions of [[bit-manipulation]]. Those with one operand have 12 fixed bits at the top, in place of funct7 and `rs2`.',
+    { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'funct7, or bits 31-20'], ...[...ISA].filter(([, d]) => d.extension && d.extension !== 'M').map(([op, d]) => [`[[${op}]]`, d.extension!, binary(d.opcode, 7), binary(d.f3!, 3), d.f12 === undefined ? binary(d.f7!, 7) : binary(d.f12, 12)])] },
   ] },
   { id: 'syntax', title: 'Writing assembly', blocks: [
     'A line holds labels, one instruction or directive, and a comment, all optional. The simulator follows GNU `as`.',
@@ -195,8 +216,8 @@ export const CHAPTERS: Chapter[] = [
     '**When a return goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
-    'Compiled programs often use more than RV32IM. The simulator does not run what follows, but you will meet it.',
-    { table: [['Extension', 'Adds', 'For example'], ['A', 'atomic operations for several cores', '`lr.w`, `sc.w`, `amoadd.w`'], ['F, D', 'floating point, single and double, with registers `f0` to `f31`', '`fadd.s`, `flw`, `fcvt.w.s`'], ['C', '16-bit forms of common instructions, which make code about a quarter smaller', '`c.addi`, `c.lw`'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zicsr', 'access to control and status registers', '`csrrw`, `csrr`'], ['Zifencei', 'for programs that change their own code', '`fence.i`'], ['Zba, Zbb, Zbs', 'bit manipulation', '`sh2add`, `rev8`, `cpop`, `min`, `bset`'], ['Zicond', 'moves without branches', '`czero.eqz`']] },
+    'The simulator has the base and M, and Zba, Zbb, Zbs and Zicond from [[bit-manipulation]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
+    { table: [['Extension', 'Adds', 'For example'], ['A', 'atomic operations for several cores', '`lr.w`, `sc.w`, `amoadd.w`'], ['F, D', 'floating point, single and double, with registers `f0` to `f31`', '`fadd.s`, `flw`, `fcvt.w.s`'], ['C', '16-bit forms of common instructions, which make code about a quarter smaller', '`c.addi`, `c.lw`'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zicsr', 'access to control and status registers', '`csrrw`, `csrr`'], ['Zifencei', 'for programs that change their own code', '`fence.i`']] },
     '**G** is short for I, M, A, F, D, Zicsr and Zifencei together. A name such as `rv32imac` lists the extensions of many microcontrollers.',
     'With C, instructions can start at any even address, and [[call]] or [[ret]] may take 2 bytes. The assembler picks the short forms by itself.',
     '**Privileged instructions** such as `mret` and `wfi` are for operating systems and for programs that handle interrupts. They have a manual of their own.',
@@ -205,8 +226,8 @@ export const CHAPTERS: Chapter[] = [
   ] },
   { id: 'from-arm', title: 'Coming from ARM', blocks: [
     'If you know the ARM side of this site, this is what differs most:',
-    { table: [['ARM or Thumb-2', 'RV32IM'], ['`mov r0, #5`', '`li a0, 5`'], ['`ldr r0, =value`', '`li a0, value`, or `la` for a label'], ['`cmp r0, r1` and `blt x`', '`blt a0, a1, x`'], ['`cbz r0, x`', '`beqz a0, x`'], ['`adds` and `adc`', '[[add]] and [[sltu]]; see [[comparing]]'], ['`add r0, r1, r2, lsl #2`', '`slli t0, a2, 2` and `add a0, a1, t0`'], ['`ldr r0, [r1, #4]`', '`lw a0, 4(a1)`'], ['`ldr r0, [r1], #4`', '`lw a0, 0(a1)` and `addi a1, a1, 4`'], ['`push {r4, lr}`', '`addi sp, sp, -16`, `sw ra, 12(sp)` and `sw s0, 8(sp)`'], ['`bl f`', '`call f`'], ['`bx lr`', '`ret`'], ['`svc #0`', '[[ecall]], with the number in `a7`']] },
-    'There are no flags, no conditional instructions and no shifted operands. In return there are 32 registers instead of 16, so fewer values need to go to the stack.',
+    { table: [['ARM or Thumb-2', 'RV32IM'], ['`mov r0, #5`', '`li a0, 5`'], ['`ldr r0, =value`', '`li a0, value`, or `la` for a label'], ['`cmp r0, r1` and `blt x`', '`blt a0, a1, x`'], ['`cbz r0, x`', '`beqz a0, x`'], ['`adds` and `adc`', '[[add]] and [[sltu]]; see [[comparing]]'], ['`add r0, r1, r2, lsl #2`', '`slli t0, a2, 2` and `add a0, a1, t0`, or [[sh2add]]'], ['`ldr r0, [r1, #4]`', '`lw a0, 4(a1)`'], ['`ldr r0, [r1], #4`', '`lw a0, 0(a1)` and `addi a1, a1, 4`'], ['`push {r4, lr}`', '`addi sp, sp, -16`, `sw ra, 12(sp)` and `sw s0, 8(sp)`'], ['`bl f`', '`call f`'], ['`bx lr`', '`ret`'], ['`svc #0`', '[[ecall]], with the number in `a7`']] },
+    'There are no flags, no conditional instructions and no shifted operands, although [[bit-manipulation]] makes up for some of it. In return there are 32 registers instead of 16, so fewer values need to go to the stack.',
     'Other traps:',
     { list: ['A comment starts with `#`, not `@`, and constants have no `#`.', 'Stores name the value first and then the address, as on ARM, although `rd` comes first everywhere else.', 'A division by zero gives all ones, not 0.', 'A distance of 32 or more in a register shifts by its low 5 bits. On ARM, the low 8 bits count.', '`sp` must be a multiple of 16 at a call, not 8.'] },
   ] },

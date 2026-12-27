@@ -14,7 +14,7 @@ interface Statement extends SourceStatement {
   size: number
 }
 
-const IGNORED = new Set('.global .globl .type .size .option .attribute .file .ident .local .weak .extern .p2alignl'.split(' '))
+const IGNORED = new Set('.global .globl .type .size .file .ident .local .weak .extern .p2alignl'.split(' '))
 
 /** Pseudo-instructions that are one other instruction with its operands rearranged. `$0` is the first operand. */
 const ALIASES: Record<string, string> = {
@@ -26,7 +26,8 @@ const ALIASES: Record<string, string> = {
   j: 'jal zero, $0', tail: 'jal zero, $0',
 }
 /** Written with a constant, these mean their immediate form. */
-const WITH_CONSTANT: Record<string, string> = { add: 'addi', and: 'andi', or: 'ori', xor: 'xori', slt: 'slti', sltu: 'sltiu', sll: 'slli', srl: 'srli', sra: 'srai' }
+const WITH_CONSTANT: Record<string, string> = { add: 'addi', and: 'andi', or: 'ori', xor: 'xori', slt: 'slti', sltu: 'sltiu', sll: 'slli', srl: 'srli', sra: 'srai', ror: 'rori', bset: 'bseti', bclr: 'bclri', binv: 'binvi', bext: 'bexti' }
+/** Two shifts each, or one instruction if the program turns on Zbb. */
 const EXTEND: Record<string, [string, number]> = { 'sext.b': ['srai', 24], 'sext.h': ['srai', 16], 'zext.h': ['srli', 16] }
 const OTHER = ['li', 'la', 'lla', 'call', 'jr', 'unimp']
 
@@ -34,6 +35,7 @@ const OTHER = ['li', 'la', 'lla', 'call', 'jr', 'unimp']
 export const MNEMONICS = new Set([...ISA.keys(), ...Object.keys(ALIASES), ...Object.keys(EXTEND), ...OTHER])
 
 const ALIAS_COUNT = new Map(Object.entries(ALIASES).map(([name, to]) => [name, Math.max(-1, ...[...to.matchAll(/\$(\d)/g)].map((m) => +m[1])) + 1]))
+const hasZbb = (arch: string) => /zbb|_b(?![a-z])/i.test(arch)
 const HI = (v: number) => (v + 0x800) & 0xfffff000
 const LOW = (v: number) => (v << 20) >> 20
 /** Constants up to 0xffffffff stand for the negative number with the same bits. */
@@ -82,6 +84,8 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     const listing: SourceListing[] = []
     const lineOf = new Map<number, number>()
     let section: Section = 'text'
+    let zbb = false
+    const archStack: boolean[] = []
 
     const here = () => bases[section] + bytes[section].length
     const place = (): Place => ({ at: here(), before: newLocals })
@@ -136,6 +140,15 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         case '.equ': case '.set': case '.equiv': if (equs.get(args[0])?.st === st) newPlaces.set(args[0], { at: here(), before: new Map(newLocals) }); return
         case '.align': case '.p2align': align(2 ** num(0, 2), args[1] ? num(1, 0) : undefined); return
         case '.balign': align(num(0, 1), args[1] ? num(1, 0) : undefined); return
+        // Every extension is always there. This only decides about names that have another meaning without Zbb, as in GNU as.
+        case '.option':
+          if (args[0] === 'push') archStack.push(zbb)
+          else if (args[0] === 'pop') {
+            if (!archStack.length) throw new AsmError('.option pop has no .option push before it')
+            zbb = archStack.pop()!
+          } else if (args[0] === 'arch') for (const a of args.slice(1)) zbb = /^\+(zbb|b)$/i.test(a) || (/^rv/i.test(a) ? hasZbb(a) : !/^-(zbb|b)$/i.test(a) && zbb)
+          return
+        case '.attribute': if (/^(arch|5)$/i.test(args[0] ?? '')) zbb = hasZbb(args[1] ?? ''); return
         default: if (!IGNORED.has(st.op)) throw new AsmError(`Unknown directive "${st.op}"`)
       }
     }
@@ -197,7 +210,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
         return instruction(name, operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), size)
       }
-      if (op in EXTEND) {
+      if (op in EXTEND && !zbb) {
         count(2, 'rd, rs')
         const [right, imm] = EXTEND[op]
         return [encode('slli', { rd: reg(0), rs1: reg(1), imm }), encode(right, { rd: reg(0), rs1: reg(0), imm })]
@@ -264,11 +277,13 @@ export function assemble(source: string): { program: Program | null; errors: Dia
           count(3, 'rd, rs1, constant')
           if (regNumber(args[2]) >= 0) throw new AsmError(`${op} takes a constant. To use two registers, write ${op.replace('i', '')}`)
           return [encode(op, { rd: reg(0), rs1: reg(1), imm: imm12(args[2]) })]
+        case 'unary': count(2, 'rd, rs'); return [encode(op, { rd: reg(0), rs1: reg(1) })]
         case 'shift': {
-          count(3, 'rd, rs1, distance')
+          const bit = /^b/.test(op)
+          count(3, `rd, rs1, ${bit ? 'bit' : 'distance'}`)
           if (regNumber(args[2]) >= 0) throw new AsmError(`${op} takes a constant. To use two registers, write ${op.slice(0, -1)}`)
           const imm = value(args[2])
-          if (imm < 0 || imm > 31) throw new AsmError('Shift distances go from 0 to 31')
+          if (imm < 0 || imm > 31) throw new AsmError(`${bit ? 'Bit numbers' : 'Shift distances'} go from 0 to 31`)
           return [encode(op, { rd: reg(0), rs1: reg(1), imm })]
         }
         case 'load': case 'S': {

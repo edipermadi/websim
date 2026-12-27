@@ -1,4 +1,4 @@
-// Regenerates fixtures/encodings-rv32.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Regenerates fixtures/encodings-rv32.json and encodings-rv32-bits.json: [source, hex bytes from GNU as + ld], or the error from as.
 // Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,15 +26,16 @@ add('nop', 'ret', 'ecall', 'ebreak', 'unimp', 'fence', 'fence rw, w', 'fence ior
   '1: auipc a0, %pcrel_hi(d); lw a1, %pcrel_lo(1b)(a0); .data; .space 3000; d: .word 1', 'h: auipc a0, %pcrel_hi(d); nop; addi a1, a0, %pcrel_lo(h); .data; d: .word 1',
   '1: nop; j 1b; j 1f; 1: nop; bne a0, a1, 1b', '1: 1: nop; j 1b', 'm: .ascii "abcd"; .equ n, . - m; nop; nop; li a0, n', 'm: .ascii "abcd"; n = . - m; nop; addi a0, a0, n; .word n', '1: .word 1, 2; .equ n, . - 1b; 1: nop; li a0, n', 'nop; .data; m: .word 1, 2; .equ k, . - m; .text; li a0, k', 'beq a0, a1, x; .space 5000; m: .word 1; x: nop; .equ n, . - m; li a0, n', '.equ N, 5; li a0, N*2+1; addi a0, a0, N; andi a1, a1, ~N; .word N', '.set N, 3; addi a0, a0, -N',
   '.byte 1, 2, 3, 4; .align 2; .half 0x1234, -1; .word -2; .ascii "ab\\n"; .asciz "cdef"; .balign 8; nop', 'nop; .align 4; nop', '.byte 1; .half 2; .byte 3; .align 3; nop', '.word x, x + 4; x: nop', '.byte 1; .word 2; .byte 3, 4, 5; .align 2; nop', '.string "a#b"; nop # comment', '.p2align 3; nop; .space 8, 0xff; .balign 4; nop', '.fill 4, 2, 0x1234; .align 2; nop',
+  '.option arch, +zbb; sext.b a0, a1', '.option push; .option arch, +zbb; zext.h a0, a1; .option pop; zext.h a0, a1', '.option arch, +b; sext.h a0, a1', '.attribute arch, "rv32im_zbb"; sext.b a0, a1', '.option norvc; nop',
   'nop // c', 'li a0, x; x: nop', 'lw a0, 4[a1]', 'add x32, x1, x2')
 
 const dir = mkdtempSync(join(tmpdir(), 'enc-'))
 const run = promisify(execFile)
-async function assembleOne(src, k) {
+async function assembleOne(src, k, march) {
   const f = join(dir, `case_${k}`)
   writeFileSync(`${f}.s`, `${src.replaceAll('; ', '\n')}\n`)
   try {
-    await run('riscv64-unknown-elf-as', ['-march=rv32im', '-mabi=ilp32', '-o', `${f}.o`, `${f}.s`])
+    await run('riscv64-unknown-elf-as', [`-march=${march}`, '-mabi=ilp32', '-o', `${f}.o`, `${f}.s`])
     // Without --no-relax-gp, the linker would use gp for addresses near the start of .data.
     await run('riscv64-unknown-elf-ld', ['-m', 'elf32lriscv', '--no-relax-gp', '-Ttext=0x10000', '-Tdata=0x20000000', '-e', '0x10000', '-o', `${f}.elf`, `${f}.o`])
     await run('riscv64-unknown-elf-objcopy', ['-O', 'binary', '-j', '.text', `${f}.elf`, `${f}.bin`])
@@ -44,10 +45,21 @@ async function assembleOne(src, k) {
     return `error: ${String(e.stderr ?? e).split('\n').filter((l) => /Error/.test(l)).map((l) => l.replace(/^.*?Error: /, '')).join('; ')}`
   }
 }
-const todo = [...new Set(cases)]
-const out = new Array(todo.length)
-let next = 0
-await Promise.all(Array.from({ length: 6 }, async () => { while (next < todo.length) { const k = next++; out[k] = [todo[k], await assembleOne(todo[k], k)] } }))
-writeFileSync(new URL('./fixtures/encodings-rv32.json', import.meta.url), `[\n${out.map((x) => JSON.stringify(x)).join(',\n')}\n]\n`)
-console.log(`${out.length} cases, ${out.filter(([, h]) => h.startsWith('error')).length} rejected by as`)
+async function generate(file, list, march) {
+  const todo = [...new Set(list)]
+  const out = new Array(todo.length)
+  let next = 0
+  await Promise.all(Array.from({ length: 6 }, async () => { while (next < todo.length) { const k = next++; out[k] = [todo[k], await assembleOne(todo[k], k, march)] } }))
+  writeFileSync(new URL(`./fixtures/${file}`, import.meta.url), `[\n${out.map((x) => JSON.stringify(x)).join(',\n')}\n]\n`)
+  console.log(`${file}: ${out.length} cases, ${out.filter(([, h]) => h.startsWith('error')).length} rejected by as`)
+}
+await generate('encodings-rv32.json', cases, 'rv32im')
+
+// Bit manipulation and conditional zero. The names that also exist without Zbb are single instructions here.
+const bits = []
+for (const m of ['sh1add', 'sh2add', 'sh3add', 'andn', 'orn', 'xnor', 'min', 'minu', 'max', 'maxu', 'rol', 'ror', 'bset', 'bclr', 'binv', 'bext', 'czero.eqz', 'czero.nez']) bits.push(`${m} a0, a1, a2`, `${m} x31, x1, x16`, `${m} zero, t6, s0`, `${m} a0, a1, 5`, `${m} a0, a1`)
+for (const m of ['rori', 'bseti', 'bclri', 'binvi', 'bexti']) bits.push(`${m} a0, a1, 0`, `${m} s11, t6, 31`, `${m} a0, a1, 32`, `${m} a0, a1, -1`, `${m} a0, a1, a2`)
+for (const m of ['clz', 'ctz', 'cpop', 'sext.b', 'sext.h', 'zext.h', 'orc.b', 'rev8', 'zext.b']) bits.push(`${m} a0, a1`, `${m} t6, s0`, `${m} a0, a1, a2`, `${m} a0, 5`)
+bits.push('.option arch, -zbb; sext.b a0, a1; .option arch, +zbb; sext.b a0, a1', '.option push; .option arch, -zbb; zext.h a0, a1; .option pop; zext.h a0, a1', '.option arch, rv32im; sext.h a0, a1', '.option arch, rv32im_zbb; sext.h a0, a1', '.option pop; nop')
+await generate('encodings-rv32-bits.json', bits, 'rv32im_zba_zbb_zbs_zicond')
 rmSync(dir, { recursive: true })

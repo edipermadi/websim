@@ -97,7 +97,7 @@ export const INTERMEDIATE: Unit[] = [
       demo('li t0, -42\nsrai t1, t0, 31         # t1 = -1\nxor a0, t0, t1          # a0 = 41\nsub a0, a0, t1          # a0 = 42'),
       '**Rounding up to a multiple.** For a power of two such as 16, add 15 and clear the lowest four bits:',
       demo('li a0, 35\naddi a0, a0, 15\nandi a0, a0, -16        # a0 = 48'),
-      'Counting zeros and ones takes a loop in RV32IM. Newer CPUs often have the [[extensions|Zbb extension]], with instructions such as `clz` and `cpop` that do it in one step.',
+      'Counting zeros and ones takes a loop in RV32IM. Newer CPUs often have the [[bit-manipulation|Zbb extension]], with instructions such as [[clz]] and [[cpop]] that do it in one step. You can use them in the simulator.',
       'Use such tricks where they matter, and leave a comment. The next reader may be you.',
     ], [
       '**A set in one register.** A bit for each of up to 32 things makes a set. The members are the 1 bits. `or` joins two sets, and `and` finds what they have in common. Here bit n stands for hour n of a day, and we look for an hour when both people are free:',

@@ -71,8 +71,10 @@ describe('RV32 course', () => {
       for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) for (const line of source.split('\n')) { const w = /^\s+([a-z][\w.]*)/.exec(line); if (w) { used.add(RV32_BOOK.lookup(w[1])?.id ?? ''); named.add(w[1]) } }
       for (const t of blocksOf(l).flatMap(strings)) for (const x of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (x[1] ?? x[2]).match(/[a-z][a-z0-9.]*/g) ?? []) named.add(w)
     }
-    expect(RV32_BOOK.articles.map((x) => x.id).filter((id) => !used.has(id) && !onlyExplained.includes(id))).toEqual([])
-    expect(RV32_BOOK.articles.flatMap((x) => x.names).filter((n) => !named.has(n))).toEqual([])
+    // The course is about RV32IM. The reference has more.
+    const taught = RV32_BOOK.articles.filter((x) => !/^Z/.test(x.since ?? ''))
+    expect(taught.map((x) => x.id).filter((id) => !used.has(id) && !onlyExplained.includes(id))).toEqual([])
+    expect(taught.flatMap((x) => x.names).filter((n) => !named.has(n))).toEqual([])
   })
   it.each(LESSONS.map((l) => [l.id, l] as const))('programs in %s print what they say, and their comments are right', (_id, l) => {
     for (const b of blocksOf(l)) {

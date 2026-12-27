@@ -2,7 +2,7 @@ import { hex } from '../../core/bits'
 import type { BitField, Decoded, Kit, Outcome } from '../../thumb2/book'
 import type { Article } from '../../thumb2/types'
 import { assemble } from '../assembler'
-import { decode, disassemble, fieldsOf, REGISTERS, regNumber, type Format } from '../isa'
+import { decode, disassemble, fieldsOf, REGISTERS, regNumber, type Format, type Instr } from '../isa'
 import { Machine } from '../machine'
 import { describeOp } from '../reference'
 import { EXPANSIONS } from './articles'
@@ -10,9 +10,11 @@ import { EXPANSIONS } from './articles'
 /** The fields that the operands of an instruction go to, in the order of the syntax. */
 const OPERANDS: Record<Format, string[]> = {
   R: ['rd', 'rs1', 'rs2'], I: ['rd', 'rs1', 'imm'], shift: ['rd', 'rs1', 'imm'], load: ['rd', 'imm', 'rs1'], S: ['rs2', 'imm', 'rs1'],
-  B: ['rs1', 'rs2', 'imm'], U: ['rd', 'imm'], J: ['rd', 'imm'], fence: ['pred', 'succ'], system: [],
+  B: ['rs1', 'rs2', 'imm'], U: ['rd', 'imm'], J: ['rd', 'imm'], fence: ['pred', 'succ'], system: [], unary: ['rd', 'rs1'],
 }
-const TYPES: Partial<Record<Format, string>> = { load: 'I', shift: 'I', fence: 'I', system: 'I' }
+const TYPES: Partial<Record<Format, string>> = { load: 'I', shift: 'I', fence: 'I', system: 'I', unary: 'I' }
+/** The type that the manual gives an instruction. */
+const typeOf = ({ op, format }: Instr) => `${op === 'zext.h' ? 'R' : TYPES[format as Format] ?? format}-type`
 
 /** The bit fields of an instruction. Operands that the pattern gives as a register or number are fixed, and so are opcodes. */
 export function draw(pattern: string, raw: number): { type: string; fields: BitField[] } {
@@ -29,7 +31,7 @@ export function draw(pattern: string, raw: number): { type: string; fields: BitF
     // A register goes by its name in the syntax, and a constant by the bits that this field holds.
     return fixed ? { text: bits, width: bits.length, fixed, name: '', role: name } : { text: /^r/.test(name) ? operand : name, width: bits.length, fixed, name: /^r/.test(name) ? operand : name }
   })
-  return { type: `${TYPES[i.format] ?? i.format}-type`, fields }
+  return { type: typeOf(i), fields }
 }
 
 export function wordsOf(source: string): number[] {
@@ -71,8 +73,8 @@ function decodeCode(units: number[]): Decoded[] {
     const { mnemonic, operands } = unimp ? { mnemonic: 'unimp', operands: '' } : disassemble(i, 4 * k, () => undefined)
     const row = fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) }))
     return {
-      code: hex(raw), text: known ? `${mnemonic} ${operands}`.trim() : 'unknown', known, form: i.format === 'illegal' ? '' : `${TYPES[i.format] ?? i.format}-type`,
-      about: unimp ? 'Always illegal, to stop a program where it should never get' : known ? describeOp(i.op) : (raw & 3) === 3 ? 'Not an instruction of RV32IM' : 'Not an instruction of RV32IM. Its lowest two bits are not 11, so it starts with a 16-bit compressed instruction, or its bytes are in another order',
+      code: hex(raw), text: known ? `${mnemonic} ${operands}`.trim() : 'unknown', known, form: i.format === 'illegal' ? '' : typeOf(i),
+      about: unimp ? 'Always illegal, to stop a program where it should never get' : known ? describeOp(i.op) : (raw & 3) === 3 ? describeOp('') : 'Not an instruction that the simulator knows. Its lowest two bits are not 11, so it starts with a 16-bit compressed instruction, or its bytes are in another order',
       article: known ? mnemonic : null, rows: [row], tops: [31],
       fields: row.filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: /^r/.test(f.name) ? REGISTERS[f.value] : '' })),
     }

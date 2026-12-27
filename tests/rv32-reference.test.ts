@@ -6,6 +6,7 @@ import { RV32_BOOK } from '../src/rv32/book'
 import { KIT, draw, exampleSource, runExample, wordsOf } from '../src/rv32/book/kit'
 import { ISA, REGISTERS, decode, encode, fieldsOf, regNumber } from '../src/rv32/isa'
 import { Machine } from '../src/rv32/machine'
+import bitCases from './fixtures/encodings-rv32-bits.json'
 import cases from './fixtures/encodings-rv32.json'
 
 const { articles, chapters, lookup, search } = RV32_BOOK
@@ -38,8 +39,15 @@ describe('RV32 reference', () => {
   it('has one article for every name the assembler knows', () => {
     const names = articles.flatMap((x) => x.names)
     expect([...names].sort()).toEqual([...MNEMONICS].sort())
-    for (const op of ISA.keys()) expect(lookup(op), op).toMatchObject({ id: op })
-    for (const x of articles) expect(x.since).toBe(!ISA.has(x.id) ? 'Pseudo-instruction' : /^(mul|div|rem)/.test(x.id) ? 'M extension' : 'RV32I base')
+    // These three are pseudo-instructions, unless the program turns on Zbb.
+    const both = ['sext.b', 'sext.h', 'zext.h']
+    for (const [op, { extension }] of ISA) {
+      const x = lookup(op) as Article
+      expect(x.names, op).toContain(op)
+      if (!extension || extension === 'M') expect(x.id).toBe(op)
+      expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : extension ? `${extension} extension` : 'RV32I base')
+    }
+    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe('Pseudo-instruction')
   })
   it('has working links and unique names', () => {
     const ids = [...chapters, ...articles].map((x) => x.id)
@@ -104,18 +112,23 @@ describe('RV32 reference', () => {
     for (const [name, to] of tables('pseudo-instructions')[0].slice(1).map((r) => r.map(plain))) if (!name.startsWith('[[') && !to.includes('[[')) expect(EXPANSIONS.get(name), name).toEqual([to])
   })
   it('draws an encoding for every instruction in the fixtures', () => {
-    const shapes = new Map([...ISA.keys()].map((op) => [op, KIT.drawings(lookup(op) as Article)[0].parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
+    // The reference draws these three as the shifts that they are without Zbb.
+    const both = ['sext.b', 'sext.h', 'zext.h']
+    const seen = new Set<string>()
+    const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, KIT.drawings(lookup(op) as Article).find((d) => d.syntax.split(' ')[0] === op)!.parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
     let checked = 0
-    for (const [source, bytes] of cases as [string, string][]) {
+    for (const [source, bytes] of [...cases, ...bitCases] as [string, string][]) {
       if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes)) continue
       const raw = parseInt(bytes.match(/../g)!.reverse().join(''), 16)
       const { op } = decode(raw)
-      if (op === 'illegal') continue
+      if (op === 'illegal' || both.includes(op)) continue
       const bits = raw.toString(2).padStart(32, '0')
       expect([...shapes.get(op)!].every((c, k) => c === '.' || c === bits[k]), source).toBe(true)
+      seen.add(op)
       checked++
     }
     expect(checked).toBeGreaterThan(100)
+    expect([...shapes.keys()].filter((op) => ISA.get(op)!.extension && !seen.has(op))).toEqual([])
   })
   it.each(chapters.map((c) => [c.id, c] as const))('chapter %s: programs do what they say', (_id, c) => {
     for (const b of c.blocks) {
@@ -139,6 +152,13 @@ describe('RV32 reference', () => {
       if (f3) expect(plain(f3)).toBe(bits.slice(17, 20))
       if (f7) expect(plain(f7)).toBe(bits.slice(0, 7))
     }
+    const added = tables('encoding-table')[1].slice(1)
+    expect(added.length).toBe(31)
+    for (const [link, name, opcode, f3, top] of added) {
+      const op = /\[([\w.]+)/.exec(link)![1]
+      const bits = encode(op, {}).toString(2).padStart(32, '0')
+      expect([ISA.get(op)!.extension, bits.slice(25), bits.slice(17, 20), bits.slice(0, plain(top).length)]).toEqual([name, plain(opcode), plain(f3), plain(top)])
+    }
     // The layout table against the core: each field, bit by bit.
     for (const [type, ...cells] of tables('formats')[0].slice(1)) {
       const op = { R: 'add', I: 'addi', S: 'sw', B: 'beq', U: 'lui', J: 'jal' }[type]!
@@ -161,7 +181,7 @@ describe('RV32 reference', () => {
   it('limits in the text hold', () => {
     const ok = (s: string) => assemble(`${s}\n`).errors.length === 0
     for (const s of ['addi a0, a1, -2048', 'addi a0, a1, 2047', 'slli a0, a1, 31', 'lui a0, 0xfffff', 'li a0, -2147483648', 'li a0, 4294967295', 'andi a0, a1, 0xfffff800', 'add a0, a1, 5', 'sltu a0, a1, 5', 'sra a0, a1, 5']) expect(ok(s), s).toBe(true)
-    for (const s of ['addi a0, a1, 2048', 'addi a0, a1, -2049', 'slli a0, a1, 32', 'lui a0, 0x100000', 'li a0, 4294967296', 'subi a0, a1, 1', 'sub a0, a1, 1', 'mul a0, a1, 3', 'ori a0, a1, 0x800', 'fence.i', 'sw a0, a1', 'lw a0, a1']) expect(ok(s), s).toBe(false)
+    for (const s of ['addi a0, a1, 2048', 'addi a0, a1, -2049', 'slli a0, a1, 32', 'lui a0, 0x100000', 'li a0, 4294967296', 'subi a0, a1, 1', 'sub a0, a1, 1', 'mul a0, a1, 3', 'ori a0, a1, 0x800', 'fence.i', 'andn a0, a1, 1', 'bseti a0, a1, 32', 'rol a0, a1, 1', 'sw a0, a1', 'lw a0, a1']) expect(ok(s), s).toBe(false)
     // A branch beyond its reach becomes the pair that the text shows.
     const words = wordsOf(`beq a0, a1, far\n.space 8192\nfar: nop`)
     expect([decode(words[0]).op, decode(words[1]).op]).toEqual(['bne', 'jal'])

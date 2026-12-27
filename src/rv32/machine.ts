@@ -30,7 +30,7 @@ function mulhu(a: number, b: number): number {
   return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) >>> 0
 }
 
-/** An RV32IM hart that runs one program, without privileged state. */
+/** An RV32IM hart with Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
 export class Machine implements CoreMachine {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
@@ -235,6 +235,38 @@ export class Machine implements CoreMachine {
       case 'divu': r[rd] = b ? Math.floor(a / b) : -1; return
       case 'rem': r[rd] = b ? (a | 0) % (b | 0) : a; return
       case 'remu': r[rd] = b ? a % b : a; return
+      case 'sh1add': r[rd] = (a << 1) + b; return
+      case 'sh2add': r[rd] = (a << 2) + b; return
+      case 'sh3add': r[rd] = (a << 3) + b; return
+      case 'andn': r[rd] = a & ~b; return
+      case 'orn': r[rd] = a | ~b; return
+      case 'xnor': r[rd] = ~(a ^ b); return
+      case 'min': r[rd] = Math.min(a | 0, b | 0); return
+      case 'minu': r[rd] = Math.min(a, b); return
+      case 'max': r[rd] = Math.max(a | 0, b | 0); return
+      case 'maxu': r[rd] = Math.max(a, b); return
+      // A shift by 32 is one by 0, which is right for rotating by 0.
+      case 'rol': r[rd] = (a << (b & 31)) | (a >>> (-b & 31)); return
+      case 'ror': r[rd] = (a >>> (b & 31)) | (a << (-b & 31)); return
+      case 'rori': r[rd] = (a >>> imm) | (a << (-imm & 31)); return
+      case 'clz': r[rd] = Math.clz32(a); return
+      case 'ctz': r[rd] = a ? 31 - Math.clz32(a & -a) : 32; return
+      case 'cpop': { let n = 0; for (let v = a; v; v = (v & (v - 1)) >>> 0) n++; r[rd] = n; return }
+      case 'sext.b': r[rd] = (a << 24) >> 24; return
+      case 'sext.h': r[rd] = (a << 16) >> 16; return
+      case 'zext.h': r[rd] = a & 0xffff; return
+      case 'rev8': r[rd] = (a << 24) | ((a & 0xff00) << 8) | ((a >>> 8) & 0xff00) | (a >>> 24); return
+      case 'orc.b': { let v = 0; for (let k = 0; k < 32; k += 8) if ((a >>> k) & 0xff) v |= 0xff << k; r[rd] = v; return }
+      case 'bset': r[rd] = a | (1 << (b & 31)); return
+      case 'bseti': r[rd] = a | (1 << imm); return
+      case 'bclr': r[rd] = a & ~(1 << (b & 31)); return
+      case 'bclri': r[rd] = a & ~(1 << imm); return
+      case 'binv': r[rd] = a ^ (1 << (b & 31)); return
+      case 'binvi': r[rd] = a ^ (1 << imm); return
+      case 'bext': r[rd] = (a >>> (b & 31)) & 1; return
+      case 'bexti': r[rd] = (a >>> imm) & 1; return
+      case 'czero.eqz': r[rd] = b ? a : 0; return
+      case 'czero.nez': r[rd] = b ? 0 : a; return
       case 'fence': return
       case 'ecall': this.service(); return
       case 'ebreak':
