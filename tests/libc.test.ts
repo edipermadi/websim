@@ -18,8 +18,9 @@ function load(source: string) {
   m.load(program!)
   return { m, program: program! }
 }
-function run(source: string) {
+function run(source: string, input = '') {
   const { m, program } = load(source)
+  m.type(input)
   for (let k = 0; k < 5e6 && m.step(); k++) { /* run to the end */ }
   return { m, program, out: m.output, end: m.stopped?.message }
 }
@@ -113,6 +114,50 @@ describe('serial port', () => {
   })
 })
 
+describe('input', () => {
+  const steps = (m: Machine) => { while (m.step()); return m.stopped!.message }
+  it('makes the program wait, and go on when it comes', () => {
+    for (const source of ['svc #9\nsvc #0', 'push {r4, lr}\nldr r0, =f\nldr r1, =n\nbl scanf\nldr r0, =n\nldr r0, [r0]\npop {r4, pc}\n.data\nf: .asciz "%d"\n.align 2\nn: .word 0']) {
+      const { m } = load(source)
+      expect(steps(m)).toBe('Waiting for input.')
+      const { executed } = m
+      expect(steps(m)).toBe('Waiting for input.')
+      expect(m.executed).toBe(executed)
+      m.type('4')
+      expect(steps(m)).toBe('Waiting for input.')
+      m.type('2\n')
+      expect(steps(m)).toBe('Program exited with code 42.')
+      expect(m.output).toBe('42\n')
+    }
+  })
+  it('is unread again after stepping back', () => {
+    const { m } = load('svc #7\nsvc #7\nsvc #0')
+    m.type('ab')
+    steps(m)
+    expect([m.r[0], m.output]).toEqual([98, 'ab'])
+    while (m.undo());
+    expect(m.output).toBe('')
+    steps(m)
+    expect([m.r[0], m.output]).toEqual([98, 'ab'])
+  })
+  it('is forgotten after a reset', () => {
+    const { m, program } = load('svc #7\nsvc #0')
+    m.type('ab')
+    m.load(program)
+    expect(steps(m)).toBe('Waiting for input.')
+  })
+  it('limits numbers and lines', () => {
+    expect(run('svc #9\nsvc #0', '99999999999\n').end).toBe('Program exited with code 2147483647.')
+    expect(run('ldr r0, =0x20000000\nmovs r1, #0\nsvc #8', 'a\n').end).toMatch(/size of the buffer/)
+  })
+  it('comes through semihosting and the serial port too', () => {
+    expect(run('movs r0, #7\nbkpt 0xab\nsvc #0', 'A').end).toBe('Program exited with code 65.')
+    // Not before the receiver is on.
+    const { m } = run('ldr r1, =0x40004000\nldr r2, [r1, #4]\nmovs r0, #2\nstr r0, [r1, #8]\nldr r3, [r1, #4]\nldr r4, [r1]\nldr r5, [r1, #4]\nsvc #0', 'A')
+    expect([m.r[2], m.r[3], m.r[4], m.r[5]]).toEqual([0, 2, 65, 0])
+  })
+})
+
 describe('project for QEMU', () => {
   it('is a zip archive', () => {
     const python = spawnSync('python3', ['--version']).status === 0
@@ -144,15 +189,24 @@ describe('project for QEMU', () => {
     'heap and sorting': `push {r4, lr}\nmovs r0, #16\nbl malloc\nmov r4, r0\nldr r1, =list\nmovs r2, #16\nbl memcpy\nmov r0, r4\nmovs r1, #4\nmovs r2, #4\nldr r3, =compare\nbl qsort\nldmia r4, {r1-r3}\nldr r0, =f\nbl printf\nmovs r0, #0\npop {r4, pc}
 .thumb_func\ncompare: ldr r0, [r0]\nldr r1, [r1]\nsubs r0, r0, r1\nbx lr\n.data\nlist: .word 30, 10, 40, 20\nf: .asciz "%d %d %d\\n"`,
   }
-  const programs: [string, string][] = [...examples.filter((e) => !OWN_VECTORS.includes(e.id)).map((e): [string, string] => [e.title, e.source]), ...Object.entries(more)]
-  it.skipIf(!hasTools).concurrent.each(programs)('%s prints the same in QEMU', async (_title, source) => {
-    const { program, out, end } = run(source)
+  const INPUT: Record<string, [source: string, input: string]> = {
+    'scanf and getchar': [`push {r4, lr}\nldr r0, =ask\nbl printf\nldr r0, =f\nldr r1, =n\nldr r2, =s\nbl scanf\nldr r0, =g\nldr r1, =n\nldr r1, [r1]\nldr r2, =s\nbl printf\nbl getchar\nbl getchar\nmov r4, r0\nbl putchar\nmov r0, r4\npop {r4, pc}\n.data\nask: .asciz "number, word? "\nf: .asciz "%d %15s"\ng: .asciz "<%d %s>\\n"\n.align 2\nn: .word 0\ns: .space 16`, '-12 größe\nx\n'],
+    'scanf on ARMv7-A': [`${A}push {r4, lr}\nldr r0, =f\nldr r1, =n\nbl scanf\nldr r0, =n\nldr r0, [r0]\npop {r4, pc}\n.data\nf: .asciz "%x"\n.align 2\nn: .word 0`, '5a\n'],
+    'input services': ["movs r5, #3\n1: ldr r0, =buffer\nmovs r1, #6\nsvc #8\nmov r4, r0\nldr r0, =buffer\nsvc #3\nmov r0, r4\nsvc #2\nsvc #9\nsvc #2\nsubs r5, #1\nbne 1b\nsvc #7\nsvc #2\nsvc #0\n.bss\nbuffer: .space 8", 'abc\n12\ntoo long\n-7x\n\nnothing\nq'],
+    'input services on ARMv7-A': [`${A}svc #9\nadd r0, r0, #1\nsvc #2\nsvc #7\nsvc #1\nldr r0, =buffer\nmov r1, #10\nsvc #8\nmov r4, r0\nldr r0, =buffer\nsvc #3\nmov r0, r4\nsvc #0\n.bss\nbuffer: .space 10`, '41\nzline\n'],
+    'polling the serial port': ["ldr r1, =0x40004000\nmovs r0, #3\nstr r0, [r1, #8]\n1: ldr r2, [r1, #4]\ntst r2, #2\nbeq 1b\nldr r0, [r1]\nadds r0, #1\nstr r0, [r1]\ncmp r0, #'d'\nbne 1b\nsvc #0", 'abc'],
+  }
+  const programs: [string, string, string][] = [...examples.filter((e) => !OWN_VECTORS.includes(e.id)).map((e): [string, string, string] => [e.title, e.source, e.input ?? '']), ...Object.entries(more).map(([t, s]): [string, string, string] => [t, s, '']), ...Object.entries(INPUT).map(([t, [s, i]]): [string, string, string] => [t, s, i])]
+  it.skipIf(!hasTools).concurrent.each(programs)('%s prints the same in QEMU', async (_title, source, input) => {
+    const { program, out, end } = run(source, input)
     const dir = mkdtempSync(join(tmpdir(), 'websim-qemu-'))
     try {
       mkdirSync(dir, { recursive: true })
       for (const [name, text] of Object.entries(qemuProject(source, program))) writeFileSync(join(dir, name), text)
       const make = (target: string) => new Promise<{ status: number | null; out: string; err: string }>((done) => {
-        const p = spawn('make', ['-s', target], { cwd: dir, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] })
+        const p = spawn('make', ['-s', target], { cwd: dir, timeout: 20000, stdio: ['pipe', 'pipe', 'pipe'] })
+        // The end of the input is left open, as in a terminal.
+        if (target === 'run') p.stdin.write(input)
         const got = { out: [] as Buffer[], err: [] as Buffer[] }
         p.stdout.on('data', (d) => got.out.push(d)); p.stderr.on('data', (d) => got.err.push(d))
         p.on('close', (status) => done({ status, out: Buffer.concat(got.out).toString(), err: Buffer.concat(got.err).toString() }))

@@ -1,4 +1,4 @@
-export interface Example { id: string; title: string; source: string; output: string }
+export interface Example { id: string; title: string; source: string; output: string; /** What to type for this output. */ input?: string }
 
 const list: Example[] = [
   {
@@ -80,6 +80,50 @@ name:   .asciz  "Thumb-2"
 
         .bss
 copy:   .space  8
+`,
+  },
+  {
+    id: 'input', title: 'Keyboard input: guess the number',
+    input: '50\n30\n42\n',
+    output: 'Guess a number from 1 to 100: 50\nToo high. Try again: 30\nToo low. Try again: 42\nRight! Guesses: 3\n',
+    source: `@ Reads numbers from the line below the output. The program waits there until you press Enter.
+@ svc #7 reads a character, svc #8 a line, and svc #9 a number.
+        .syntax unified
+        .cpu    cortex-m3
+        .thumb
+        .equ    SECRET, 42
+
+        .text
+        .global main
+        .type   main, %function
+main:
+        movs    r4, #0                  @ number of guesses
+        ldr     r0, =question
+ask:
+        svc     #3                      @ print the string at r0
+        svc     #9                      @ wait for a number, in r0
+        adds    r4, r4, #1
+        cmp     r0, #SECRET
+        beq     right
+        ite     gt
+        ldrgt   r0, =high
+        ldrle   r0, =low
+        b       ask
+right:
+        ldr     r0, =done
+        svc     #3
+        mov     r0, r4
+        svc     #2
+        movs    r0, #'\\n'
+        svc     #1
+        movs    r0, #0
+        svc     #0
+
+        .section .rodata
+question: .asciz "Guess a number from 1 to 100: "
+high:   .asciz  "Too high. Try again: "
+low:    .asciz  "Too low. Try again: "
+done:   .asciz  "Right! Guesses: "
 `,
   },
   {

@@ -23,10 +23,19 @@ const exerciseLabel = ref('Use in the exercise')
 const consoleBox = ref<HTMLElement>()
 
 const output = computed(() => { void tick.value; return machine.output.slice(-20000) })
+const typed = ref('')
+const typing = ref<HTMLInputElement>()
+const waiting = computed(() => status.value.kind === 'input')
+const canType = computed(() => { void tick.value; return program.value !== null && (!machine.stopped || canStep.value) })
+function send() {
+  sim.type(typed.value)
+  typed.value = ''
+}
+
 const executed = computed(() => { void tick.value; return machine.executed.toLocaleString('en') })
 const canStep = computed(() => {
   void tick.value
-  return !running.value && program.value !== null && (!machine.stopped || machine.stopped.kind === 'breakpoint')
+  return !running.value && program.value !== null && (!machine.stopped || machine.stopped.kind === 'breakpoint' || machine.stopped.kind === 'input')
 })
 const example = computed(() => examples.find((e) => e.source === source.value)?.id ?? '')
 
@@ -86,6 +95,7 @@ function onKey(e: KeyboardEvent) {
   action()
 }
 
+watch(waiting, async (now) => { if (now) { await nextTick(); typing.value?.focus() } })
 watch(output, async () => {
   await nextTick()
   if (consoleBox.value) consoleBox.value.scrollTop = consoleBox.value.scrollHeight
@@ -129,6 +139,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       <section class="panel console" aria-label="Program output">
         <h2>Output</h2>
         <pre ref="consoleBox">{{ output }}</pre>
+        <form v-if="machine.type" class="typing" :class="{ waiting }" @submit.prevent="send">
+          <input ref="typing" v-model="typed" :disabled="!canType" aria-label="Input for the program" :placeholder="waiting ? 'The program waits for you to type here' : 'Input for the program'" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <button type="submit" :disabled="!canType">Enter</button>
+        </form>
       </section>
     </div>
     <div class="right">

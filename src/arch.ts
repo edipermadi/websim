@@ -4,7 +4,7 @@ import type { Diagnostic, SourceListing } from './core/source'
 import type { Example } from './examples'
 
 export interface StopReason {
-  kind: 'exit' | 'fault' | 'breakpoint' | 'loop'
+  kind: 'exit' | 'fault' | 'breakpoint' | 'loop' | 'input'
   message: string
 }
 export interface MemWrite { address: number; old: Uint8Array }
@@ -23,6 +23,8 @@ export interface CoreMachine {
   /** Executes one instruction. Returns false once the machine has stopped. */
   step(): boolean
   undo(): boolean
+  /** Gives the program input. Missing if it cannot read any. */
+  type?(text: string): void
   /** Reads one byte without faulting; null when unmapped. */
   peek(address: number): number | null
 }

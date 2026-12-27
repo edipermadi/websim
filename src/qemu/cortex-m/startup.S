@@ -30,7 +30,7 @@ __reset:
         bl      PROGRAM
         bl      exit                    @ r0 is the exit code
 
-@ The services of the simulator: svc #0 to svc #6.
+@ The services of the simulator: svc #0 to svc #9.
         .thumb_func
 service_call:
         tst     lr, #4                  @ which stack has the registers of the caller?

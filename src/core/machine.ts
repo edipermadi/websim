@@ -36,6 +36,9 @@ export class SimFault extends Error {
   constructor(message: string, readonly status = message.startsWith('Usage fault') ? CFSR.UNDEFINSTR : 0, readonly address?: number) { super(message) }
 }
 
+/** Stops an instruction that needs input which has not arrived. It runs again later. */
+class NeedsInput extends Error {}
+
 /** A loaded image: raw bytes for the code and RAM regions plus the entry point. */
 export interface Image {
   code: Uint8Array
@@ -159,7 +162,7 @@ export class Machine {
 
   /** Executes one instruction, then enters an exception if one is due. Returns false once the machine has stopped. */
   step(): boolean {
-    if (this.stopped && this.stopped.kind !== 'breakpoint') return false
+    if (this.stopped && this.stopped.kind !== 'breakpoint' && this.stopped.kind !== 'input') return false
     this.stopped = null
     const pc = this.r[15]
     const outLen = this.output.length
@@ -175,6 +178,12 @@ export class Machine {
     try {
       let op = ''
       try { op = this.execute(pc) } catch (e) {
+        if (e instanceof NeedsInput) {
+          rollBack()
+          this.lastWrites = []
+          this.stopped = { kind: 'input', message: 'Waiting for input.' }
+          return false
+        }
         if (!(e instanceof SimFault)) throw e
         // A faulting instruction has no effect: roll back whatever it did.
         rollBack()
@@ -303,7 +312,10 @@ export class Machine {
       o = a - CODE_BASE
       if (o < 0 || o + size > CODE_SIZE) {
         if (this.profile === 'm' && isSystemAddress(a)) { this.systemAccess(a, size); return this.system.read(a, size) }
-        if (this.uart.has(a)) return this.uart.read(a, size)
+        if (this.uart.has(a)) {
+          if (this.uart.takes(a)) this.keepSystem()
+          return this.uart.read(a, size)
+        }
         throw new SimFault(`Bus fault: read of ${size} byte${size > 1 ? 's' : ''} from unmapped address 0x${hex(a)}`, CFSR.PRECISERR | CFSR.BFARVALID, a)
       }
     }
@@ -620,7 +632,11 @@ export class Machine {
         if (i.imm & 1) this.writeSpecial(19, v)
         return
       }
-      case 'nop': case 'yield': case 'wfe': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pldw': case 'pli': case 'dbg': return
+      case 'yield':
+        // The library yields while it waits for the serial port.
+        if (this.uart.empty && this.inLibrary(this.r[15] - 4)) throw new NeedsInput()
+        return
+      case 'nop': case 'wfe': case 'sev': case 'dmb': case 'dsb': case 'isb': case 'pld': case 'pldw': case 'pli': case 'dbg': return
 
       case 'wfi': this.waitForInterrupt(); return
 
@@ -1087,8 +1103,38 @@ export class Machine {
         if (this.fpuKind === 'none') throw new SimFault(`svc #${n} prints a floating-point register, but this CPU has no FPU`)
         this.output += n === 5 ? formatFloat(this.fpu.single(0), true) : formatFloat(this.fpu.double(0), false)
         return
-      default: throw new SimFault(`svc #${n} is not a simulator service (0 exit, 1 char, 2 integer, 3 string, 4 hex, 5 float, 6 double)`)
+      case 7: this.r[0] = this.typed(); return
+      case 8: {
+        const line = this.typedLine()
+        const room = this.r[1]
+        if (!room) throw new SimFault('svc #8 needs the size of the buffer in r1')
+        const length = Math.min(line.length, room - 1)
+        for (let k = 0; k <= length; k++) this.write(r0 + k, 1, k < length ? line[k] : 0)
+        this.r[0] = length
+        return
+      }
+      case 9: this.r[0] = Math.max(-0x80000000, Math.min(0x7fffffff, parseInt(String.fromCharCode(...this.typedLine()), 10) || 0)) >>> 0; return
+      default: throw new SimFault(`svc #${n} is not a simulator service (0 to 6 exit and print, 7 to 9 read input)`)
     }
+  }
+
+  /** Gives the program what somebody typed. */
+  type(text: string): void { this.uart.receive(new TextEncoder().encode(text)) }
+
+  /** The next byte of the input, which also appears in the output, as in a terminal. */
+  private typed(): number {
+    if (this.uart.empty) throw new NeedsInput()
+    this.keepSystem()
+    const byte = this.uart.take()
+    this.output += this.uart.send(byte)
+    return byte
+  }
+
+  private typedLine(): number[] {
+    if (!this.uart.hasLine) throw new NeedsInput()
+    const line: number[] = []
+    for (let b = this.typed(); b !== 10; b = this.typed()) line.push(b)
+    return line
   }
 
   private exit(code: number): void { this.stopped = { kind: 'exit', message: `Program exited with code ${code | 0}.` } }
@@ -1099,6 +1145,11 @@ export class Machine {
       case 0x03: this.output += String.fromCharCode(this.read(arg, 1)); return
       case 0x04: this.output += this.readString(arg); return
       case 0x20: this.exit(this.read(arg + 4, 4)); return
+      case 0x07:
+        if (this.uart.empty) throw new NeedsInput()
+        this.keepSystem()
+        this.r[0] = this.uart.take()
+        return
       case 0x18: this.stopped = { kind: 'exit', message: 'Program exited (semihosting).' }; return
       default: throw new SimFault(`Semihosting operation 0x${hex(op, 2)} is not supported`)
     }

@@ -1,4 +1,4 @@
-/* What newlib needs from the system: a serial port to print to, memory for malloc, and a way to end.
+/* What newlib needs from the system: a serial port to print to and read from, memory for malloc, and a way to end.
    The same file is in the simulator's library, so printf runs the same code there and in QEMU. */
 #include <errno.h>
 #include <stdint.h>
@@ -17,16 +17,23 @@ int on_cortex_a; /* one library serves both; the simulator fills this in */
 /* The first serial port of QEMU's vexpress-a15 (Cortex-A): a PL011. */
 #define PL011 0x1c090000u
 
-static void put(char c) {
+/* Switches the serial port on, if it is not. */
+static void start(void) {
     if (on_cortex_a) {
         if (!(REG(PL011 + 0x30) & 1)) REG(PL011 + 0x30) = 0x301; /* control: UART, sender and receiver on */
-        while (REG(PL011 + 0x18) & 0x20) {}                     /* flags: wait while the sender is full */
+    } else if ((REG(CMSDK + 0x08) & 3) != 3) {
+        REG(CMSDK + 0x10) = 217; /* 25 MHz / 115200 baud */
+        REG(CMSDK + 0x08) = 3;   /* control: sender and receiver on */
+    }
+}
+
+static void put(char c) {
+    if (on_cortex_a) {
+        start();
+        while (REG(PL011 + 0x18) & 0x20) {} /* flags: wait while the sender is full */
         REG(PL011) = (uint8_t)c;
     } else {
-        if (!(REG(CMSDK + 0x08) & 1)) {
-            REG(CMSDK + 0x10) = 217; /* 25 MHz / 115200 baud */
-            REG(CMSDK + 0x08) = 1;   /* control: sender on */
-        }
+        start();
         while (REG(CMSDK + 0x04) & 1) {} /* state: wait while the sender is full */
         REG(CMSDK) = (uint8_t)c;
     }
@@ -36,6 +43,36 @@ int _write(int file, const char *text, int length) {
     (void)file;
     for (int k = 0; k < length; k++) put(text[k]);
     return length;
+}
+
+/* Waits for a byte. The simulator stops at yield until there is input. */
+int __get(void) {
+    start();
+    if (on_cortex_a) {
+        while (REG(PL011 + 0x18) & 0x10) __asm__("yield"); /* flags: the receiver is empty */
+        return REG(PL011) & 0xff;
+    }
+    while (!(REG(CMSDK + 0x04) & 2)) __asm__("yield"); /* state: the receiver is not full */
+    return REG(CMSDK) & 0xff;
+}
+
+/* Reads up to the end of a line and shows what is typed, since QEMU's terminal does not. */
+int _read(int file, char *to, int length) {
+    int n = 0;
+    (void)file;
+    while (n < length) {
+        int c = __get();
+        if (c == '\r') c = '\n';
+        if (c == 4 && n == 0) return 0; /* Ctrl-D: the end of the input */
+        if (c == 8 || c == 127) {       /* backspace */
+            if (n) { n--; put(8); put(' '); put(8); }
+            continue;
+        }
+        put(c);
+        to[n++] = c;
+        if (c == '\n') break;
+    }
+    return n;
 }
 
 /* The heap lies between two addresses from the linker script. */
@@ -66,8 +103,7 @@ void _exit(int code) {
     for (;;) {}
 }
 
-/* There are no files and no input. Output goes to a terminal, so it is sent at the end of each line. */
-int _read(int file, char *to, int length) { (void)file; (void)to; (void)length; return 0; }
+/* There are no files. Output goes to a terminal, so it is sent at the end of each line. */
 int _close(int file) { (void)file; return -1; }
 int _lseek(int file, int offset, int from) { (void)file; (void)offset; (void)from; return 0; }
 int _fstat(int file, struct stat *s) { (void)file; s->st_mode = S_IFCHR; return 0; }

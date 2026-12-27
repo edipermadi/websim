@@ -81,9 +81,11 @@ An address with an alignment, such as `[r0:128]`, faults when it is not aligned.
 
 ### C library, serial port and QEMU
 
-An ARM v7 program can call functions of newlib, such as `printf`, `puts`, `memcpy`, `strlen`, `malloc` and `qsort`, with `bl`. This is the real newlib-nano, linked by `tests/generate-libc.mjs` into `src/core/libc/image.ts` and executed like any other code. It is loaded only if the program uses it, and labels of the program come first. Returning from the program then calls `exit`. There is no input.
+An ARM v7 program can call functions of newlib, such as `printf`, `puts`, `memcpy`, `strlen`, `malloc` and `qsort`, with `bl`. This is the real newlib-nano, linked by `tests/generate-libc.mjs` into `src/core/libc/image.ts` and executed like any other code. It is loaded only if the program uses it, and labels of the program come first. Returning from the program then calls `exit`.
 
-The library prints through the serial port of the matching QEMU board, which programs can also use directly: a CMSDK UART at `0x40004000` on ARMv7-M (`mps2-an385`) and a PL011 at `0x1c090000` on ARMv7-A (`vexpress-a15`). It only sends, without delay or interrupts.
+The library prints through the serial port of the matching QEMU board, which programs can also use directly: a CMSDK UART at `0x40004000` on ARMv7-M (`mps2-an385`) and a PL011 at `0x1c090000` on ARMv7-A (`vexpress-a15`). It has no delays or interrupts.
+
+What is typed below the output arrives at the serial port, where `scanf`, `getchar`, the services `svc #7` to `svc #9` and the program itself can read it. The program waits until there is input, and stepping back makes it unread again.
 
 The **QEMU** button downloads the program with start code, linker script and Makefile (from `src/qemu`), so that `make run` runs it in QEMU with the same library and the same `svc` services. Programs with their own vector table have to handle `svc` themselves there. The notices of newlib are in `public/licenses/newlib.txt`.
 
@@ -109,7 +111,10 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 | `svc #4` | Print `r0` in hexadecimal |
 | `svc #5` | Print `s0` as a decimal number |
 | `svc #6` | Print `d0` as a decimal number |
-| `bkpt #0xAB` (ARMv7-M), `svc #0x123456` (ARM), `svc #0xAB` (Thumb on ARMv7-A) | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT`, `SYS_EXIT_EXTENDED` |
+| `svc #7` | Wait for a character and put it in `r0` |
+| `svc #8` | Wait for a line and store it at `r0`, whose size is in `r1`; `r0` becomes its length |
+| `svc #9` | Wait for a line and put the integer in it in `r0` |
+| `bkpt #0xAB` (ARMv7-M), `svc #0x123456` (ARM), `svc #0xAB` (Thumb on ARMv7-A) | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_READC`, `SYS_EXIT`, `SYS_EXIT_EXTENDED` |
 
 Not modelled: exceptions and privileged modes on ARMv7-A, peripherals other than the serial port, the MPU and MMU, and cycle timing. Coprocessor instructions assemble and decode, but only the CP15 registers open to user code work on ARMv7-A (the thread ID registers and the ARMv6 barriers); the rest fault, as they do on hardware.
 

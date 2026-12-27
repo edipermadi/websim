@@ -141,4 +141,7 @@ export const SERVICES = [
   ['svc #4', 'Print r0 in hexadecimal'],
   ['svc #5', 'Print s0 as a decimal number'],
   ['svc #6', 'Print d0 as a decimal number'],
+  ['svc #7', 'Wait for a character and put it in r0'],
+  ['svc #8', 'Wait for a line and store it at r0, ending with a 0. r1 is the size of the buffer; r0 becomes the length'],
+  ['svc #9', 'Wait for a line and put the integer in it in r0'],
 ] as const

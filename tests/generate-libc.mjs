@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 const GROUPS = {
   Printing: 'printf puts putchar sprintf snprintf fflush',
+  Reading: 'scanf getchar sscanf',
   Memory: 'memcpy memmove memset memcmp memchr malloc calloc realloc free',
   Strings: 'strlen strcpy strncpy strcat strncat strcmp strncmp strchr strrchr strstr strtol strtoul atoi',
   Characters: 'toupper tolower isalpha isdigit isspace',

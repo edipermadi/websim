@@ -64,7 +64,7 @@ __reset:
         bl      PROGRAM                 @ the linker makes this blx for Thumb code
         bl      exit                    @ r0 is the exit code
 
-@ The services of the simulator: svc #0 to svc #6.
+@ The services of the simulator: svc #0 to svc #9.
 service_call:
         push    {r0-r3, r12, lr}
         vpush   {d16-d31}

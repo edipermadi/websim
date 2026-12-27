@@ -18,7 +18,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .status { display: flex; justify-content: space-between; gap: 16px; margin: 0; color: var(--muted); }
 .status.fault > :first-child { color: var(--red); }
 .status.exit > :first-child, .status.running > :first-child { color: var(--green); }
-.status.breakpoint > :first-child, .status.loop > :first-child { color: var(--copper); }
+.status.input > :first-child, .status.breakpoint > :first-child, .status.loop > :first-child { color: var(--copper); }
 .count { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 10px; }
@@ -33,8 +33,11 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .cm-breakpoints .cm-gutterElement:hover:not(:has(.bp-dot))::before { content: ''; width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--red); }
 .bp-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); }
 
-.console { flex: 0 0 24%; min-height: 96px; display: flex; flex-direction: column; }
+.console { flex: 0 0 26%; min-height: 130px; display: flex; flex-direction: column; }
 .console h2 { font-size: 14px; font-weight: 600; margin: 0; padding: 6px 12px 0; color: var(--muted); }
+.typing { display: flex; gap: 6px; padding: 6px 12px 8px; border-top: 1px solid var(--line); }
+.typing input { flex: 1; min-width: 0; font: 13.5px var(--mono); }
+.typing.waiting input { border-color: var(--copper); }
 .console pre { flex: 1; margin: 0; padding: 4px 12px 10px; overflow: auto; font: 13.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .registers { padding: 8px; }
@@ -139,7 +142,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
   .controls.end { margin-left: 0; }
   main { grid-template-columns: minmax(0, 1fr); }
   .editor { flex: none; height: 46vh; }
-  .console { flex: none; max-height: 180px; }
+  .console { flex: none; max-height: 230px; }
   .tabs { height: 440px; flex: none; }
 }
 @media (max-width: 560px) {

@@ -89,6 +89,7 @@ function reset(): void {
   if (!program.value) return
   arch.load(program.value)
   edits.clear()
+  resume = null
   notice.value = ''
   syncBreakpoints()
   watched.value = watches.value.map(resolve)
@@ -136,20 +137,25 @@ function removeWatch(index: number): void {
 }
 
 const inLibrary = () => arch.inLibrary?.(machine.pc) ?? false
-const finished = () => machine.stopped !== null && machine.stopped.kind !== 'breakpoint'
+const finished = () => machine.stopped !== null && machine.stopped.kind !== 'breakpoint' && machine.stopped.kind !== 'input'
+/** Goes on with the command that stopped because the program waits for input. */
+let resume: (() => void) | null = null
 
 function step(): void {
   if (running.value || !flush() || finished()) return
+  resume = null
   snapshot()
   notice.value = ''
   machine.step()
   refresh()
+  if (machine.stopped?.kind === 'input') resume = () => start(() => !inLibrary(), Infinity, true)
   // There is no source to show in the library, so go on to where it returns, or calls back.
   if (inLibrary() && !finished()) start(() => !inLibrary(), Infinity, true)
 }
 
 function back(): void {
   if (running.value) return
+  resume = null
   snapshot()
   notice.value = ''
   edits.undo()
@@ -192,6 +198,7 @@ function run(): void {
 /** `continued`: goes on with a command that has begun, whose changes should all be shown. */
 function start(until: () => boolean, fixedRate: number | null, continued = false): void {
   if (!continued) snapshot()
+  resume = null
   notice.value = ''
   running.value = true
   // Changes from single steps, or from stepping back, are not news.
@@ -241,9 +248,22 @@ function start(until: () => boolean, fixedRate: number | null, continued = false
     last = now
     refresh()
     if (alive) frame = requestAnimationFrame(loop)
-    else running.value = false
+    else {
+      running.value = false
+      if (machine.stopped?.kind === 'input') resume = () => start(until, fixedRate, true)
+    }
   }
   frame = requestAnimationFrame(loop)
+}
+
+/** Gives the program a line of input. If it was waiting for that, it goes on. */
+function type(line: string): void {
+  if (!flush() || finished()) return
+  machine.type!(`${line}\n`)
+  const go = resume
+  resume = null
+  if (go) go()
+  refresh()
 }
 
 function pause(): void {
@@ -296,5 +316,5 @@ export function useArch<M extends CoreMachine, P extends CoreProgram>(a: Arch<M,
 export const useSimulator = <M extends CoreMachine = CoreMachine>() => ({
   arch, machine: machine as M, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
   watches, watched, watchedBefore, addWatch, removeWatch, canEdit, canUndo, edit,
-  assembled: flush, init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
+  type, assembled: flush, init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

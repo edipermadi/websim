@@ -38,6 +38,11 @@ it('a dot in a literal is the address of its instruction', () => {
 describe('examples', () => {
   it.each(examples.map((e) => [e.title, e] as const))('%s', (_t, e) => {
     const m = run(e.source)
+    if (e.input) {
+      expect(m.stopped?.kind).toBe('input')
+      m.type(e.input)
+      while (m.step());
+    }
     expect(m.output).toBe(e.output)
     expect(m.stopped?.kind).toBe('exit')
   })
