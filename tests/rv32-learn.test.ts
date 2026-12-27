@@ -72,7 +72,7 @@ describe('RV32 course', () => {
       for (const t of blocksOf(l).flatMap(strings)) for (const x of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (x[1] ?? x[2]).match(/[a-z][a-z0-9.]*/g) ?? []) named.add(w)
     }
     // The course is about RV32IM. The reference has more.
-    const taught = RV32_BOOK.articles.filter((x) => !/^(Z|C )/.test(x.since ?? ''))
+    const taught = RV32_BOOK.articles.filter((x) => !/^(Z|C |F )|\(/.test(x.since ?? ''))
     expect(taught.map((x) => x.id).filter((id) => !used.has(id) && !onlyExplained.includes(id))).toEqual([])
     expect(taught.flatMap((x) => x.names).filter((n) => !named.has(n))).toEqual([])
   })

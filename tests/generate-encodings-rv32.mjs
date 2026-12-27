@@ -1,5 +1,5 @@
-// Regenerates fixtures/encodings-rv32.json, encodings-rv32-bits.json and encodings-rv32-c.json: [source, hex bytes from GNU as + ld], or the error from as.
-// Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs
+// Regenerates fixtures/encodings-rv32.json, encodings-rv32-bits.json, encodings-rv32-c.json and encodings-rv32-f.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs [file ...]
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism, tmpdir } from 'node:os'
@@ -46,6 +46,7 @@ async function assembleOne(src, k, march) {
   }
 }
 async function generate(file, list, march) {
+  if (only.length && !only.includes(file)) return
   const todo = [...new Set(list)]
   const out = new Array(todo.length)
   let next = 0
@@ -53,6 +54,8 @@ async function generate(file, list, march) {
   writeFileSync(new URL(`./fixtures/${file}`, import.meta.url), `[\n${out.map((x) => JSON.stringify(x)).join(',\n')}\n]\n`)
   console.log(`${file}: ${out.length} cases, ${out.filter(([, h]) => h.startsWith('error')).length} rejected by as`)
 }
+/** With names of files as arguments, only those are made. */
+const only = process.argv.slice(2)
 await generate('encodings-rv32.json', cases, 'rv32im')
 
 // Bit manipulation and conditional zero. The names that also exist without Zbb are single instructions here.
@@ -88,4 +91,21 @@ short.push('beqz a0, y; .space 250; j x; y: nop; .space 2040; x: nop', 'x: beqz 
   '.option norvc; nop; .option rvc; nop; ecall', '.option push; .option norvc; nop; .option pop; nop; ecall', '.option arch, -c; nop; ecall', '.option arch, rv32im; nop; ecall', '.option arch, rv32imc_zbb; nop; sext.b a0, a0; ecall', '.option norvc; nop; .option rvc; nop; .option norvc; .align 3; ecall', '.option arch, rv32im_zicond; nop; ecall', '.option norvc; nop; unimp', 'unimp; ecall',
   'call f; call f; li a7, 10; ecall; f: addi sp, sp, -16; sw ra, 12(sp); lw ra, 12(sp); addi sp, sp, 16; ret')
 await generate('encodings-rv32-c.json', short, 'rv32imc')
+
+// Floating point, and the control and status registers that belong to it.
+const real = []
+const modes = ['', ', rne', ', rtz', ', rdn', ', rup', ', rmm', ', dyn', ', foo']
+for (const m of ['fadd.s', 'fsub.s', 'fmul.s', 'fdiv.s']) real.push(...modes.map((r) => `${m} fa0, fa1, fa2${r}`), `${m} f31, ft0, fs11`, `${m} fa0, a1, fa2`, `${m} fa0, fa1`)
+for (const m of ['fmadd.s', 'fmsub.s', 'fnmsub.s', 'fnmadd.s']) real.push(...modes.map((r) => `${m} fa0, fa1, fa2, fa3${r}`), `${m} ft11, ft10, ft9, ft8`, `${m} fa0, fa1, fa2, a3`, `${m} fa0, fa1, fa2`)
+for (const m of ['fsqrt.s', 'fcvt.w.s', 'fcvt.wu.s', 'fcvt.s.w', 'fcvt.s.wu']) for (const r of ['fa0, fa1', 'fa0, a1', 'a0, fa1', 'a0, a1']) real.push(...modes.map((x) => `${m} ${r}${x}`))
+for (const m of ['fsgnj.s', 'fsgnjn.s', 'fsgnjx.s', 'fmin.s', 'fmax.s', 'feq.s', 'flt.s', 'fle.s', 'fgt.s', 'fge.s']) for (const r of ['fa0, fa1, fa2', 'a0, fa1, fa2', 't6, ft11, fs11', 'fa0, fa1', 'fa0, fa1, fa2, rtz', 'a0, fa1, 1']) real.push(`${m} ${r}`)
+for (const m of ['fmv.s', 'fneg.s', 'fabs.s', 'fmv.x.w', 'fmv.w.x', 'fmv.x.s', 'fmv.s.x', 'fclass.s']) for (const r of ['fa0, fa1', 'fa0, a1', 'a0, fa1', 'a0, a1', 'fa0']) real.push(`${m} ${r}`)
+for (const m of ['flw', 'fsw']) real.push(...['fa0, 4(a1)', 'ft0, (sp)', 'fs11, -2048(t6)', 'fa0, 2048(a1)', 'a0, 0(a1)', 'fa0, 0(fa1)', 'fa0, x', 'fa0, x, t0; .data; .word 1; x: .float 1.5', 'fa0, x, ft0; .data; x: .float 1.5'].map((r) => `${m} ${r}`))
+for (const m of ['csrrw', 'csrrs', 'csrrc', 'csrrwi', 'csrrsi', 'csrrci']) for (const r of ['a0, fcsr, a1', 'a0, frm, 1', 'zero, fflags, 31', 'a0, 3, 0', 'a0, 0x300, zero', 'a0, fcsr, 32', 'a0, fcsr, -1', 'a0, foo, a1', 'a0, fcsr', 'a0, 4096, a1']) real.push(`${m} ${r}`)
+for (const m of ['csrw', 'csrs', 'csrc', 'csrwi', 'csrsi', 'csrci']) real.push(`${m} fcsr, a0`, `${m} frm, 2`, `${m} fcsr`)
+real.push('csrr a0, fcsr', 'csrr a0, frm', 'csrr fcsr, a0', 'frcsr a0', 'frrm t0', 'frflags t6', 'frcsr')
+for (const m of ['fscsr', 'fsrm', 'fsflags', 'fsrmi', 'fsflagsi']) real.push(`${m} a0`, `${m} a0, a1`, `${m} 1`, `${m} a0, 1`, m)
+real.push('.float 1.5, -2, 1e10, 0.1, -0.0, .5, 3., 1e-45, 3.4028235e38, 1.17549435e-38', '.float inf, -inf', '.single 2.5', 'fli.s fa0, 1.0', '.option arch, +f; fmv.s fa0, fa1')
+for (const m of ['flw', 'fsw', 'c.flw', 'c.fsw', 'c.flwsp', 'c.fswsp']) for (const r of ['fa0', 'ft0', 'fs1']) for (const b of ['a1', 'sp', 't1']) real.push(...[0, 2, 4, 124, 128, 252, 256].map((n) => `.option rvc; ${m} ${r}, ${n}(${b}); ecall`))
+await generate('encodings-rv32-f.json', real, 'rv32imf_zicsr')
 rmSync(dir, { recursive: true })

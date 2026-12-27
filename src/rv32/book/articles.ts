@@ -6,6 +6,7 @@ import { ISA, type Format } from '../isa'
 export const EXPANSIONS = new Map<string, string[]>()
 
 const IMM = '`imm` goes from -2048 to 2047'
+const RM = '`rm` is a rounding mode and may be left out; see [[rounding]]'
 const SYNTAX: Record<Format, [operands: string, sample: string, limits?: string]> = {
   R: ['rd, rs1, rs2', 'a0, a1, a2'],
   I: ['rd, rs1, imm', 'a0, a1, 5', IMM],
@@ -16,6 +17,11 @@ const SYNTAX: Record<Format, [operands: string, sample: string, limits?: string]
   U: ['rd, imm', 'a0, 0x12345', '`imm` goes from 0 to `0xfffff`'],
   J: ['rd, label', 'a0, 1b', 'label within -1048576 to +1048574 bytes'],
   unary: ['rd, rs1', 'a0, a1'],
+  round: ['frd, frs1, frs2, rm', 'fa0, fa1, fa2, rtz', RM],
+  roundUnary: ['frd, frs1, rm', 'fa0, fa1, rtz', RM],
+  R4: ['frd, frs1, frs2, frs3, rm', 'fa0, fa1, fa2, fa3, rtz', RM],
+  csr: ['rd, csr, rs1', 'a0, fcsr, a1'],
+  csrImm: ['rd, csr, uimm', 'a0, fcsr, 1', '`uimm` goes from 0 to 31'],
   fence: ['pred, succ', 'rw, w'],
   system: ['', ''],
 }
@@ -35,8 +41,18 @@ function real(op: string, title: string, about: string, operation: string, examp
 }
 /** Instructions of an extension that belong together. */
 function group(names: string, title: string, about: string, operation: string, example: string, extra: Extra = {}): Article {
-  const forms = names.split(' ').map((op): Form => { const [operands, sample, limits] = SYNTAX[ISA.get(op)!.format]; return [`${op} ${operands}`, `${op} ${sample}`, limits] })
-  return entry(names, title, about, forms, operation, example, `${ISA.get(names.split(' ')[0])!.extension} extension`, extra)
+  const forms = names.split(' ').map((op): Form => {
+    const { format, floats } = ISA.get(op)!
+    let [operands, sample, limits] = SYNTAX[format]
+    if (floats) {
+      // Floating-point registers are called frd, frs1 and so on.
+      const swap = (list: string, to: (x: string, float: boolean) => string) => list.split(', ').map((x, k) => (k > (format === 'load' || format === 'S' ? 0 : 2) || /^r(m|tz)$/.test(x) ? x : to(x, floats.includes(format === 'S' ? '2' : 'd12'[k])))).join(', ')
+      operands = swap(operands, (x, float) => x.replace(/^f/, '').replace(/^/, float ? 'f' : ''))
+      sample = swap(sample, (x, float) => x.replace(/^f/, '').replace(/^/, float ? 'f' : ''))
+    }
+    return [`${op} ${operands}`, `${op} ${sample}`, limits]
+  })
+  return entry(names, title, about, [...forms, ...(extra.forms ?? [])], operation, example, `${ISA.get(names.split(' ')[0])!.extension} extension`, extra)
 }
 /** Another way to write an instruction, with what it stands for. */
 function short(syntax: string, sample: string, to: string[], limits?: string): Form {
@@ -261,6 +277,68 @@ const CONDITIONAL: Article[] = [
     notes: ['The name says when the result is zero: `czero.eqz` gives 0 if the condition is equal to zero.', 'Two of them and an [[or]] choose between two values, as in the example.', 'With one, you can add only if a condition holds: `czero.eqz t0, a1, a3` and `add a0, a0, t0`.', 'Make the condition with [[slt]], [[sltu]], or [[xor]] for "not equal".'], see: ['slt', 'min', 'seqz'] }),
 ]
 
+const NAN = 'If an operand is not a number, neither is the result. See [[floating-point]].'
+const EXACT = 'The exact result is rounded once, and `fflags` records if anything was lost. See [[rounding]].'
+const FLOAT_MEMORY: Article[] = [
+  group('flw fsw', 'Load or store a floating-point number', 'Copies 32 bits between memory and a floating-point register. The address is in an integer register.', 'frd = mem32[rs1 + sext(imm)]        flw\nmem32[rs1 + sext(imm)] = frs2       fsw', 'la   a1, x\nflw  fa0, 4(a1)         # fa0 = 2.5\nfsw  fa0, 0(a1)\nflw  fa1, x, t0         # fa1 = 2.5\nret\n.data\nx: .float 1, 2.5', {
+    forms: [short('flw frd, label, rt', '1: flw fa0, 1b, t0', ['auipc rt, hi', 'flw frd, lo(rt)'], 'loads from a label anywhere; `rt` is a spare integer register'), short('fsw frs2, label, rt', '1: fsw fa0, 1b, t0', ['auipc rt, hi', 'fsw frs2, lo(rt)'], 'stores to a label anywhere')],
+    notes: ['Unlike [[lw]], `flw` with a label needs a spare register, because an address does not fit into a floating-point one.', 'The bits are copied as they are, and no flags are set.', WORD], see: ['lw', 'sw', 'fmv.w.x', 'c.flw'] }),
+]
+const FLOAT_ARITHMETIC: Article[] = [
+  group('fadd.s fsub.s fmul.s fdiv.s', 'Add, subtract, multiply and divide', 'The four basic calculations with single-precision numbers.', 'frd = frs1 + frs2        fadd.s\nfrd = frs1 - frs2        fsub.s\nfrd = frs1 * frs2        fmul.s\nfrd = frs1 / frs2        fdiv.s', 'flw  fa1, x, t0\nflw  fa2, y, t0\nfadd.s fa0, fa1, fa2    # fa0 = 9.5\nfsub.s fa3, fa1, fa2    # fa3 = 5.5\nfmul.s fa4, fa1, fa2    # fa4 = 15\nfdiv.s fa5, fa1, fa2    # fa5 = 3.75\nret\n.data\nx: .float 7.5\ny: .float 2', {
+    notes: [EXACT, 'Dividing by zero gives infinity and sets the flag DZ. The program goes on.', NAN, 'They take registers only. [[floating-point]] shows how to get constants.'], see: ['fsqrt.s', 'fmadd.s', 'fcvt.s.w'] }),
+  group('fsqrt.s', 'Square root', 'Calculates the square root.', 'frd = sqrt(frs1)', 'li   t0, 2\nfcvt.s.w fa1, t0\nfsqrt.s fa0, fa1        # fa0 = 1.4142135\nfmul.s fa2, fa0, fa0    # fa2 = 1.9999999', {
+    notes: ['The root of a negative number is not a number, and sets the flag NV. The root of -0 is -0.', EXACT], see: ['fmul.s', 'fdiv.s'] }),
+  group('fmadd.s fmsub.s fnmsub.s fnmadd.s', 'Multiply and add', 'Multiplies two numbers, and adds or subtracts a third in the same step.', 'frd =  (frs1 * frs2) + frs3        fmadd.s\nfrd =  (frs1 * frs2) - frs3        fmsub.s\nfrd = -(frs1 * frs2) + frs3        fnmsub.s\nfrd = -(frs1 * frs2) - frs3        fnmadd.s', 'li   t0, 3\nfcvt.s.w fa1, t0\nli   t0, 4\nfcvt.s.w fa2, t0\nli   t0, 10\nfcvt.s.w fa3, t0\nfmadd.s fa0, fa1, fa2, fa3      # fa0 = 22\nfmsub.s fa4, fa1, fa2, fa3      # fa4 = 2\nfnmsub.s fa5, fa1, fa2, fa3     # fa5 = -2\nfnmadd.s fa6, fa1, fa2, fa3     # fa6 = -22', {
+    notes: ['The product is not rounded before the addition, so the result is more exact than with two instructions.', 'Take care with the names: `fnmsub.s` adds `frs3`, and `fnmadd.s` subtracts it. The `n` changes the sign of the whole `fmadd.s` or `fmsub.s`.', 'Sums of products, as in filters and matrices, are made of these.'], see: ['fmul.s', 'fadd.s'] }),
+  group('fmin.s fmax.s', 'Minimum and maximum of two numbers', 'Keeps the smaller or the larger number.', 'frd = frs1 < frs2 ? frs1 : frs2        fmin.s\nfrd = frs1 > frs2 ? frs1 : frs2        fmax.s', 'flw  fa1, x, t0\nfmv.w.x fa2, zero\nfmin.s fa0, fa1, fa2    # fa0 = -3.5\nfmax.s fa3, fa1, fa2    # fa3 = 0\nret\n.data\nx: .float -3.5', {
+    notes: ['If one operand is not a number, the result is the other one.', '-0 counts as smaller than +0.'], see: ['flt.s', 'min'] }),
+]
+const FLOAT_SIGNS: Article[] = [
+  group('fsgnj.s fsgnjn.s fsgnjx.s', 'Copy with a sign', 'Copies the first number, but takes the sign from the second: as it is, inverted, or combined with its own.', 'frd = |frs1| with the sign of frs2             fsgnj.s\nfrd = |frs1| with the opposite sign of frs2    fsgnjn.s\nfrd = frs2 < 0 ? -frs1 : frs1                  fsgnjx.s', 'li   t0, 5\nfcvt.s.w fa1, t0\nli   t0, -2\nfcvt.s.w fa2, t0\nfsgnj.s fa0, fa1, fa2   # fa0 = -5\nfsgnjn.s fa3, fa1, fa2  # fa3 = 5\nfsgnjx.s fa4, fa2, fa2  # fa4 = 2', {
+    notes: ['With the same register twice, they are [[fmv.s]], [[fneg.s]] and [[fabs.s]].', 'Only bits are moved. No flags are set.'], see: ['fmv.s'] }),
+  entry('fmv.s fneg.s fabs.s', 'Copy, negate, absolute value', 'Copies a floating-point register, with its sign kept, changed or removed.', [
+    short('fmv.s frd, frs', 'fmv.s fa0, fa1', ['fsgnj.s frd, frs, frs']), short('fneg.s frd, frs', 'fneg.s fa0, fa1', ['fsgnjn.s frd, frs, frs']), short('fabs.s frd, frs', 'fabs.s fa0, fa1', ['fsgnjx.s frd, frs, frs']),
+  ], 'frd = frs          fmv.s\nfrd = -frs         fneg.s\nfrd = |frs|        fabs.s', 'li   t0, -7\nfcvt.s.w fa1, t0\nfmv.s fa0, fa1          # fa0 = -7\nfneg.s fa2, fa1         # fa2 = 7\nfabs.s fa3, fa1         # fa3 = 7', 'Pseudo-instruction (F)', { notes: ['To copy between floating-point and integer registers, use [[fmv.w.x]] and [[fmv.x.w]], or convert with [[fcvt.s.w]].'], see: ['fsgnj.s', 'fmv.x.w'] }),
+]
+const FLOAT_COMPARE: Article[] = [
+  group('feq.s flt.s fle.s', 'Compare two numbers', 'Compares two floating-point numbers, and puts the answer in an integer register: 1 for yes, 0 for no.', 'rd = frs1 == frs2 ? 1 : 0        feq.s\nrd = frs1 <  frs2 ? 1 : 0        flt.s\nrd = frs1 <= frs2 ? 1 : 0        fle.s', '# is x below y?\nflw  fa1, x, t0\nflw  fa2, y, t0\nflt.s a0, fa1, fa2      # a0 = 1\nfeq.s a1, fa1, fa2      # a1 = 0\nbnez a0, 1f\nli   a2, 9              # skipped\n1:\nret\n.data\nx: .float 0.5\ny: .float 0.75', {
+    notes: ['No branch looks at floating-point registers. Compare first, then use [[beqz]] or [[bnez]].', 'If an operand is not a number, the answer is 0. So `feq.s a0, fa0, fa0` gives 0 only for something that is not a number.', 'To branch on "not less than", mind this: the opposite of `flt.s` is also true for something that is not a number.', 'Results of calculations are rounded, so test whether two numbers are close rather than equal.'], see: ['fgt.s', 'fclass.s', 'bnez'] }),
+  entry('fgt.s fge.s', 'Compare for greater', 'The comparisons that the hardware lacks. The assembler swaps the operands.', [
+    short('fgt.s rd, frs1, frs2', 'fgt.s a0, fa1, fa2', ['flt.s rd, frs2, frs1']), short('fge.s rd, frs1, frs2', 'fge.s a0, fa1, fa2', ['fle.s rd, frs2, frs1']),
+  ], 'rd = frs1 >  frs2 ? 1 : 0        fgt.s\nrd = frs1 >= frs2 ? 1 : 0        fge.s', 'li   t0, 3\nfcvt.s.w fa1, t0\nfmv.w.x fa2, zero\nfgt.s a0, fa1, fa2      # a0 = 1\nfge.s a1, fa2, fa1      # a1 = 0', 'Pseudo-instruction (F)', { see: ['feq.s'] }),
+  group('fclass.s', 'Classify a number', 'Tells what kind of number a register holds, by setting one of ten bits.', 'rd = 1 << class of frs1', 'fmv.w.x fa1, zero\nfclass.s a0, fa1        # a0 = 16\nfdiv.s fa2, fa1, fa1    # 0 / 0\nfclass.s a1, fa2        # a1 = 512', {
+    notes: ['The bits, from 0: minus infinity, negative, negative subnormal, -0, +0, positive subnormal, positive, plus infinity, signalling NaN, quiet NaN.', 'Use [[andi]] to test for several kinds at once. The mask for infinity of either sign is `0x81`, and the one for NaN is `0x300`.'], see: ['feq.s', 'andi'] }),
+]
+const FLOAT_CONVERT: Article[] = [
+  group('fcvt.w.s fcvt.wu.s', 'Convert to an integer', 'Rounds a floating-point number to a signed or unsigned integer.', 'rd = round(frs1), from -2147483648 to 2147483647        fcvt.w.s\nrd = round(frs1), from 0 to 4294967295                  fcvt.wu.s', 'flw  fa1, x, t0\nfcvt.w.s a0, fa1        # a0 = -3\nfcvt.w.s a1, fa1, rtz   # a1 = -2\nfcvt.w.s a2, fa1, rup   # a2 = -2\nfcvt.wu.s a3, fa1       # a3 = 0\nret\n.data\nx: .float -2.75', {
+    notes: ['C cuts off the digits after the point. Write `rtz` for that. Without a mode, the one in `frm` counts, which is at first to the nearest.', 'A number that is too large gives the nearest integer that fits, and sets the flag NV. Something that is not a number gives the largest integer.'], see: ['fcvt.s.w', 'fmv.x.w'] }),
+  group('fcvt.s.w fcvt.s.wu', 'Convert from an integer', 'Turns a signed or unsigned integer into a floating-point number.', 'frd = signed(rs1)        fcvt.s.w\nfrd = rs1                fcvt.s.wu', 'li   a1, -5\nfcvt.s.w fa0, a1        # fa0 = -5\nli   a1, 16777217\nfcvt.s.w fa1, a1        # fa1 = 16777216', {
+    notes: ['Integers beyond 16777216, which is 2 to the power 24, may be rounded, since a single-precision number holds only 24 bits.', 'This is also a short way to get whole constants.'], see: ['fcvt.w.s', 'fmv.w.x'] }),
+  group('fmv.x.w', 'Copy bits to an integer register', 'Copies the 32 bits of a floating-point register without converting them.', 'rd = bits of frs1', 'li   t0, 1\nfcvt.s.w fa1, t0\nfmv.x.w a0, fa1         # a0 = 0x3f800000', {
+    notes: ['Useful for looking at the sign, the exponent or the fraction. [[floating-point]] shows where they are.', 'The old name is [[fmv.x.s]].'], see: ['fmv.w.x', 'fcvt.w.s'] }),
+  group('fmv.w.x', 'Copy bits from an integer register', 'Copies 32 bits to a floating-point register without converting them.', 'bits of frd = rs1', 'lui  t0, 0x3fc00\nfmv.w.x fa0, t0         # fa0 = 1.5\nfmv.w.x fa1, zero       # fa1 = 0', {
+    notes: ['`fmv.w.x fa0, zero` is the usual way to get 0.', 'Together with [[li]] or [[lui]], it loads any constant if you know its bits.', 'The old name is [[fmv.s.x]].'], see: ['fmv.x.w', 'fcvt.s.w', 'flw'] }),
+  entry('fmv.x.s fmv.s.x', 'Old names for copying bits', 'Older programs use these names for [[fmv.x.w]] and [[fmv.w.x]].', [
+    short('fmv.x.s rd, frs', 'fmv.x.s a0, fa1', ['fmv.x.w rd, frs']), short('fmv.s.x frd, rs', 'fmv.s.x fa0, a1', ['fmv.w.x frd, rs']),
+  ], 'rd = bits of frs        fmv.x.s\nbits of frd = rs        fmv.s.x', 'lui  t0, 0x40000\nfmv.s.x fa0, t0         # fa0 = 2\nfmv.x.s a0, fa0         # a0 = 0x40000000', 'Pseudo-instruction (F)', { see: ['fmv.x.w', 'fmv.w.x'] }),
+]
+const CONTROL: Article[] = [
+  group('csrrw csrrs csrrc', 'Read and change a control register', 'Copies a control and status register to `rd`, and in the same step writes to it, sets bits in it or clears some.', 'rd = csr;  csr = rs1               csrrw\nrd = csr;  csr = csr | rs1         csrrs\nrd = csr;  csr = csr & ~rs1        csrrc', 'li   a1, 0x61\ncsrrw a0, fcsr, a1      # a0 = 0\nli   a1, 0x60\ncsrrc a0, fcsr, a1      # a0 = 0x61\ncsrrs a0, fcsr, zero    # a0 = 1', {
+    notes: ['The simulator has only the registers for floating point: `fflags`, `frm` and `fcsr`. [[rounding]] says what is in them. With any other, the program stops.', 'With `zero` as the last operand, `csrrs` and `csrrc` only read.', 'With `zero` as the destination, `csrrw` only writes.', 'With a constant as the last operand, the assembler writes the form with an `i` for you.'], see: ['csrrwi', 'csrr', 'frcsr'] }),
+  group('csrrwi csrrsi csrrci', 'Change a control register with a constant', 'The same as [[csrrw]], [[csrrs]] and [[csrrc]], with a constant of 5 bits in place of a register.', 'rd = csr;  csr = uimm              csrrwi\nrd = csr;  csr = csr | uimm        csrrsi\nrd = csr;  csr = csr & ~uimm       csrrci', 'csrrwi zero, fflags, 5\ncsrrsi a0, fflags, 2    # a0 = 5\ncsrrci a1, fflags, 1    # a1 = 7\ncsrr a2, fflags         # a2 = 6', {
+    notes: ['The constant is not extended with its sign, and takes the place of `rs1` in the machine code.'], see: ['csrrw', 'csrw'] }),
+  entry('csrr csrw csrs csrc csrwi csrsi csrci', 'Read or write a control register', 'Reads a control and status register, writes it, or sets or clears bits in it, without the other half of the long forms.', [
+    short('csrr rd, csr', 'csrr a0, fcsr', ['csrrs rd, csr, zero']), short('csrw csr, rs', 'csrw fcsr, a0', ['csrrw zero, csr, rs']), short('csrs csr, rs', 'csrs fcsr, a0', ['csrrs zero, csr, rs']), short('csrc csr, rs', 'csrc fcsr, a0', ['csrrc zero, csr, rs']),
+    short('csrwi csr, uimm', 'csrwi fcsr, 1', ['csrrwi zero, csr, uimm']), short('csrsi csr, uimm', 'csrsi fcsr, 1', ['csrrsi zero, csr, uimm']), short('csrci csr, uimm', 'csrci fcsr, 1', ['csrrci zero, csr, uimm']),
+  ], 'rd = csr                csrr\ncsr = rs                csrw, csrwi\ncsr = csr | rs          csrs, csrsi\ncsr = csr & ~rs         csrc, csrci', 'csrwi frm, 1            # round toward zero\ncsrr a0, fcsr           # a0 = 0x20\ncsrw fcsr, zero\ncsrr a1, frm            # a1 = 0', 'Pseudo-instruction (Zicsr)', { see: ['csrrw', 'frcsr'] }),
+  entry('frcsr fscsr frrm fsrm fsrmi frflags fsflags fsflagsi', 'Read or write the floating-point status', 'Short names for reading (`fr`) and writing (`fs`) the rounding mode, the exception flags, or both. When writing with two operands, the first receives the old value.', [
+    short('frcsr rd', 'frcsr a0', ['csrrs rd, fcsr, zero']), short('fscsr rs', 'fscsr a0', ['csrrw zero, fcsr, rs']), short('fscsr rd, rs', 'fscsr a0, a1', ['csrrw rd, fcsr, rs']),
+    short('frrm rd', 'frrm a0', ['csrrs rd, frm, zero']), short('fsrm rs', 'fsrm a0', ['csrrw zero, frm, rs']), short('fsrm rd, rs', 'fsrm a0, a1', ['csrrw rd, frm, rs']), short('fsrmi uimm', 'fsrmi 1', ['csrrwi zero, frm, uimm']), short('fsrmi rd, uimm', 'fsrmi a0, 1', ['csrrwi rd, frm, uimm']),
+    short('frflags rd', 'frflags a0', ['csrrs rd, fflags, zero']), short('fsflags rs', 'fsflags a0', ['csrrw zero, fflags, rs']), short('fsflags rd, rs', 'fsflags a0, a1', ['csrrw rd, fflags, rs']), short('fsflagsi uimm', 'fsflagsi 1', ['csrrwi zero, fflags, uimm']), short('fsflagsi rd, uimm', 'fsflagsi a0, 1', ['csrrwi rd, fflags, uimm']),
+  ], 'rd = fcsr, frm or fflags;  the register = rs or uimm', '# did it round?\nli   t0, 1\nfcvt.s.w fa1, t0\nli   t0, 3\nfcvt.s.w fa2, t0\nfsflagsi 0              # clear the flags\nfdiv.s fa0, fa1, fa2\nfrflags a0              # a0 = 1\nfsrmi a1, 3             # a1 = 0\nfrrm a2                 # a2 = 3', 'Pseudo-instruction (F)', { notes: ['[[rounding]] lists the modes and flags.'], see: ['csrr', 'csrrw'] }),
+]
+
 /** Compressed instructions that belong together. */
 function short16(samples: Record<string, string>, title: string, about: string, operation: string, example: string, extra: Extra = {}): Article {
   const names = Object.keys(samples)
@@ -284,6 +362,10 @@ const SHORT_MEMORY: Article[] = [
   short16({ 'c.lwsp': 'ra, 12(sp)', 'c.swsp': 'ra, 12(sp)' }, 'Load or store on the stack, compressed', 'Copies a word between a register and the stack. Functions use these to save and restore registers.', 'rd = mem32[sp + imm]        c.lwsp\nmem32[sp + imm] = rs2       c.swsp', 'c.addi16sp sp, -32\nli   s0, 9\nc.swsp s0, 12(sp)\nli   s0, 0\nc.lwsp s0, 12(sp)       # s0 = 9\nc.addi16sp sp, 32', {
     notes: ['Every register can be used, unlike with [[c.lw]], since `sp` is fixed and needs no bits.', WORD], see: ['c.lw', 'lw', 'sw'] }),
 ]
+const SHORT_FLOATS: Article[] = [
+  short16({ 'c.flw': 'fa0, 4(a1)', 'c.fsw': 'fa0, 4(a1)', 'c.flwsp': 'fs0, 12(sp)', 'c.fswsp': 'fs0, 12(sp)' }, 'Load or store a floating-point number, compressed', 'Copies a floating-point number between a register and memory, or the stack.', 'frd = mem32[rs1 + imm]       c.flw, c.flwsp\nmem32[rs1 + imm] = frs2      c.fsw, c.fswsp', 'la   a1, x\nc.flw fa0, 4(a1)        # fa0 = 2.5\nc.addi16sp sp, -32\nc.fswsp fa0, 8(sp)\nc.flwsp fs0, 8(sp)      # fs0 = 2.5\nc.addi16sp sp, 32\nret\n.data\nx: .float 1, 2.5', {
+    notes: ['Calculations with floating-point numbers have no short forms.', 'These exist only in RV32. RV64 uses their codes for loading and storing 8 bytes.', WORD], see: ['flw', 'c.lw', 'c.lwsp'] }),
+]
 const SHORT_FLOW: Article[] = [
   short16({ 'c.j': '1b', 'c.jal': '1b' }, 'Jump to a label, compressed', 'Jumps to a label. `c.jal` also keeps the address of the next instruction in `ra`, so it calls a function.', 'pc = address of label       c.j, c.jal\nra = pc + 2                 c.jal', 'li   a0, 6\nc.jal square\nmv   a1, a0             # a1 = 36\nc.j  1f\nli   a1, 0              # skipped\n1:\nli   a7, 10\necall\n\nsquare:\nmul  a0, a0, a0\nret', {
     notes: ['The return address is 2 bytes on, not 4.', 'If the label is too far away, the assembler uses [[jal]].', '`c.jal` exists only in RV32. RV64 uses its code for `c.addiw`.'], see: ['j', 'jal', 'call', 'c.jr'] }),
@@ -300,6 +382,8 @@ export const SECTIONS: Section[] = [
   { title: 'Loads', articles: LOADS }, { title: 'Stores', articles: STORES }, { title: 'Branches', articles: BRANCHES }, { title: 'Jumps', articles: JUMPS },
   { title: 'Multiplication (M)', articles: MULTIPLY }, { title: 'Division (M)', articles: DIVIDE }, { title: 'System', articles: SYSTEM },
   { title: 'Address calculation (Zba)', articles: ADDRESSES }, { title: 'Bit manipulation (Zbb)', articles: BITS }, { title: 'Single bits (Zbs)', articles: SINGLE }, { title: 'Conditional zero (Zicond)', articles: CONDITIONAL },
-  { title: 'Compressed: constants (C)', articles: SHORT_VALUES }, { title: 'Compressed: arithmetic (C)', articles: SHORT_ARITHMETIC }, { title: 'Compressed: memory (C)', articles: SHORT_MEMORY }, { title: 'Compressed: jumps (C)', articles: SHORT_FLOW },
+  { title: 'Floating point: memory (F)', articles: FLOAT_MEMORY }, { title: 'Floating point: arithmetic (F)', articles: FLOAT_ARITHMETIC }, { title: 'Floating point: copies and signs (F)', articles: FLOAT_SIGNS }, { title: 'Floating point: comparisons (F)', articles: FLOAT_COMPARE }, { title: 'Floating point: conversion (F)', articles: FLOAT_CONVERT },
+  { title: 'Control registers (Zicsr)', articles: CONTROL },
+  { title: 'Compressed: constants (C)', articles: SHORT_VALUES }, { title: 'Compressed: arithmetic (C)', articles: SHORT_ARITHMETIC }, { title: 'Compressed: memory (C)', articles: SHORT_MEMORY }, { title: 'Compressed: floating point (C)', articles: SHORT_FLOATS }, { title: 'Compressed: jumps (C)', articles: SHORT_FLOW },
   { title: 'Pseudo: constants and registers', articles: VALUES }, { title: 'Pseudo: comparisons', articles: SETS }, { title: 'Pseudo: branches and calls', articles: FLOW },
 ]

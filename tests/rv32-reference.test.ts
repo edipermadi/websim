@@ -4,9 +4,11 @@ import { MNEMONICS, assemble } from '../src/rv32/assembler'
 import { EXPANSIONS } from '../src/rv32/book/articles'
 import { RV32_BOOK } from '../src/rv32/book'
 import { KIT, draw, exampleSource, runExample, wordsOf } from '../src/rv32/book/kit'
-import { ISA, REGISTERS, decode, encode, fieldsOf, regNumber } from '../src/rv32/isa'
+import { ISA, REGISTERS, decode, encode, fieldsOf, floatNumber, regNumber } from '../src/rv32/isa'
+import { toNumber } from '../src/rv32/float'
 import { Machine } from '../src/rv32/machine'
 import bitCases from './fixtures/encodings-rv32-bits.json'
+import floatCases from './fixtures/encodings-rv32-f.json'
 import cases from './fixtures/encodings-rv32.json'
 
 const { articles, chapters, lookup, search } = RV32_BOOK
@@ -22,16 +24,16 @@ function checkComments(source: string): number {
   const m = new Machine()
   m.load(program!)
   const lines = source.split('\n')
-  const claims = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (\w+) = (-?\d\w*)$/.exec(t); return c && regNumber(c[1]) >= 0 ? [[k + 1, [regNumber(c[1]), Number(c[2].replace('-', '')) * (c[2][0] === '-' ? -1 : 1)] as const] as const] : [] }))
+  const claims = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (\w+) = (-?\d[\w.]*)$/.exec(t); return c && (regNumber(c[1]) >= 0 || floatNumber(c[1]) >= 0) ? [[k + 1, [c[1], Number(c[2].replace('-', '')) * (c[2][0] === '-' ? -1 : 1)] as const] as const] : [] }))
   // A line in a loop counts when it is run for the last time; one that is several instructions, when all have run.
   const got = new Map<number, number>()
   for (let n = 0; n < 10000 && !m.stopped; n++) {
     const line = program!.lineOf.get(m.pc)!
     m.step()
     const claim = claims.get(line)
-    if (claim) got.set(line, m.r[claim[0]])
+    if (claim) got.set(line, regNumber(claim[0]) >= 0 ? m.r[regNumber(claim[0])] : toNumber(m.f[floatNumber(claim[0])]))
   }
-  for (const [line, [, want]] of claims) expect(got.get(line), lines[line - 1]).toBe(want >>> 0)
+  for (const [line, [name, want]] of claims) expect(got.get(line), lines[line - 1]).toBe(regNumber(name) >= 0 ? want >>> 0 : Math.fround(want))
   return claims.size
 }
 
@@ -47,7 +49,7 @@ describe('RV32 reference', () => {
       if (!extension || extension === 'M') expect(x.id).toBe(op)
       expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : extension ? `${extension} extension` : 'RV32I base')
     }
-    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? 'C extension' : 'Pseudo-instruction')
+    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? 'C extension' : /^csr/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
   })
   it('has working links and unique names', () => {
     const ids = [...chapters, ...articles].map((x) => x.id)
@@ -77,7 +79,7 @@ describe('RV32 reference', () => {
       })
       // Every register of the syntax is in a diagram.
       const drawn = parts.flatMap((p) => p.rows[0].map((f) => f.name))
-      for (const [r] of syntax.replace(/^\S+/, '').matchAll(/\br(d|s[12]?|t)\b/g)) expect(drawn, syntax).toContain(r)
+      for (const [r] of syntax.replace(/^\S+/, '').matchAll(/\bf?r(d|s[123]?|t)\b/g)) expect(drawn, syntax).toContain(r)
     })
     if (!x.example) { expect(['ebreak', 'unimp', 'nop', 'c.ebreak']).toContain(x.id); return }
     const source = exampleSource(x)
@@ -94,16 +96,16 @@ describe('RV32 reference', () => {
       const [, ...values] = form[1].replace(/^1: /, '').split(/[\s,()]+/).filter(Boolean)
       const words = wordsOf(form[1])
       to.forEach((pattern, k) => {
-        if (pattern.startsWith('csrrw')) return
+        if (words[k] === 0xc0001073) return
         const i = decode(words[k])
         const { fields } = draw(pattern, words[k])
         const slots = { rd: i.rd, rs1: i.rs1, rs2: i.rs2 } as Record<string, number>
         fieldsOf(i).forEach((f, n) => {
           const named = names.indexOf(fields[n].name)
-          if (f.kind === 'reg' && named >= 0) expect(slots[f.name], `${syntax}: ${f.name}`).toBe(regNumber(values[named]))
+          if (f.kind === 'reg' && named >= 0) expect(slots[f.name], `${syntax}: ${f.name}`).toBe(Math.max(regNumber(values[named]), floatNumber(values[named])))
         })
         // Without anything open, the pattern is a complete instruction.
-        if (!/\b(rd|rs[12]?|rt|imm|hi|lo|label)\b/.test(pattern)) expect(wordsOf(pattern)).toEqual([words[k]])
+        if (!/\b(f?rd|f?rs[12]?|rt|u?imm|csr|hi|lo|label)\b/.test(pattern)) expect(wordsOf(pattern)).toEqual([words[k]])
         // A constant in the pattern is the one that is encoded.
         const number = /(-?\d+)(\(\w+\))?$/.exec(pattern)
         if (number && !/[a-z]\d+$/.test(pattern)) expect(i.imm, pattern).toBe(+number[1])
@@ -118,7 +120,7 @@ describe('RV32 reference', () => {
     const seen = new Set<string>()
     const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, KIT.drawings(lookup(op) as Article).find((d) => d.syntax.split(' ')[0] === op)!.parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
     let checked = 0
-    for (const [source, bytes] of [...cases, ...bitCases] as [string, string][]) {
+    for (const [source, bytes] of [...cases, ...bitCases, ...floatCases] as [string, string][]) {
       if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes)) continue
       const raw = parseInt(bytes.match(/../g)!.reverse().join(''), 16)
       const { op } = decode(raw)
@@ -134,6 +136,8 @@ describe('RV32 reference', () => {
   it.each(chapters.map((c) => [c.id, c] as const))('chapter %s: programs do what they say', (_id, c) => {
     for (const b of c.blocks) {
       if (typeof b !== 'object' || !('code' in b)) continue
+      // For real hardware only.
+      if (b.plain) continue
       if (!b.run) { expect(assemble(`${b.code}\nfar: nop\n`).errors).toEqual([]); continue }
       const r = runExample(`${b.code}\n`)
       expect(r.ok, `${r.message}\n${b.code}`).toBe(true)
@@ -159,6 +163,13 @@ describe('RV32 reference', () => {
       const op = /\[([\w.]+)/.exec(link)![1]
       const bits = encode(op, {}).toString(2).padStart(32, '0')
       expect([ISA.get(op)!.extension, bits.slice(25), bits.slice(17, 20), bits.slice(0, plain(top).length)]).toEqual([name, plain(opcode), plain(f3), plain(top)])
+    }
+    const real = tables('encoding-table')[2].slice(1)
+    expect(real.length).toBe(32)
+    for (const [link, name, opcode, f3, top] of real) {
+      const op = /\[([\w.]+)/.exec(link)![1]
+      const bits = encode(op, {}).toString(2).padStart(32, '0')
+      expect([ISA.get(op)!.extension, bits.slice(25), f3 === '`rm`' ? 'rm' : bits.slice(17, 20), bits.slice(0, plain(top).length)]).toEqual([name, plain(opcode), plain(f3), plain(top)])
     }
     // The layout table against the core: each field, bit by bit.
     for (const [type, ...cells] of tables('formats')[0].slice(1)) {

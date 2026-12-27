@@ -5,7 +5,7 @@ import { SERVICES } from '../reference'
 
 const program = (code: string): Block => ({ code: code.split('\n').map((l) => (!l || /^(\w+:|\.|#)/.test(l) ? l : `        ${l}`)).join('\n'), run: true })
 const binary = (n: number, width: number) => `\`${n.toString(2).padStart(width, '0')}\``
-const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I' }
+const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I', round: 'R', roundUnary: 'R', R4: 'R4', csr: 'I', csrImm: 'I' }
 
 /** Who must keep a register, by number. */
 const USE = (n: number): [use: string, keeps: string] => {
@@ -18,6 +18,40 @@ const USE = (n: number): [use: string, keeps: string] => {
   return [n < 12 ? 'argument and result' : 'argument', 'caller']
 }
 
+const FLOATING_POINT: Block[] = [
+  'The **F** extension calculates with single-precision numbers, the `float` of C. They have 32 bits and about 7 decimal digits.',
+  '**Registers.** There are 32 more registers, `f0` to `f31`, that hold only such numbers. Like the integer ones, they are better known by names that tell their use:',
+  { table: [['Register', 'Name', 'Use', 'Kept by'], ['`f0`-`f7`, `f28`-`f31`', '`ft0`-`ft11`', 'temporary', 'caller'], ['`f8`, `f9`, `f18`-`f27`', '`fs0`-`fs11`', 'saved', 'function'], ['`f10`-`f17`', '`fa0`-`fa7`', 'arguments; `fa0` and `fa1` also hold results', 'caller']] },
+  'None of them is always 0. In the simulator, the button **Floating point** above the registers shows them.',
+  'In this reference, `frd`, `frs1`, `frs2` and `frs3` are floating-point registers, and `rd` and `rs1` are integer ones. The `.s` in a name stands for single precision.',
+  '**Constants.** No instruction holds a floating-point constant. Put them in memory with `.float`, convert an integer, or copy the bits:',
+  program('flw  fa0, x, t0         # fa0 = 0.1\nli   t0, 10\nfcvt.s.w fa1, t0        # fa1 = 10\nfmv.w.x fa2, zero       # fa2 = 0\nfmul.s fa3, fa0, fa1    # fa3 = 1\nret\n.section .rodata\n.align 2\nx: .float 0.1'),
+  '**Printing.** Service 2 prints the number in `fa0`, with as few digits as identify it:',
+  program('li   t0, 2\nfcvt.s.w fa0, t0\nfsqrt.s fa0, fa0\nli   a7, 2\necall                   # print 1.4142135\nli   a7, 10\necall'),
+  '**Comparing and branching.** [[feq.s]], [[flt.s]] and [[fle.s]] write 0 or 1 to an integer register, and [[beqz]] or [[bnez]] does the rest.',
+  '**The bits.** Bit 31 is the sign, 1 for negative numbers. Bits 30 to 23 are the exponent plus 127, and bits 22 to 0 the fraction. The value is 1.fraction times 2 to the power of the exponent. For 1.5, that is `0x3fc00000`:',
+  { table: [['Bits', 'Value'], ['`0x00000000`, `0x80000000`', '+0 and -0, which are equal'], ['`0x3f800000`', '1'], ['`0x7f800000`, `0xff800000`', 'plus and minus infinity: too large, or divided by zero'], ['`0x7fc00000`', '**NaN**, "not a number": the result of 0 / 0 or of the root of a negative number'], ['`0x00000001` to `0x007fffff`', '**subnormal** numbers, very close to 0 and with fewer digits']] },
+  '**NaN** spreads: any calculation with one gives `0x7fc00000`, whatever the bits of the operand were. It is not equal to anything, not even to itself. Only [[fmin.s]] and [[fmax.s]] prefer the other operand. A **signalling** NaN, with bit 22 clear, also sets the flag NV whenever it is used.',
+  '**Functions.** With the calling convention `ilp32f`, floating-point arguments go in `fa0` to `fa7`, counted separately from the integer ones. With `ilp32`, they go in `a0` to `a7` like other words. Both parts of a program must use the same, so compile with `-march=rv32imfc -mabi=ilp32f` or the like.',
+  '**On real hardware**, floating point is off after a reset, and its instructions are illegal until a program without an operating system turns it on. This is not needed here, where there is no `mstatus`:',
+  { plain: true, code: 'li   t0, 0x2000\ncsrs mstatus, t0' },
+  'Small microcontrollers often lack F. Compilers then call functions that calculate with integers, which takes tens to hundreds of instructions each. The **D** extension adds double precision, which the simulator does not have.',
+]
+const ROUNDING_AND_FLAGS: Block[] = [
+  'Most results do not fit into 24 bits, and have to be rounded. RISC-V lets you choose how, and remembers what happened. Both are in the control register `fcsr`:',
+  { table: [['Bits of `fcsr`', 'Name', 'Contents'], ['7-5', '`frm`', 'rounding mode'], ['4-0', '`fflags`', 'exception flags']] },
+  '**Rounding modes.** Write one as the last operand to use it for a single instruction. Without it, the assembler writes `dyn`, which means the mode in `frm`:',
+  { table: [['Mode', 'Number', 'Rounds', '2.5 becomes', '-2.5 becomes'], ['`rne`', '0', 'to the nearest; halfway to the even one. The usual mode', '2', '-2'], ['`rtz`', '1', 'toward zero, as conversions in C do', '2', '-2'], ['`rdn`', '2', 'down', '2', '-3'], ['`rup`', '3', 'up', '3', '-2'], ['`rmm`', '4', 'to the nearest; halfway away from zero', '3', '-3'], ['`dyn`', '7', 'as `frm` says', '', '']] },
+  program('flw  fa0, x, t0\nfcvt.w.s a0, fa0        # a0 = 2\nfcvt.w.s a1, fa0, rmm   # a1 = 3\nfsrmi 3                 # from now on, up\nfcvt.w.s a2, fa0        # a2 = 3\nret\n.data\nx: .float 2.5'),
+  'An instruction stops the program if it uses the mode in `frm` and that is 5, 6 or 7.',
+  '**Exception flags.** No calculation ever stops a program. Instead, it sets flags, which stay set until you clear them:',
+  { table: [['Flag', 'Bit', 'Meaning', 'Result'], ['NV', '4', 'invalid: 0 / 0, infinity minus infinity, the root of a negative number, an integer that does not fit', 'NaN, or the nearest integer'], ['DZ', '3', 'division by zero', 'infinity'], ['OF', '2', 'overflow: too large', 'infinity, or the largest number, depending on the mode'], ['UF', '1', 'underflow: subnormal and not exact', 'a number with fewer digits, or 0'], ['NX', '0', 'not exact: the result was rounded', 'the rounded number']] },
+  'To check a calculation, clear the flags, do it, and read them:',
+  program('li   t0, 1\nfcvt.s.w fa1, t0\nfmv.w.x fa2, zero\nfsflagsi 0\nfdiv.s fa0, fa1, fa2    # 1 / 0\nfrflags a0              # a0 = 8\nret'),
+  'Rounding errors add up. Adding 0.1 ten times does not give 1, because 0.1 has no exact form in binary:',
+  program('flw  fa1, tenth, t0\nfmv.w.x fa0, zero\nli   t0, 10\n1:\nfadd.s fa0, fa0, fa1\naddi t0, t0, -1\nbnez t0, 1b\nfmv.s fa2, fa0          # fa2 = 1.0000001\nret\n.data\ntenth: .float 0.1'),
+]
+
 export const CHAPTERS: Chapter[] = [
   { id: 'overview', title: 'What RV32IM is', blocks: [
     'RISC-V is an instruction set that anyone may build a CPU for, without a licence fee. It began in 2010 at the University of California, Berkeley, and is looked after by RISC-V International. It is made of a small base and optional extensions, and the name of a CPU lists what it has:',
@@ -25,7 +59,7 @@ export const CHAPTERS: Chapter[] = [
     'The base has only 40 instructions, and `M` adds 8. This reference has an article for each, and for the [[pseudo-instructions|pseudo-instructions]] that make them pleasant to write.',
     'Some ideas run through the whole design:',
     { list: ['Only loads and stores touch memory. Everything else works on registers.', 'There are no flags. Comparisons write to a register or branch at once. See [[comparing]].', 'Every instruction of the base is 32 bits long, and the registers are always in the same place in it. See [[formats]].', 'One register is always 0, which makes many special instructions unnecessary.', 'Calculations never fault, not even a division by zero.'] },
-    'It leaves out what belongs to other [[extensions|extensions]] and to operating systems, such as floating point, atomic operations and control registers. The simulator does not have them.',
+    'It leaves out what belongs to other [[extensions|extensions]] and to operating systems, such as floating point, atomic operations and control registers.',
   ] },
   { id: 'reading', title: 'How to read an article', blocks: [
     '**Syntax** shows how to write the instruction. `rd` is the destination register, `rs1` and `rs2` are sources, `imm` is a constant and `shamt` is a shift distance.',
@@ -204,8 +238,12 @@ export const CHAPTERS: Chapter[] = [
     '[[ecall]] and [[ebreak]] differ in bits 31 to 20, which are 0 and 1. All their other fields are 0.',
     'Immediate shifts such as [[slli]] hold the distance in the place of `rs2`, below funct7.',
     'These are the instructions of [[bit-manipulation]]. Those with one operand have 12 fixed bits at the top, in place of funct7 and `rs2`.',
-    { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'funct7, or bits 31-20'], ...[...ISA].filter(([, d]) => d.extension && d.extension !== 'M').map(([op, d]) => [`[[${op}]]`, d.extension!, binary(d.opcode, 7), binary(d.f3!, 3), d.f12 === undefined ? binary(d.f7!, 7) : binary(d.f12, 12)])] },
+    { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'funct7, or bits 31-20'], ...[...ISA].filter(([, d]) => /^Z(b|icond)/.test(d.extension ?? '')).map(([op, d]) => [`[[${op}]]`, d.extension!, binary(d.opcode, 7), binary(d.f3!, 3), d.f12 === undefined ? binary(d.f7!, 7) : binary(d.f12, 12)])] },
+    'These are the instructions of [[floating-point]] and for control registers. Those that round have the mode in place of funct3, shown as `rm`. The four that multiply and add have `frs3` in bits 31 to 27 and 00 in bits 26 and 25.',
+    { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'funct7, or bits 31-20'], ...[...ISA].filter(([, d]) => d.extension === 'F' || d.extension === 'Zicsr').map(([op, d]) => [`[[${op}]]`, d.extension!, binary(d.opcode, 7), d.f3 === undefined ? '`rm`' : binary(d.f3, 3), d.f12 !== undefined ? binary(d.f12, 12) : d.f7 !== undefined ? binary(d.f7, 7) : ''])] },
   ] },
+  { id: 'floating-point', title: 'Floating point', blocks: FLOATING_POINT },
+  { id: 'rounding', title: 'Rounding and flags', blocks: ROUNDING_AND_FLAGS },
   { id: 'syntax', title: 'Writing assembly', blocks: [
     'A line holds labels, one instruction or directive, and a comment, all optional. The simulator follows GNU `as`.',
     { table: [['Element', 'Meaning'], ['`# text`', 'comment to the end of the line'], ['`/* text */`', 'comment over any number of lines'], ['`name:`', 'label: a name for this address'], ['`1:`', 'local label, which may be used again and again; `1b` is the last one before, `1f` the next one after'], ['`;`', 'separates two instructions on one line'], ['`.`', 'the current address'], ['`42`, `0x2a`, `0b101010`, `\'*\'`', 'numbers; a character stands for its code'], ['`(LIMIT + 1) * 4`', 'constants may be calculated']] },
@@ -236,8 +274,8 @@ export const CHAPTERS: Chapter[] = [
     '**When a return goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
-    'The simulator has the base and M, and Zba, Zbb, Zbs and Zicond from [[bit-manipulation]], and C from [[compressed]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
-    { table: [['Extension', 'Adds', 'For example'], ['A', 'atomic operations for several cores', '`lr.w`, `sc.w`, `amoadd.w`'], ['F, D', 'floating point, single and double, with registers `f0` to `f31`', '`fadd.s`, `flw`, `fcvt.w.s`'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zicsr', 'access to control and status registers', '`csrrw`, `csrr`'], ['Zifencei', 'for programs that change their own code', '`fence.i`']] },
+    'The simulator has the base and M, and Zba, Zbb, Zbs and Zicond from [[bit-manipulation]], C from [[compressed]], and F from [[floating-point]] with the part of Zicsr that it needs. Compiled programs may use more. It does not run what follows, but you will meet it.',
+    { table: [['Extension', 'Adds', 'For example'], ['A', 'atomic operations for several cores', '`lr.w`, `sc.w`, `amoadd.w`'], ['D', 'floating point with double precision, in the same registers', '`fadd.d`, `fld`, `fcvt.d.s`'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zicsr', 'control and status registers; the simulator has only those of F', '`csrr a0, cycle`'], ['Zifencei', 'for programs that change their own code', '`fence.i`']] },
     '**G** is short for I, M, A, F, D, Zicsr and Zifencei together. A name such as `rv32imac` lists the extensions of many microcontrollers.',
     '**Privileged instructions** such as `mret` and `wfi` are for operating systems and for programs that handle interrupts. They have a manual of their own.',
     '**RV64** has the same instructions with 64-bit registers, and more with a `w` at the end, such as `addw`, for 32-bit calculations. Machine code for RV32 does not run on it unchanged.',

@@ -1,5 +1,22 @@
 import type { Example } from '../examples'
 
+const MANDELBROT = [
+  '                                              ',
+  '                        ................      ',
+  '                    ............###........   ',
+  '                ..........#############..#... ',
+  '         ................################.....',
+  '   .............######.####################...',
+  '  ######################################......',
+  '   .............######.####################...',
+  '         ................################.....',
+  '                ..........#############..#... ',
+  '                    ............###........   ',
+  '                        ................      ',
+  '                                              ',
+  '',
+].join('\n')
+
 export const examples: Example[] = [
   {
     id: 'hello', title: 'Hello, world', output: 'Hello, RISC-V!\n',
@@ -443,6 +460,131 @@ show:
 list:   .word   1, 2, 3, 4, 5
 with:   .asciz  " with "
 bytes:  .asciz  " bytes\\n"
+`,
+  },
+  {
+    id: 'float', title: 'F: mean and deviation', output: 'mean 5\ndeviation 2\n',
+    source: `# Statistics with floating-point numbers. The button above the registers
+# shows fa0 and the others.
+        .equ    COUNT, 8
+
+_start:
+        la      s0, values
+        li      t1, COUNT
+        fcvt.s.w fs0, t1        # COUNT as a floating-point number
+
+        # The sum
+        fmv.w.x fa0, zero
+        mv      t0, s0
+        li      t1, COUNT
+1:      flw     ft0, 0(t0)
+        fadd.s  fa0, fa0, ft0
+        addi    t0, t0, 4
+        addi    t1, t1, -1
+        bnez    t1, 1b
+        fdiv.s  fs1, fa0, fs0   # the mean
+
+        # The sum of the squares of the distances from it
+        fmv.w.x fs2, zero
+        mv      t0, s0
+        li      t1, COUNT
+2:      flw     ft0, 0(t0)
+        fsub.s  ft0, ft0, fs1
+        fmadd.s fs2, ft0, ft0, fs2
+        addi    t0, t0, 4
+        addi    t1, t1, -1
+        bnez    t1, 2b
+        fdiv.s  fs2, fs2, fs0
+        fsqrt.s fs2, fs2
+
+        la      a0, mean
+        fmv.s   fa0, fs1
+        call    print
+        la      a0, deviation
+        fmv.s   fa0, fs2
+        call    print
+        li      a7, 10
+        ecall
+
+# print(a0 = text, fa0 = number)
+print:
+        li      a7, 4
+        ecall
+        li      a7, 2
+        ecall
+        li      a0, '\\n'
+        li      a7, 11
+        ecall
+        ret
+
+        .section .rodata
+mean:   .asciz  "mean "
+deviation: .asciz "deviation "
+        .align  2
+values: .float  2, 4, 4, 4, 5, 5, 7, 9
+`,
+  },
+  {
+    id: 'mandelbrot', title: 'F: the Mandelbrot set in text', output: MANDELBROT,
+    source: `# For each point c, repeats z = z * z + c. Points where z stays small
+# belong to the set.
+        .equ    ROWS, 13
+        .equ    COLUMNS, 46
+        .equ    LIMIT, 20
+
+_start:
+        flw     fs0, top, t0    # y, the imaginary part of c
+        flw     fs2, step_x, t0
+        flw     fs3, step_y, t0
+        flw     fs4, four, t0
+        li      s0, ROWS
+row:
+        flw     fs1, left, t0   # x, the real part of c
+        li      s1, COLUMNS
+column:
+        fmv.w.x ft0, zero       # z = ft0 + ft1 * i
+        fmv.w.x ft1, zero
+        li      t1, LIMIT
+again:
+        fmul.s  ft2, ft0, ft0
+        fmul.s  ft3, ft1, ft1
+        fadd.s  ft4, ft2, ft3
+        flt.s   t0, fs4, ft4    # is z more than 2 away from 0?
+        bnez    t0, outside
+        fadd.s  ft5, ft0, ft0
+        fmadd.s ft1, ft5, ft1, fs0
+        fsub.s  ft0, ft2, ft3
+        fadd.s  ft0, ft0, fs1
+        addi    t1, t1, -1
+        bnez    t1, again
+        li      a0, '#'
+        j       show
+outside:
+        li      a0, '.'
+        li      t0, LIMIT - 3
+        blt     t1, t0, show    # it took a few rounds to get there
+        li      a0, ' '
+show:
+        li      a7, 11
+        ecall
+        fadd.s  fs1, fs1, fs2
+        addi    s1, s1, -1
+        bnez    s1, column
+        li      a0, '\\n'
+        ecall
+        fadd.s  fs0, fs0, fs3
+        addi    s0, s0, -1
+        bnez    s0, row
+        li      a7, 10
+        ecall
+
+        .section .rodata
+        .align  2
+left:   .float  -2.1
+top:    .float  -1.2
+step_x: .float  0.06
+step_y: .float  0.2
+four:   .float  4
 `,
   },
 ]

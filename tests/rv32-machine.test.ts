@@ -39,7 +39,7 @@ describe('RV32 machine', () => {
     const m = run(`${call(1, 'li a0, -5')}${call(11, "li a0, ' '")}${call(36, 'li a0, -1')}${call(4, 'la a0, s')}${call(34, 'li a0, 255')}${call(35, 'li a0, 5')}li a0, 1\nla a1, s\nli a2, 2\nli a7, 64\necall\nli a0, 3\nli a7, 93\necall\n.data\ns: .asciz " é "`)
     expect(m.output).toBe('-5 4294967295 é 0x000000ff0b00000000000000000000000000000101 \ufffd')
     expect(m.stopped?.message).toBe('Program exited with code 3.')
-    expect(SERVICES.map(([n]) => n)).toEqual(['1', '4', '10', '11', '34', '35', '36', '64', '93'])
+    expect(SERVICES.map(([n]) => n)).toEqual(['1', '2', '4', '10', '11', '34', '35', '36', '64', '93'])
   })
   it('stops with a clear message', () => {
     const message = (source: string) => run(source).stopped?.message
@@ -92,6 +92,16 @@ describe('RV32 machine', () => {
     expect(m.pc).toBe(0x10004)
     m.step(); m.step()
     expect(m.r[10]).toBe(RAM_BASE + 8)
+  })
+  it('keeps the floating-point state', () => {
+    const m = run('li t0, 1\nfcvt.s.w fa0, t0\nfmv.w.x fa1, zero\nfsrmi 1\nfdiv.s fa0, fa0, fa1\nfrcsr a0\nret')
+    expect([m.f[10], m.r[10]]).toEqual([0x7f800000, 0x28])
+    for (let k = 0; k < 3; k++) m.undo()
+    expect([m.f[10], m.fcsr]).toEqual([0x3f800000, 0x20])
+    expect(run('fsrmi 5\nfadd.s fa0, fa0, fa0').stopped?.message).toMatch(/5 is not a mode/)
+    expect(run('fsrmi 5\nfadd.s fa0, fa0, fa0, rtz\nret').stopped?.kind).toBe('exit')
+    expect(run('csrr a0, 0x300').stopped?.message).toMatch(/no control and status register 0x300/)
+    expect(run('li t0, -1\ncsrw fcsr, t0\nfrcsr a0\nfrrm a1\nfrflags a2\nret').r.slice(10, 13)).toEqual(Uint32Array.of(255, 7, 31))
   })
   it('describes every instruction', () => {
     const names = new Set(GROUPS.flatMap((g) => Object.keys(g.entries)))

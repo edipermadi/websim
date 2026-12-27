@@ -1,5 +1,7 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
+import { formatFloat } from '../core/vfp'
+import { DYNAMIC, ROUNDING, calculate, toNumber } from './float'
 import { decode, isShort, type Instr } from './isa'
 
 export const CODE_BASE = 0x00010000
@@ -19,7 +21,7 @@ class Fault extends Error {}
 
 export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
-interface Undo { pc: number; rd: number; old: number; writes: MemWrite[]; outLen: number }
+interface Undo { pc: number; rd: number; old: number; oldFloat: number; fcsr: number; writes: MemWrite[]; outLen: number }
 const NONE: MemWrite[] = []
 
 /** The high 32 bits of the product of two unsigned numbers. */
@@ -30,10 +32,14 @@ function mulhu(a: number, b: number): number {
   return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) >>> 0
 }
 
-/** An RV32IM hart with C, Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
+/** An RV32IM hart with F, C, Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
 export class Machine implements CoreMachine {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
+  /** f0-f31, as bits. */
+  readonly f = new Uint32Array(32)
+  /** The rounding mode in bits 5 to 7, and the exception flags below. */
+  fcsr = 0
   pc = 0
   readonly code = new Uint8Array(CODE_SIZE)
   readonly ram = new Uint8Array(RAM_SIZE)
@@ -63,6 +69,8 @@ export class Machine implements CoreMachine {
     this.ram.set(image.data)
     this.cache = []
     this.r.fill(0)
+    this.f.fill(0)
+    this.fcsr = 0
     this.r[RA] = RETURN_ADDRESS
     this.r[SP] = STACK_TOP
     this.pc = image.entry
@@ -86,7 +94,7 @@ export class Machine implements CoreMachine {
     try {
       const i = this.fetch(pc)
       this.next = (pc + i.size) >>> 0
-      const undo = { pc, rd: i.rd, old: this.r[i.rd], writes: NONE, outLen: this.output.length }
+      const undo = { pc, rd: i.rd, old: this.r[i.rd], oldFloat: this.f[i.rd], fcsr: this.fcsr, writes: NONE, outLen: this.output.length }
       this.execute(i, pc)
       this.r[0] = 0
       undo.writes = this.lastWrites = this.writes
@@ -113,6 +121,8 @@ export class Machine implements CoreMachine {
     const u = this.history[this.executed % HISTORY]
     this.pc = u.pc
     if (u.rd) this.r[u.rd] = u.old
+    this.f[u.rd] = u.oldFloat
+    this.fcsr = u.fcsr
     for (let k = u.writes.length - 1; k >= 0; k--) this.ram.set(u.writes[k].old, u.writes[k].address - RAM_BASE)
     this.output = this.output.slice(0, u.outLen)
     this.lastWrites = NONE
@@ -273,13 +283,37 @@ export class Machine implements CoreMachine {
       case 'czero.eqz': r[rd] = b ? a : 0; return
       case 'czero.nez': r[rd] = b ? 0 : a; return
       case 'fence': return
+      case 'flw': this.f[rd] = this.read((a + imm) >>> 0, 4); return
+      case 'fsw': this.write((a + imm) >>> 0, 4, this.f[i.rs2]); return
+      case 'csrrw': case 'csrrs': case 'csrrc': case 'csrrwi': case 'csrrsi': case 'csrrci': this.control(i); return
       case 'ecall': this.service(); return
       case 'ebreak':
         if (i.size === 4 && this.word(pc - 4) === SEMIHOST_BEFORE && this.word(pc + 4) === SEMIHOST_AFTER) this.semihost()
         else this.stopped = { kind: 'breakpoint', message: 'Hit ebreak.' }
         return
-      default: throw new Fault(`Illegal instruction 0x${hex(i.raw, 2 * i.size)}`)
+      default: if (i.floats) { this.float(i); return } throw new Fault(`Illegal instruction 0x${hex(i.raw, 2 * i.size)}`)
     }
+  }
+
+  private float(i: Instr): void {
+    const { f, r } = this
+    const rounding = i.rm === DYNAMIC ? this.fcsr >> 5 : i.rm ?? 0
+    if (rounding >= ROUNDING.length) throw new Fault(`Illegal instruction 0x${hex(i.raw)}: it rounds with the mode in frm, and ${rounding} is not a mode`)
+    const { value, flags } = calculate(i.op, i.floats!.includes('1') ? f[i.rs1] : r[i.rs1], f[i.rs2], f[i.rs3 ?? 0], rounding)
+    if (i.floats!.includes('d')) f[i.rd] = value; else r[i.rd] = value
+    this.fcsr |= flags
+  }
+
+  /** Control and status registers. There are only those for floating point: fcsr, and frm and fflags, which are parts of it. */
+  private control(i: Instr): void {
+    const { op, imm: csr } = i
+    if (csr < 1 || csr > 3) throw new Fault(`Illegal instruction 0x${hex(i.raw)}: the simulator has no control and status register 0x${hex(csr, 3)}, only fflags, frm and fcsr`)
+    const [shift, mask] = csr === 2 ? [5, 7] : [0, csr === 1 ? 31 : 255]
+    const old = (this.fcsr >> shift) & mask
+    const v = i.format === 'csrImm' ? i.rs1 : this.r[i.rs1]
+    const next = /^csrrw/.test(op) ? v : /^csrrs/.test(op) ? old | v : old & ~v
+    this.fcsr = (this.fcsr & ~(mask << shift)) | ((next & mask) << shift)
+    this.r[i.rd] = old
   }
 
   private word(address: number): number {
@@ -304,6 +338,7 @@ export class Machine implements CoreMachine {
     const n = this.r[A7]
     switch (n) {
       case 1: this.output += String(a0 | 0); return
+      case 2: this.output += formatFloat(toNumber(this.f[A0]), true); return
       case 4: this.output += this.text(a0); return
       case 10: this.stopped = { kind: 'exit', message: 'Program exited.' }; return
       case 11: this.output += String.fromCharCode(a0 & 0xff); return
@@ -318,7 +353,7 @@ export class Machine implements CoreMachine {
         return
       }
       case 93: this.stopped = { kind: 'exit', message: `Program exited with code ${a0 | 0}.` }; return
-      default: throw new Fault(`a7 = ${n | 0} is not a simulator service (1 integer, 4 string, 10 exit, 11 character, 34 hex, 35 binary, 36 unsigned, 64 write, 93 exit with code)`)
+      default: throw new Fault(`a7 = ${n | 0} is not a simulator service (1 integer, 2 float, 4 string, 10 exit, 11 character, 34 hex, 35 binary, 36 unsigned, 64 write, 93 exit with code)`)
     }
   }
 

@@ -1,4 +1,4 @@
-// Differential test: random instructions of RV32IMC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
+// Differential test: random instructions of RV32IMFC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
 // Skipped when qemu-system-riscv32 is not installed.
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -50,16 +50,38 @@ function randomInstruction(next: () => number): string {
   }
 }
 
-function buildSource(seed: number, short: boolean): { source: string; blocks: string[] } {
+const REAL = [0, 0x80000000, 0x3f800000, 0xbf800000, 0x3f7fffff, 0x3f800001, 0x40000000, 0x3f000000, 0x00800000, 0x80800000, 0x007fffff, 0x00000001, 0x80000001, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc12345, 0x7f800001, 0xff812345, 0x4b800000, 0x4effffff, 0x4f000000, 0xcf000000, 0x4f800000, 0x34000000, 0x33ffffff, 0x40200000, 0xc0200000]
+/** A calculation with numbers of its own, whose result goes to a0 and whose flags go to a1. */
+function randomFloat(next: () => number): string {
+  const n = (k: number) => next() % k
+  const pick = <T>(xs: T[]) => xs[n(xs.length)]
+  const near = next()
+  // Any bits, special numbers, and some that are close to each other or whose product is close to the smallest normal number.
+  const number = () => { const k = n(8); return k < 2 ? next() : k < 5 ? pick(REAL) : k === 5 ? (near ^ n(4096)) >>> 0 : k === 6 ? (near ^ 0x80000000 ^ n(16)) >>> 0 : (pick([0x1f800000, 0x20000000, 0x20400000]) + n(0x800000)) >>> 0 }
+  const rm = pick(['', '', ', rne', ', rtz', ', rdn', ', rup', ', rmm'])
+  // Random numbers hardly ever give these: products just below the smallest normal number, and results halfway between two numbers.
+  const aimed = n(6)
+  const values = aimed === 0 ? [0x3f800000 + n(4), 0x00800000 - n(4), pick([0, 0x80000000, 1])] : aimed === 1 ? [0x4b800000 + n(64), pick([0x3f800000, 0xbf800000, 0x40400000]), 0x3f800000] : [number(), number(), number()]
+  if (aimed === 1 && n(2)) values[0] = [0x3f000000, 0x3fc00000, 0x40200000, 0x40600000, 0x40900000][n(5)] + 0x80000000 * n(2)
+  const op = aimed === 0 ? pick([`fmul.s fa0, fa1, fa2${rm}`, `fmadd.s fa0, fa1, fa2, fa3${rm}`, `fnmadd.s fa0, fa1, fa2, fa3${rm}`]) : aimed === 1 ? pick([`fadd.s fa0, fa1, fa2${rm}`, `fsub.s fa0, fa1, fa2${rm}`, `fcvt.w.s a0, fa1${rm}`, `fcvt.wu.s a0, fa1${rm}`]) : pick([
+    ...['fadd.s', 'fsub.s', 'fmul.s', 'fmul.s', 'fdiv.s'].map((m) => `${m} fa0, fa1, fa2${rm}`), ...['fmadd.s', 'fmsub.s', 'fnmsub.s', 'fnmadd.s', 'fmadd.s', 'fnmadd.s'].map((m) => `${m} fa0, fa1, fa2, fa3${rm}`), `fsqrt.s fa0, fa1${rm}`,
+    ...['fsgnj.s', 'fsgnjn.s', 'fsgnjx.s', 'fmin.s', 'fmax.s'].map((m) => `${m} fa0, fa1, fa2`), ...['feq.s', 'flt.s', 'fle.s'].map((m) => `${m} a0, fa1, fa2`), 'fclass.s a0, fa1', ...['fcvt.w.s', 'fcvt.wu.s'].map((m) => `${m} a0, fa1${rm}`), ...['fcvt.s.w', 'fcvt.s.wu'].map((m) => `${m} fa0, a2${rm}`),
+  ])
+  return `li a2, ${values[0]}\nfmv.w.x fa1, a2\nli a3, ${values[1]}\nfmv.w.x fa2, a3\nli a4, ${values[2]}\nfmv.w.x fa3, a4\nfsrmi ${n(5)}\nfsflagsi ${pick([0, 0, 0, n(32)])}\n${op}\nfrflags a1${/ fa0/.test(op) ? pick(['\nfmv.x.w a0, fa0', '\nfsw fa0, 0(a6)\nlw a0, 0(a6)', '\naddi a5, a6, 4\nfsw fa0, 0(a5)\nflw ft3, 0(a5)\nfmv.x.w a0, ft3']) : ''}\nfrcsr a5`
+}
+
+function buildSource(seed: number, how: string): { source: string; blocks: string[] } {
   const next = rng(seed)
   const special = [0, 1, 2, 31, 32, 33, 0x7fffffff, 0x80000000, 0xffffffff, 0xfffffffe, 0xff, 0x8000]
   const value = () => (next() % 3 === 0 ? special[next() % special.length] : next() >>> next() % 28)
   // QEMU recognises these three only within one page of memory.
   const host = ['.option push', '.option norvc', '.balign 16', 'slli zero, zero, 31', 'ebreak', 'srai zero, zero, 7', '.option pop']
-  const lines = [short ? '.option rvc' : '', '_start: li s2, 0x20000100', 'li a6, 0x20000040']
+  const real = how.includes('floating')
+  // The third instruction makes room for turning on floating point, which QEMU needs.
+  const lines = ['_start: nop', 'lui t0, 2', 'nop', /^with /.test(how) ? '.option rvc' : '', 'li s2, 0x20000100', 'li a6, 0x20000040']
   const blocks: string[] = []
   for (let b = 0; b < BLOCKS; b++) {
-    const ins = randomInstruction(next)
+    const ins = real ? randomFloat(next) : randomInstruction(next)
     blocks.push(ins)
     lines.push('li t0, 0x89abcdef', 'sw t0, 0(a6)', 'li t0, 0x71625344', 'sw t0, 4(a6)')
     for (let k = 0; k < 6; k++) lines.push(`li a${k}, ${value()}`)
@@ -75,13 +97,16 @@ function buildSource(seed: number, short: boolean): { source: string; blocks: st
 }
 
 describe.skipIf(!hasQemu)('RV32 execution matches QEMU', () => {
-  it.concurrent.each([1, 2, 3, 4, 5, 6, 7, 8, 9].map((seed) => [seed, seed > 5 ? 'with' : 'without'] as const))('random program %i, %s compressed instructions', async (seed, how) => {
-    const { source, blocks } = buildSource(seed, how === 'with')
+  it.concurrent.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((seed) => [seed, `${seed > 5 && seed < 12 ? 'with' : 'without'} compressed instructions${seed > 9 ? ', floating point' : ''}`] as const))('random program %i, %s', async (seed, how) => {
+    const { source, blocks } = buildSource(seed, how)
     const { program, errors } = assemble(source)
     expect(errors).toEqual([])
     const dir = mkdtempSync(join(tmpdir(), 'websim-rv32-'))
     const file = join(dir, 'image.bin')
-    writeFileSync(file, program!.code)
+    const image = program!.code.slice()
+    // csrrs zero, mstatus, t0
+    new DataView(image.buffer).setUint32(8, 0x3002a073, true)
+    writeFileSync(file, image)
     // An empty board with flat RAM from address 0. QEMU exits cleanly on SIGTERM, which would make a timeout look like a short run.
     const q = await promisify(execFile)('qemu-system-riscv32', ['-M', 'none', '-cpu', 'rv32,zba=true,zbb=true,zbs=true,zicond=true', '-m', '600M', '-device', `loader,file=${file},addr=${CODE_BASE},force-raw=on`, '-device', `loader,addr=${CODE_BASE},cpu-num=0`,
       '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', 'enable=on,target=native'], { encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL' })

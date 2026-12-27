@@ -66,6 +66,7 @@ function valueOf(name: string): string {
   if (!p) return ''
   const show = (v: number | bigint, size: number) => `${watchHex(v, size)} (${watchSigned(v, size)})`
   const register = sim.arch.register(name)
+  if (register?.format) return `= ${register.format(register.read())} (${watchHex(register.read(), register.size)})`
   if (register) return `= ${show(register.read(), register.size)}`
   const at = p.symbols.get(name)
   if (at === undefined) return ''

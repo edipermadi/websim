@@ -38,6 +38,8 @@ export interface Place {
   write?(value: bigint): void
   /** In bytes. */
   size: number
+  /** The value as text, if it is not an integer. */
+  format?(value: number | bigint): string
 }
 
 export interface CoreProgram {

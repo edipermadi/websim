@@ -2,7 +2,8 @@ import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, splitOperands, type ExprEnv } from '../core/expr'
 import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
 import { SHORT } from './compressed'
-import { ISA, compress, encode, pack, regNumber } from './isa'
+import { CSRS, ROUNDING } from './float'
+import { ISA, compress, encode, floatNumber, pack, regNumber } from './isa'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
@@ -25,6 +26,9 @@ const ALIASES: Record<string, string> = {
   beqz: 'beq $0, zero, $1', bnez: 'bne $0, zero, $1', blez: 'bge zero, $0, $1', bgez: 'bge $0, zero, $1', bltz: 'blt $0, zero, $1', bgtz: 'blt zero, $0, $1',
   bgt: 'blt $1, $0, $2', ble: 'bge $1, $0, $2', bgtu: 'bltu $1, $0, $2', bleu: 'bgeu $1, $0, $2',
   j: 'jal zero, $0', tail: 'jal zero, $0',
+  'fmv.s': 'fsgnj.s $0, $1, $1', 'fneg.s': 'fsgnjn.s $0, $1, $1', 'fabs.s': 'fsgnjx.s $0, $1, $1', 'fgt.s': 'flt.s $0, $2, $1', 'fge.s': 'fle.s $0, $2, $1', 'fmv.x.s': 'fmv.x.w $0, $1', 'fmv.s.x': 'fmv.w.x $0, $1',
+  csrr: 'csrrs $0, $1, zero', csrw: 'csrrw zero, $0, $1', csrs: 'csrrs zero, $0, $1', csrc: 'csrrc zero, $0, $1', csrwi: 'csrrwi zero, $0, $1', csrsi: 'csrrsi zero, $0, $1', csrci: 'csrrci zero, $0, $1',
+  frcsr: 'csrrs $0, fcsr, zero', frrm: 'csrrs $0, frm, zero', frflags: 'csrrs $0, fflags, zero',
 }
 /** Compressed instructions are their long form with a smaller encoding. */
 for (const [name, { long }] of Object.entries(SHORT)) ALIASES[name] = long.includes(' ') ? long : `${long} `
@@ -32,7 +36,9 @@ for (const [name, { long }] of Object.entries(SHORT)) ALIASES[name] = long.inclu
 const WITH_CONSTANT: Record<string, string> = { add: 'addi', and: 'andi', or: 'ori', xor: 'xori', slt: 'slti', sltu: 'sltiu', sll: 'slli', srl: 'srli', sra: 'srai', ror: 'rori', bset: 'bseti', bclr: 'bclri', binv: 'binvi', bext: 'bexti' }
 /** Two shifts each, or one instruction if the program turns on Zbb. */
 const EXTEND: Record<string, [string, number]> = { 'sext.b': ['srai', 24], 'sext.h': ['srai', 16], 'zext.h': ['srli', 16] }
-const OTHER = ['li', 'la', 'lla', 'call', 'jr', 'unimp']
+/** These also give the old value if they have two operands. */
+const SWAP: Record<string, [op: string, csr: string]> = { fscsr: ['csrrw', 'fcsr'], fsrm: ['csrrw', 'frm'], fsflags: ['csrrw', 'fflags'], fsrmi: ['csrrwi', 'frm'], fsflagsi: ['csrrwi', 'fflags'] }
+const OTHER = [...Object.keys(SWAP), 'li', 'la', 'lla', 'call', 'jr', 'unimp']
 
 /** Every name that can start an instruction. */
 export const MNEMONICS = new Set([...ISA.keys(), ...Object.keys(ALIASES), ...Object.keys(EXTEND), ...OTHER])
@@ -208,9 +214,17 @@ export function assemble(source: string, short?: boolean): { program: Program | 
       const count = (n: number, form: string) => { if (args.length !== n || args.some((a) => !a)) throw new AsmError(`${op} needs ${n ? `${n} operand${n > 1 ? 's' : ''}` : 'no operands'}: ${`${op} ${form}`.trim()}`) }
       const reg = (k: number): number => {
         const n = regNumber(args[k])
+        if (n < 0 && floatNumber(args[k]) >= 0) throw new AsmError(`${op} needs an integer register such as a0 here, not the floating-point register ${args[k]}`)
         if (n < 0) throw new AsmError(/^\(?-?\d/.test(args[k]) ? `${op} needs a register here, not the constant ${args[k]}` : `"${args[k]}" is not a register`)
         return n
       }
+      const floatReg = (k: number): number => {
+        const n = floatNumber(args[k])
+        if (n < 0) throw new AsmError(`${op} needs a floating-point register such as fa0 here, not ${args[k]}`)
+        return n
+      }
+      /** The register of an operand, for a field of the instruction: d, 1 or 2. */
+      const either = (k: number, field: string) => (ISA.get(op)?.floats?.includes(field) ? floatReg(k) : reg(k))
       const value = (text: string) => evaluate(text, env())
       /** A 12-bit constant, or a %lo part of an address. */
       const imm12 = (text: string): number => {
@@ -265,6 +279,12 @@ export function assemble(source: string, short?: boolean): { program: Program | 
         const [right, imm] = EXTEND[op]
         return [encode('slli', { rd: reg(0), rs1: reg(1), imm }), encode(right, { rd: reg(0), rs1: reg(0), imm })]
       }
+      if (op in SWAP) {
+        if (args.length !== 2) count(1, `rd, ${op.endsWith('i') ? 'constant' : 'rs'}`)
+        const [to, csr] = SWAP[op]
+        if (!op.endsWith('i')) reg(args.length - 1)
+        return instruction(to, [args.length === 2 ? args[0] : 'zero', csr, args.at(-1)!], size)
+      }
       switch (op) {
         case 'li': {
           count(2, 'rd, constant')
@@ -314,21 +334,40 @@ export function assemble(source: string, short?: boolean): { program: Program | 
         }
       }
 
-      const { format } = ISA.get(op)!
+      const { format, floats } = ISA.get(op)!
       switch (format) {
+        case 'round': case 'roundUnary': case 'R4': {
+          const n = { round: 3, roundUnary: 2, R4: 4 }[format]
+          let rm = 7
+          if (args.length === n + 1) {
+            const mode = args[n].toLowerCase()
+            rm = mode === 'dyn' ? 7 : ROUNDING.indexOf(mode)
+            if (rm < 0) throw new AsmError(`"${args[n]}" is not a rounding mode. They are ${ROUNDING.join(', ')} and dyn`)
+          } else count(n, `${floats!.includes('d') ? 'frd' : 'rd'}, ${n === 2 ? (floats!.includes('1') ? 'frs1' : 'rs1') : n === 3 ? 'frs1, frs2' : 'frs1, frs2, frs3'}`)
+          return [encode(op, { rd: either(0, 'd'), rs1: either(1, '1'), rs2: n > 2 ? floatReg(2) : 0, rs3: n > 3 ? floatReg(3) : 0, rm })]
+        }
+        case 'csr': case 'csrImm': {
+          count(3, `rd, csr, ${format === 'csr' ? 'rs1' : 'constant'}`)
+          if (format === 'csr' && regNumber(args[2]) < 0) return instruction(`${op}i`, args, size)
+          const csr = CSRS[args[1].toLowerCase()] ?? (/^[a-z]\w*$/i.test(args[1]) && !equs.has(args[1]) ? -1 : value(args[1]))
+          if (csr < 0 || csr > 4095) throw new AsmError(`"${args[1]}" is not a control and status register that the simulator has. It has fflags, frm and fcsr`)
+          const v = format === 'csr' ? reg(2) : value(args[2])
+          if (v < 0 || v > 31) throw new AsmError(`${op} takes 0 to 31. Put larger constants in a register`)
+          return [encode(op, { rd: reg(0), rs1: v, imm: csr })]
+        }
         case 'R': {
           count(3, 'rd, rs1, rs2')
-          if (regNumber(args[2]) < 0) {
+          if (!floats && regNumber(args[2]) < 0) {
             if (op in WITH_CONSTANT) return instruction(WITH_CONSTANT[op], args, size)
             if (/^\(?[-\d']/.test(args[2])) throw new AsmError(op === 'sub' ? 'sub takes registers only. To subtract a constant, add a negative one with addi' : `${op} takes registers only. Put the constant in a register with li`)
           }
-          return [encode(op, { rd: reg(0), rs1: reg(1), rs2: reg(2) })]
+          return [encode(op, { rd: either(0, 'd'), rs1: either(1, '1'), rs2: either(2, '2') })]
         }
         case 'I':
           count(3, 'rd, rs1, constant')
           if (regNumber(args[2]) >= 0) throw new AsmError(`${op} takes a constant. To use two registers, write ${op.replace('i', '')}`)
           return [encode(op, { rd: reg(0), rs1: reg(1), imm: imm12(args[2]) })]
-        case 'unary': count(2, 'rd, rs'); return [encode(op, { rd: reg(0), rs1: reg(1) })]
+        case 'unary': count(2, 'rd, rs'); return [encode(op, { rd: either(0, 'd'), rs1: either(1, '1') })]
         case 'shift': {
           const bit = /^b/.test(op)
           count(3, `rd, rs1, ${bit ? 'bit' : 'distance'}`)
@@ -339,18 +378,18 @@ export function assemble(source: string, short?: boolean): { program: Program | 
         }
         case 'load': case 'S': {
           const load = format === 'load'
-          if (!load && args.length === 3) {
+          if ((!load || floats) && args.length === 3) {
             // A store to a label needs a register to build the address in.
             const offset = value(args[1]) - pc
             const rs1 = reg(2)
             shrink = false
-            return [encode('auipc', { rd: rs1, imm: HI(offset) }), encode(op, { rs1, rs2: reg(0), imm: LOW(offset) })]
+            return [encode('auipc', { rd: rs1, imm: HI(offset) }), encode(op, { rs1, [load ? 'rd' : 'rs2']: load ? either(0, 'd') : either(0, '2'), imm: LOW(offset) })]
           }
           count(2, load ? 'rd, offset(rs1)' : 'rs2, offset(rs1)')
           const m = memory(args[1])
-          if (m) return [encode(op, load ? { rd: reg(0), ...m } : { rs2: reg(0), ...m })]
+          if (m) return [encode(op, load ? { rd: either(0, 'd'), ...m } : { rs2: either(0, '2'), ...m })]
           if (regNumber(args[1]) >= 0) throw new AsmError(`Put the address register in parentheses: ${op} ${args[0]}, 0(${args[1]})`)
-          if (!load) throw new AsmError(`${op} needs an address such as 0(${'a1'}). To store to a label, add a spare register: ${op} ${args[0]}, ${args[1]}, t0`)
+          if (!load || floats) throw new AsmError(`${op} needs an address such as 0(a1). To ${load ? 'load from' : 'store to'} a label, add a spare register: ${op} ${args[0]}, ${args[1]}, t0`)
           const rd = reg(0)
           const offset = value(args[1]) - pc
           shrink = false

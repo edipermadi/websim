@@ -4,8 +4,8 @@
  */
 
 export const FLAG = { invalid: 1, divideByZero: 2, overflow: 4, underflow: 8, inexact: 16, inputDenormal: 128 } as const
-/** `odd` cuts off, then sets the last bit if anything was lost. It is only for fcvtxn. */
-export const ROUND = { nearest: 0, up: 1, down: 2, zero: 3, odd: 4 } as const
+/** `odd` cuts off, then sets the last bit if anything was lost. It is only for fcvtxn. `away` is to nearest with ties away from zero. */
+export const ROUND = { nearest: 0, up: 1, down: 2, zero: 3, odd: 4, away: 5 } as const
 
 export interface Format { mant: number; exp: number; bias: number }
 export const F32: Format = { mant: 23, exp: 8, bias: 127 }
@@ -13,7 +13,7 @@ export const F64: Format = { mant: 52, exp: 11, bias: 1023 }
 export const F16: Format = { mant: 10, exp: 5, bias: 15 }
 
 /** Rounding controls from FPSCR, and the exception flags raised so far. */
-export interface Env { mode: number; flushToZero: boolean; defaultNaN: boolean; flags: number }
+export interface Env { mode: number; flushToZero: boolean; defaultNaN: boolean; flags: number; /** Whether a result that rounds up to a normal number does not underflow, as in RISC-V. ARM looks at it before rounding. */ tinyAfterRounding?: boolean }
 
 /** A finite non-zero number has the value mant * 2^exp. */
 interface Unpacked { sign: 0 | 1; kind: 'zero' | 'number' | 'inf' | 'qnan' | 'snan'; mant: bigint; exp: number; bits: bigint }
@@ -45,6 +45,7 @@ function unpack(bits: bigint, f: Format, env: Env): Unpacked {
 /** Whether to increase the magnitude, given the discarded part relative to one half. */
 function roundsUp(mode: number, sign: number, rem: bigint, half: bigint, odd: boolean): boolean {
   if (rem === 0n) return false
+  if (mode === ROUND.away) return rem >= half
   if (mode === ROUND.nearest) return rem > half || (rem === half && odd)
   return mode === ROUND.up ? !sign : mode === ROUND.down ? sign === 1 : false
 }
@@ -77,10 +78,20 @@ function round(sign: 0 | 1, mant: bigint, exp: number, f: Format, env: Env, mode
   const packed = (field << BigInt(f.mant)) + sig
   if (packed >= infinity(f, 0)) {
     env.flags |= FLAG.overflow | FLAG.inexact
-    const toInf = mode === ROUND.nearest || (mode === ROUND.up && !sign) || (mode === ROUND.down && sign === 1)
+    const toInf = mode === ROUND.nearest || mode === ROUND.away || (mode === ROUND.up && !sign) || (mode === ROUND.down && sign === 1)
     return toInf ? infinity(f, sign) : zero(f, sign) | (infinity(f, 0) - 1n)
   }
-  if (inexact) env.flags |= FLAG.inexact | (tiny ? FLAG.underflow : 0)
+  if (inexact) {
+    let under = tiny
+    const cut = top - f.mant - exp
+    if (env.tinyAfterRounding && top === min - 1 && cut > 0) {
+      // With as many bits as a normal number has, would it become one?
+      const n = BigInt(cut)
+      const part = mant >> n
+      if (roundsUp(mode, sign, mant - (part << n), 1n << (n - 1n), (part & 1n) === 1n) && part + 1n === 1n << BigInt(f.mant + 1)) under = false
+    }
+    env.flags |= FLAG.inexact | (under ? FLAG.underflow : 0)
+  }
   return zero(f, sign) | packed
 }
 

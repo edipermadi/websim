@@ -2,10 +2,12 @@ import type { Arch, Row } from '../arch'
 import { hex } from '../core/bits'
 import { assemble, startsComment, type Program } from './assembler'
 import { IM_AND_IMC } from './compare'
+import { formatFloat } from '../core/vfp'
+import { toNumber } from './float'
 import { examples } from './examples'
 import { RV32_HELP } from './help'
 import InstructionInspector from './InstructionInspector.vue'
-import { decode, disassemble, regNumber } from './isa'
+import { decode, disassemble, floatNumber, regNumber } from './isa'
 import { riscv } from './language'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './machine'
 import { RV32_KEY } from './learn/key'
@@ -32,7 +34,7 @@ function rows(p: Program): Row[] {
 
 export const RV32: Arch<Machine, Program> = {
   title: 'RV32 simulator',
-  subtitle: 'RV32IMC, Zb, Zicond',
+  subtitle: 'RV32IMFC, Zb, Zicond',
   storageKey: 'websim.rv32.source',
   course: RV32_KEY,
   examples,
@@ -47,7 +49,7 @@ export const RV32: Arch<Machine, Program> = {
   machine,
   assemble,
   load: (p) => machine.load(p),
-  snapshot: () => [machine.r.slice(), new Uint32Array()],
+  snapshot: () => [machine.r.slice(), machine.f.slice()],
   rows,
   callReturn() {
     const i = machine.instructionAt(machine.pc)
@@ -56,6 +58,8 @@ export const RV32: Arch<Machine, Program> = {
   },
   register(name) {
     const n = regNumber(name)
+    const f = floatNumber(name)
+    if (f >= 0) return { read: () => machine.f[f], write: (v) => { machine.f[f] = Number(v) }, size: 4, format: (v) => formatFloat(toNumber(Number(v)), true) }
     // x0 is always 0.
     return n > 0 ? { read: () => machine.r[n], write: (v) => { machine.r[n] = Number(v) }, size: 4 } : null
   },

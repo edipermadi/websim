@@ -29,7 +29,7 @@ const rows = computed(() => {
     if (!program.value || w === undefined) return { spec, size: '', value: '', signed: '', changed: false, fixed: true, error: 'The program does not assemble yet.' }
     if (typeof w === 'string') return { spec, size: '', value: '', signed: '', changed: false, fixed: true, error: w }
     const v = w.read()
-    return { spec, size: NAMES[w.size], value: watchHex(v, w.size), signed: watchSigned(v, w.size), changed: v !== watchedBefore.value[k], fixed: !w.write, error: '' }
+    return { spec, size: NAMES[w.size], value: watchHex(v, w.size), signed: w.format?.(v) ?? watchSigned(v, w.size), changed: v !== watchedBefore.value[k], fixed: !w.write, error: '' }
   })
 })
 </script>

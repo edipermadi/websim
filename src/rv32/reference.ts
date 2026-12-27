@@ -1,5 +1,5 @@
 export const SERVICES: [string, string][] = [
-  ['1', 'Print a0 as a signed integer'], ['4', 'Print the zero-terminated string at a0'], ['10', 'Exit'], ['11', 'Print the character in a0'],
+  ['1', 'Print a0 as a signed integer'], ['2', 'Print the floating-point number in fa0'], ['4', 'Print the zero-terminated string at a0'], ['10', 'Exit'], ['11', 'Print the character in a0'],
   ['34', 'Print a0 in hexadecimal'], ['35', 'Print a0 in binary'], ['36', 'Print a0 as an unsigned integer'],
   ['64', 'Print a2 bytes from the address in a1, with a0 = 1, as on Linux'], ['93', 'Exit with the code in a0, as on Linux'],
 ]
@@ -9,6 +9,7 @@ export const ABI: [string, string][] = [
   ['zero', 'x0. Always 0; writing to it has no effect'], ['ra', 'x1. Return address, set by call and jal'], ['sp', 'x2. Stack pointer; a function must preserve it'],
   ['gp, tp', 'x3, x4. Used by compilers and operating systems'], ['t0-t6', 'x5-x7, x28-x31. Temporary; a function may change them'],
   ['s0-s11', 'x8, x9, x18-x27. Saved; a function must preserve them. s0 is also called fp'], ['a0-a7', 'x10-x17. Arguments; a0 and a1 also hold the result. A function may change them'],
+  ['ft0-ft11', 'f0-f7, f28-f31. Floating point, temporary'], ['fs0-fs11', 'f8, f9, f18-f27. Floating point, saved'], ['fa0-fa7', 'f10-f17. Floating-point arguments; fa0 and fa1 also hold the result'],
 ]
 
 /** One-line descriptions, shown in the inspector and the reference tab. */
@@ -49,12 +50,26 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     bset: 'Set the bit that rs2 gives', bseti: 'Set one bit', bclr: 'Clear the bit that rs2 gives', bclri: 'Clear one bit', binv: 'Invert the bit that rs2 gives', binvi: 'Invert one bit', bext: 'Get the bit that rs2 gives, as 0 or 1', bexti: 'Get one bit, as 0 or 1',
   } },
   { title: 'Conditional zero (Zicond)', entries: { 'czero.eqz': 'Set rd to 0 if rs2 is 0, otherwise to rs1', 'czero.nez': 'Set rd to 0 if rs2 is not 0, otherwise to rs1' } },
+  { title: 'Floating point (F)', entries: {
+    flw: 'Load a floating-point number', fsw: 'Store a floating-point number',
+    'fadd.s': 'Add', 'fsub.s': 'Subtract', 'fmul.s': 'Multiply', 'fdiv.s': 'Divide', 'fsqrt.s': 'Square root',
+    'fmadd.s': 'rs1 * rs2 + rs3, rounded once', 'fmsub.s': 'rs1 * rs2 - rs3, rounded once', 'fnmsub.s': '-(rs1 * rs2) + rs3, rounded once', 'fnmadd.s': '-(rs1 * rs2) - rs3, rounded once',
+    'fmin.s': 'Smaller of two numbers', 'fmax.s': 'Larger of two numbers', 'fsgnj.s': 'Copy rs1 with the sign of rs2', 'fsgnjn.s': 'Copy rs1 with the opposite of the sign of rs2', 'fsgnjx.s': 'Copy rs1, and change its sign if rs2 is negative',
+    'feq.s': 'Set rd to 1 if equal, otherwise to 0', 'flt.s': 'Set rd to 1 if rs1 < rs2, otherwise to 0', 'fle.s': 'Set rd to 1 if rs1 ≤ rs2, otherwise to 0', 'fclass.s': 'Tell what kind of number it is, as one of ten bits',
+    'fcvt.w.s': 'Convert to a signed integer', 'fcvt.wu.s': 'Convert to an unsigned integer', 'fcvt.s.w': 'Convert from a signed integer', 'fcvt.s.wu': 'Convert from an unsigned integer',
+    'fmv.x.w': 'Copy the bits to an integer register', 'fmv.w.x': 'Copy the bits from an integer register',
+  } },
+  { title: 'Control and status registers (Zicsr)', entries: {
+    csrrw: 'Read the register and write rs1 to it', csrrs: 'Read the register and set the bits that are 1 in rs1', csrrc: 'Read the register and clear the bits that are 1 in rs1',
+    csrrwi: 'Read the register and write a constant to it', csrrsi: 'Read the register and set the bits of a constant', csrrci: 'Read the register and clear the bits of a constant',
+  } },
   { title: 'Compressed (C)', entries: {
     'c.li': 'Load a constant from -32 to 31', 'c.lui': 'Put a constant in bits 12 to 17 and extend its sign', 'c.mv': 'Copy a register',
     'c.addi': 'Add a constant, -32 to 31', 'c.nop': 'Do nothing', 'c.addi16sp': 'Move the stack pointer by a multiple of 16', 'c.addi4spn': 'Calculate an address on the stack',
     'c.add': 'Add rs2 to rd', 'c.sub': 'Subtract rs2 from rd', 'c.and': 'Bitwise AND of rd and rs2', 'c.or': 'Bitwise OR of rd and rs2', 'c.xor': 'Bitwise exclusive OR of rd and rs2',
     'c.andi': 'Bitwise AND with a constant, -32 to 31', 'c.slli': 'Shift rd left by a constant', 'c.srli': 'Shift rd right by a constant, filling with zeros', 'c.srai': 'Shift rd right by a constant, copying the sign',
     'c.lw': 'Load a word', 'c.sw': 'Store a word', 'c.lwsp': 'Load a word from the stack', 'c.swsp': 'Store a word on the stack',
+    'c.flw': 'Load a floating-point number', 'c.fsw': 'Store a floating-point number', 'c.flwsp': 'Load a floating-point number from the stack', 'c.fswsp': 'Store a floating-point number on the stack',
     'c.j': 'Jump', 'c.jal': 'Jump, and put the address of the next instruction in ra', 'c.jr': 'Jump to the address in a register', 'c.jalr': 'Jump to the address in a register, and put the address of the next instruction in ra',
     'c.beqz': 'Branch if a register is 0', 'c.bnez': 'Branch if a register is not 0', 'c.ebreak': 'Stop at a breakpoint',
   } },
@@ -66,6 +81,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'not, neg': 'Invert all bits: xori with -1; negate: sub from zero', 'seqz, snez': 'Set rd to 1 if rs is zero, or not zero', 'sltz, sgtz': 'Set rd to 1 if rs is negative, or positive',
     'j label': 'Jump: jal zero', 'jr rs': 'Jump to an address: jalr zero', 'call label': 'Call a function: jal ra', 'ret': 'Return: jalr zero, 0(ra)', 'tail label': 'Jump to a function that returns to your caller',
     'beqz, bnez': 'Compare with zero and branch; also blez, bgez, bltz, bgtz', 'bgt, ble': 'blt and bge with the registers swapped; also bgtu, bleu', 'lw rd, label': 'Load from a label: auipc and lw', 'sw rs, label, t0': 'Store to a label, using t0 for the address',
+    'fmv.s, fneg.s, fabs.s': 'Copy a floating-point number, change its sign, or remove it', 'fgt.s, fge.s': 'flt.s and fle.s with the registers swapped', 'csrr, csrw': 'Read or write a control and status register; also csrs, csrc', 'frflags, fsflags': 'Read or write the exception flags; also frrm, fsrm, frcsr, fscsr',
     'sext.b, zext.b': 'Extend a byte to 32 bits, signed or unsigned; also sext.h, zext.h',
   } },
 ]
