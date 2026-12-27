@@ -155,6 +155,7 @@ describe('A64 project for QEMU', () => {
     ['printf in many ways', `${IN}ldr x0, =f\nldr x1, =s\nldr x2, =0x9abcdef012345678\nldr d0, =0x400921fb54442d18\nbl printf\nldr x0, =p\nldr x1, =s\nldr x2, =printf\nmov x3, sp\nbl printf\nmov x0, #9${OUT}.data\nf: .asciz "%s %.10f %ld|\\n"\ns: .asciz "naïve"\np: .asciz "%p %p %p"`, ''],
     ['services after printf', `ldr x0, =f\nmov w1, #1\nbl printf\nmov x0, #-5\nsvc #2\nldr x0, =f\nmov w1, #2\nbl printf\nmov x0, #0${EXIT}.data\nf: .asciz "<%d>\\n"`, ''],
     ['checksums and atomics', `mov w0, #-1\nmov w1, #65\ncrc32b w0, w0, w1\nsvc #2\nldr x1, =n\nmov w2, #3\nldaddal w2, w0, [x1]\nsvc #2\nldr x0, [x1]\nsvc #2\nmov x0, #0${EXIT}.data\nn: .word 4, 0`, ''],
+    ['half precision by itself', `fmov h0, #1.5\nfmul h0, h0, h0\nfcvt s0, h0\nsvc #5\nmov x0, #0${EXIT}`, ''],
     ['AES by itself', `ldr q0, =0x112233445566778899aabbccddeeff\nmovi v1.16b, #7\naesd v0.16b, v1.16b\naesimc v0.16b, v0.16b\npmull v0.1q, v0.1d, v1.1d\nfmov x0, d0\nsvc #4\nmov x0, #0${EXIT}`, ''],
     ['checksums on a CPU without atomics', `mov w0, #-1\nmov w1, #65\ncrc32cb w0, w0, w1\nsvc #2\nmov x0, #0${EXIT}`, ''],
     ['sorting', SORT, ''],

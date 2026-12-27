@@ -166,5 +166,17 @@ export class Fpu {
 }
 
 const scratch = new DataView(new ArrayBuffer(8))
+export const halfBits = (v: number): bigint => convertHalf(doubleBits(v), F64, F16, false, { mode: 0, flushToZero: false, defaultNaN: false, flags: 0 })
+/** The number that 16 bits stand for. */
+export function halfValue(bits: number): number {
+  const e = (bits >> 10) & 31, m = bits & 1023
+  return (bits & 0x8000 ? -1 : 1) * (e === 31 ? (m ? NaN : Infinity) : e ? (1024 + m) * 2 ** (e - 25) : m * 2 ** -24)
+}
+/** Shortest decimal text that identifies a half-precision value. */
+export function formatHalf(bits: number): string {
+  const value = halfValue(bits)
+  if (value && Number.isFinite(value)) for (let p = 1; p < 6; p++) { const v = Number(value.toPrecision(p)); if (Number(halfBits(v)) === bits) return String(v) }
+  return formatFloat(value, false)
+}
 export function singleBits(v: number): bigint { scratch.setFloat32(0, v); return BigInt(scratch.getUint32(0)) }
 export function doubleBits(v: number): bigint { scratch.setFloat64(0, v); return scratch.getBigUint64(0) }

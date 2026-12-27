@@ -1,5 +1,5 @@
 /**
- * Floating-point and Advanced SIMD (NEON) instructions of ARMv8.0-A, with those for AES and SHA, as a table of forms. A form is
+ * Floating-point and Advanced SIMD (NEON) instructions of ARMv8.0-A, with those for AES and SHA, and half precision and dot products from ARMv8.2, as a table of forms. A form is
  * one name with one choice of operand types, such as `fadd v0.4s, v1.4s, v2.4s`. The same table
  * drives the assembler, the decoder and the disassembler.
  */
@@ -23,7 +23,7 @@ export interface Operand {
 export type Shape =
   | 'same' | 'pair' | 'long' | 'wide' | 'narrow' | 'one' | 'onelong' | 'onenarrow' | 'addlp' | 'across' | 'reduce' | 'elem' | 'elemlong'
   | 'shift' | 'shiftlong' | 'shiftnarrow' | 'fixed' | 'fma' | 'fcmp' | 'fccmp' | 'fcsel' | 'fcvt' | 'fimm' | 'togp' | 'fromgp' | 'elemgp' | 'dupelem' | 'dupgp' | 'inselem' | 'insgp'
-  | 'rev' | 'permute' | 'ext' | 'table' | 'imm' | 'multi' | 'single' | 'replicate' | 'crypto'
+  | 'rev' | 'permute' | 'ext' | 'table' | 'imm' | 'multi' | 'single' | 'replicate' | 'crypto' | 'dot' | 'dotelem'
 
 export interface Form {
   name: string
@@ -54,6 +54,9 @@ export const LAYOUTS = {
   fpint: 'sf:1 0011110 type:2 1 rmode:2 opcode:3 000000 Rn:5 Rd:5',
   fpfix: 'sf:1 0011110 type:2 0 rmode:2 opcode:3 scale:6 Rn:5 Rd:5',
   same: '0 Q:1 U:1 scalar:1 1110 size:2 1 Rm:5 opcode:5 1 Rn:5 Rd:5',
+  half3: '0 Q:1 U:1 scalar:1 1110 a:1 10 Rm:5 00 opcode:3 1 Rn:5 Rd:5',
+  half2: '0 Q:1 U:1 scalar:1 1110 a:1 111100 opcode:5 10 Rn:5 Rd:5',
+  dot: '0 Q:1 U:1 01110 size:2 0 Rm:5 1 opcode:4 1 Rn:5 Rd:5',
   diff: '0 Q:1 U:1 scalar:1 1110 size:2 1 Rm:5 opcode:4 00 Rn:5 Rd:5',
   misc: '0 Q:1 U:1 scalar:1 1110 size:2 10000 opcode:5 10 Rn:5 Rd:5',
   across: '0 Q:1 U:1 scalar:1 1110 size:2 11000 opcode:5 10 Rn:5 Rd:5',
@@ -65,6 +68,7 @@ export const LAYOUTS = {
   ext: '0 Q:1 101110000 Rm:5 0 imm4:4 0 Rn:5 Rd:5',
   table: '0 Q:1 001110000 Rm:5 0 len:2 op:1 00 Rn:5 Rd:5',
   imm: '0 Q:1 op:1 0111100000 abc:3 cmode:4 01 defgh:5 Rd:5',
+  immhalf: '0 Q:1 op:1 0111100000 abc:3 cmode:4 11 defgh:5 Rd:5',
   shift: '0 Q:1 U:1 scalar:1 11110 immh:4 immb:3 opcode:5 1 Rn:5 Rd:5',
   elem: '0 Q:1 U:1 scalar:1 1111 size:2 L:1 M:1 Rm:4 opcode:4 H:1 0 Rn:5 Rd:5',
   multi: '0 Q:1 0011000 L:1 000000 opcode:4 size:2 Rn:5 Rt:5',
@@ -230,7 +234,7 @@ const FPIMM = (bits: number, place: (v: number) => number, mask: number, get: (r
     const value = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(s) ? Number(s) : pattern ? fromPattern(BigInt(s), bits) : Number(env.number(t))
     const v = encodeFpImm(value)
     if (v === null || Object.is(value, -0)) {
-      throw new AsmError(value === 0 ? `fmov has no constant 0. Use movi d0, #0, or fmov ${bits === 64 ? 'd0, xzr' : 's0, wzr'}` : `fmov cannot encode ${s}. It takes n/16 * 2^r with n from 16 to 31 and r from -3 to 4, such as 0.5, 1, 2.5 or 31. Put others in memory with .${bits === 64 ? 'double' : 'float'} and use ldr`)
+      throw new AsmError(value === 0 ? `fmov has no constant 0. Use movi d0, #0, or fmov ${bits === 64 ? 'd0, xzr' : bits === 32 ? 's0, wzr' : 'h0, wzr'}` : `fmov cannot encode ${s}. It takes n/16 * 2^r with n from 16 to 31 and r from -3 to 4, such as 0.5, 1, 2.5 or 31. Put others in memory with .${bits === 64 ? 'double' : bits === 32 ? 'float' : 'float16'} and use ldr`)
     }
     return place(v)
   },
@@ -287,7 +291,7 @@ const head = (q: boolean, u: number, bits: number) => ((q ? 0x40000000 : 0) | (u
 const T = arrangement
 
 // Floating point with scalar registers.
-for (const [type, bits] of [[0, 32], [1, 64]]) {
+for (const [type, bits] of [[3, 16], [0, 32], [1, 64]]) {
   const t = type << 22
   const R = (low: number) => S(low, bits)
   const more = { bits, scalar: true };
@@ -307,7 +311,7 @@ for (const [type, bits] of [[0, 32], [1, 64]]) {
     const m = { bits, scalar: true, count: sf ? 64 : 32 };
     [['n', 0], ['p', 1], ['m', 2], ['z', 3], ['a', 0]].forEach(([l, mode], k) => ['s', 'u'].forEach((s, u) => form(`fcvt${l}${s}`, 'togp', 'fpint', h | (+mode << 19) | ((k === 4 ? 4 : 0) + u) << 16, [X(0, sf), R(5)], m)));
     ['scvtf', 'ucvtf'].forEach((n, u) => form(n, 'fromgp', 'fpint', h | ((2 + u) << 16), [R(0), X(5, sf)], m))
-    if (sf === (bits === 64)) { form('fmov', 'togp', 'fpint', h | 0x60000, [X(0, sf), R(5)], m); form('fmov', 'fromgp', 'fpint', h | 0x70000, [R(0), X(5, sf)], m) }
+    if (bits === 16 || sf === (bits === 64)) { form('fmov', 'togp', 'fpint', h | 0x60000, [X(0, sf), R(5)], m); form('fmov', 'fromgp', 'fpint', h | 0x70000, [R(0), X(5, sf)], m) }
     const fraction = constant(at(sf ? 6 : 5, 10), 1, sf ? 64 : 32, (v) => ((64 - v) & (sf ? 63 : 31)) << 10, (raw) => 64 - field(raw, 10, 6), 'The number of fraction bits')
     const fixed = (h & ~0x200000) | (sf ? 0 : 0x8000);
     ['scvtf', 'ucvtf'].forEach((n, u) => form(n, 'fromgp', 'fpfix', fixed | ((2 + u) << 16), [R(0), X(5, sf), fraction], m));
@@ -343,6 +347,9 @@ for (const q of [false, true]) form('mov', 'one', 'same', 0x0ea01c00 | head(q, 0
 function float(name: string, u: number, a: number, opcode: number, single = false, shape: Shape = 'same'): void {
   for (const [bits, q] of vectors('sd')) form(name, shape, 'same', 0x0e200400 | (q ? 0x40000000 : 0) | (u << 29) | (a << 23) | ((bits === 64 ? 1 : 0) << 22) | (opcode << 11), [0, 5, 16].map((l) => V(l, T(bits, q))), { bits, q })
   if (single) for (const bits of [32, 64]) form(name, 'same', 'same', 0x5e200400 | (u << 29) | (a << 23) | ((bits === 64 ? 1 : 0) << 22) | (opcode << 11), [0, 5, 16].map((l) => S(l, bits)), { bits, scalar: true })
+  const half = (u << 29) | (a << 23) | ((opcode & 7) << 11)
+  for (const q of [false, true]) form(name, shape, 'half3', 0x0e400400 | half | (q ? 0x40000000 : 0), [0, 5, 16].map((l) => V(l, T(16, q))), { bits: 16, q })
+  if (single) form(name, 'same', 'half3', 0x5e400400 | half, [0, 5, 16].map((l) => S(l, 16)), { bits: 16, scalar: true })
 }
 const FLOAT: [string, number, number, number, boolean?, Shape?][] = [
   ['fmaxnm', 0, 0, 24], ['fmla', 0, 0, 25], ['fadd', 0, 0, 26], ['fmulx', 0, 0, 27, true], ['fcmeq', 0, 0, 28, true], ['fmax', 0, 0, 30], ['frecps', 0, 0, 31, true], ['fminnm', 0, 1, 24], ['fmls', 0, 1, 25], ['fsub', 0, 1, 26], ['fmin', 0, 1, 30], ['frsqrts', 0, 1, 31, true],
@@ -402,6 +409,9 @@ const fmisc = (name: string, u: number, a: number, opcode: number, { single = fa
   const w = (u << 29) | (a << 23) | (opcode << 12)
   for (const [bits, q] of vectors(sizes)) form(name, 'one', 'misc', 0x0e200800 | w | (q ? 0x40000000 : 0) | (bits === 64 ? 1 << 22 : 0), [V(0, T(bits, q)), V(5, T(bits, q)), ...last], { bits, q })
   if (single) for (const bits of [32, 64]) form(name, 'one', 'misc', 0x5e200800 | w | (bits === 64 ? 1 << 22 : 0), [S(0, bits), S(5, bits), ...last], { bits, scalar: true })
+  if (sizes === 's') return
+  if (sizes) for (const q of [false, true]) form(name, 'one', 'half2', 0x0e780800 | w | (q ? 0x40000000 : 0), [V(0, T(16, q)), V(5, T(16, q)), ...last], { bits: 16, q })
+  if (single) form(name, 'one', 'half2', 0x5e780800 | w, [S(0, 16), S(5, 16), ...last], { bits: 16, scalar: true })
 }
 const zero = { single: true, last: [literal(0, '#0.0')] };
 ([['fcmgt', 0, 12], ['fcmeq', 0, 13], ['fcmlt', 0, 14], ['fcmge', 1, 12], ['fcmle', 1, 13]] as const).forEach(([n, u, opcode]) => fmisc(n, u, 1, opcode, zero));
@@ -427,7 +437,10 @@ for (const [n, u, opcode, long] of ACROSS) for (const [bits, q] of vectors('bhs'
 for (const [n, a, opcode] of [['fmaxnm', 0, 12], ['fmax', 0, 15], ['fminnm', 1, 12], ['fmin', 1, 15]] as const) {
   form(`${n}v`, 'reduce', 'across', 0x6e300800 | (a << 23) | (opcode << 12), [S(0, 32), V(5, '4s')], { bits: 32, q: true })
   for (const bits of [32, 64]) form(`${n}p`, 'reduce', 'across', 0x7e300800 | (a << 23) | (bits === 64 ? 1 << 22 : 0) | (opcode << 12), [S(0, bits), V(5, T(bits, bits === 64))], { bits, scalar: true })
+  for (const q of [false, true]) form(`${n}v`, 'reduce', 'across', 0x0e300800 | (q ? 0x40000000 : 0) | (a << 23) | (opcode << 12), [S(0, 16), V(5, T(16, q))], { bits: 16, q })
+  form(`${n}p`, 'reduce', 'across', 0x5e300800 | (a << 23) | (opcode << 12), [S(0, 16), V(5, '2h')], { bits: 16, scalar: true })
 }
+form('faddp', 'reduce', 'across', 0x5e30d800, [S(0, 16), V(5, '2h')], { bits: 16, scalar: true })
 for (const bits of [32, 64]) form('faddp', 'reduce', 'across', 0x7e30d800 | (bits === 64 ? 1 << 22 : 0), [S(0, bits), V(5, T(bits, bits === 64))], { bits, scalar: true })
 form('addp', 'reduce', 'across', 0x5ef1b800, [S(0, 64), V(5, '2d')], { bits: 64, scalar: true })
 
@@ -468,6 +481,7 @@ for (const q of [false, true]) {
   })
   add('movi', 0, 14, 8, [IMM8, SHIFTED('lsl', [0])])
   add('fmov', 0, 15, 32, [FPIMM(32, spread, IMM8.mask, imm8Of)])
+  form('fmov', 'imm', 'immhalf', h | 0xf800, [V(0, T(16, q)), FPIMM(16, spread, IMM8.mask, imm8Of)], { bits: 16, q })
 }
 form('movi', 'imm', 'imm', 0x2f00e400, [S(0, 64), BYTES], { scalar: true })
 form('movi', 'imm', 'imm', 0x6f00e400, [V(0, '2d'), BYTES], { q: true })
@@ -489,8 +503,8 @@ shift('sqshlu', 1, 12, left, 'bhsd', 'bhsd');
 for (const [opcode, a, b, single] of [[16, 'shrn', 'sqshrun', 0], [17, 'rshrn', 'sqrshrun', 0], [18, 'sqshrn', 'uqshrn', 1], [19, 'sqrshrn', 'uqrshrn', 1]] as const) [a, b].forEach((n, u) => shift(n, u, opcode, right, 'bhs', single || u ? 'bhs' : '', 'shiftnarrow'));
 ['sxtl', 'uxtl'].forEach((n, u) => { for (const [bits, q] of vectors('bhs')) form(second(n, q), 'shiftlong', 'shift', 0x0f00a400 | (u << 29) | (bits << 16) | (q ? 0x40000000 : 0), [V(0, T(2 * bits, true)), V(5, T(bits, q))], { op: u ? 'ushll' : 'sshll', bits, q }) });
 ['sshll', 'ushll'].forEach((n, u) => shift(n, u, 20, left, 'bhs', '', 'shiftlong'));
-['scvtf', 'ucvtf'].forEach((n, u) => shift(n, u, 28, right, 'sd', 'sd', 'fixed'));
-['fcvtzs', 'fcvtzu'].forEach((n, u) => shift(n, u, 31, right, 'sd', 'sd', 'fixed'))
+['scvtf', 'ucvtf'].forEach((n, u) => shift(n, u, 28, right, 'hsd', 'hsd', 'fixed'));
+['fcvtzs', 'fcvtzu'].forEach((n, u) => shift(n, u, 31, right, 'hsd', 'hsd', 'fixed'))
 
 // The last operand is one element, which is used for every lane.
 function byElement(name: string, u: number, opcode: number, sizes: string, long: boolean, single = false): void {
@@ -505,7 +519,26 @@ byElement('mla', 1, 0, 'hs', false)
 byElement('mls', 1, 4, 'hs', false)
 byElement('sqdmulh', 0, 12, 'hs', false, true)
 byElement('sqrdmulh', 0, 13, 'hs', false, true);
-([['fmla', 0, 1], ['fmls', 0, 5], ['fmul', 0, 9], ['fmulx', 1, 9]] as const).forEach(([n, u, opcode]) => byElement(n, u, opcode, 'sd', false, true))
+([['fmla', 0, 1], ['fmls', 0, 5], ['fmul', 0, 9], ['fmulx', 1, 9]] as const).forEach(([n, u, opcode]) => {
+  const w = (u << 29) | (opcode << 12)
+  for (const q of [false, true]) form(n, 'elem', 'elem', 0x0f000000 | w | (q ? 0x40000000 : 0), [V(0, T(16, q)), V(5, T(16, q)), EM(16)], { bits: 16, q })
+  form(n, 'elem', 'elem', 0x5f000000 | w, [S(0, 16), S(5, 16), EM(16)], { bits: 16, scalar: true })
+  byElement(n, u, opcode, 'sd', false, true)
+})
+
+// Dot products. The element is a group of four bytes, such as v2.4b[1].
+const GROUP: Operand = {
+  mask: EM(32).mask,
+  put: (t, env) => { const m = /^(v\d+)\s*\.\s*4b\s*(\[.+\])$/i.exec(t ?? ''); return m && EM(32).put(`${m[1]}.s${m[2]}`, env) },
+  get: (raw) => EM(32).get(raw)!.replace('.s', '.4b'),
+};
+['sdot', 'udot'].forEach((n, u) => {
+  for (const q of [false, true]) {
+    const w = (u << 29) | (q ? 0x40000000 : 0)
+    form(n, 'dot', 'dot', 0x0e809400 | w, [V(0, T(32, q)), V(5, T(8, q)), V(16, T(8, q))], { bits: 32, q })
+    form(n, 'dotelem', 'elem', 0x0f80e000 | w, [V(0, T(32, q)), V(5, T(8, q)), GROUP], { bits: 32, q })
+  }
+})
 
 // Loads and stores of lists of registers.
 const STEP = (bytes: number) => literal(bytes)
@@ -535,6 +568,9 @@ for (const [load, prefix] of [[0, 'st'], [1, 'ld']] as const) {
 export const BY_NAME = new Map<string, Form[]>()
 for (const f of FORMS) BY_NAME.set(f.name, [...(BY_NAME.get(f.name) ?? []), f])
 
+/** Whether a form came with ARMv8.2: dot products and calculations in half precision, but not conversions between formats. */
+export const isArmv82 = (f: Form): boolean => /^[su]dot$/.test(f.op) || (f.bits === 16 && /^(f(?!cvt[ln]?$)|[su]cvtf)/.test(f.op))
+
 /** Bits 28 to 24 are fixed in every form. */
 const BUCKETS: Form[][] = Array.from({ length: 32 }, (_, k) => FORMS.filter((f) => ((f.match >>> 24) & 31) === k))
 /** The form of an instruction. Where several have the same bits, the name that ARM prefers comes first. */
@@ -546,7 +582,7 @@ export function sampleOf(f: Form): string {
   let raw = f.match, n = 0
   for (const o of f.operands) {
     const places = [0, 5, 16, 10].filter((low) => (o.mask & at(5, low)) >>> 0 === at(5, low))
-    if (!places.length || f.layout === 'imm') continue
+    if (!places.length || f.layout.startsWith('imm')) continue
     for (const low of places) raw |= n << low
     n++
   }

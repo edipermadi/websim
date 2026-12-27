@@ -783,6 +783,92 @@ pixels: .byte   255, 0, 0,   0, 255, 0,   0, 0, 255,   255, 255, 255
 `,
   },
   {
+    id: 'neural', title: 'Neural network: which shape is it?', output: 'stripes -0.125\nsquare -0.375\ncross 0.875\nIt is a cross\n',
+    source: `// A network with one layer. Three neurons look at a picture of 4 by 4 pixels.
+// Each multiplies the pixels by its weights and adds up the products. The largest sum wins.
+// GNU as needs the next line for sdot and for half precision, which came with ARMv8.2.
+        .arch   armv8.2-a+fp16+dotprod
+
+        .text
+        .global _start
+_start:
+        ldr     q1, picture             // 16 pixels: 1 is ink, -1 is paper
+        ldr     x19, =weights
+        ldr     x20, =names
+        fmov    h8, #-2.0               // the best result so far, below all others
+        mov     x21, #0                 // and its name
+        mov     x22, #3                 // number of neurons
+1:
+        ldr     q2, [x19], #16
+        movi    v0.4s, #0
+        sdot    v0.4s, v1.16b, v2.16b   // four sums of four products
+        addv    s0, v0.4s
+        fmov    w0, s0
+        scvtf   h9, w0, #4              // divide by 16: from -1 to 1
+
+        ldr     x23, [x20], #8          // print the name and the result
+        mov     x0, x23
+        svc     #3
+        mov     x0, #' '
+        svc     #1
+        fcvt    s0, h9
+        svc     #5
+        mov     x0, #'\\n'
+        svc     #1
+
+        fcmp    h9, h8
+        fmax    h8, h9, h8
+        csel    x21, x23, x21, gt
+        subs    x22, x22, #1
+        b.ne    1b
+
+        ldr     x0, =answer
+        svc     #3
+        mov     x0, x21
+        svc     #3
+        mov     x0, #'\\n'
+        svc     #1
+
+        mov     x0, #0
+        mov     x8, #93                 // exit
+        svc     #0
+
+// A cross with one wrong pixel. Change some, and run it again.
+        .balign 16
+picture:
+        .byte    1, -1, -1,  1
+        .byte   -1,  1,  1, -1
+        .byte   -1,  1,  1,  1
+        .byte    1, -1, -1,  1
+
+        .section .rodata
+stripes: .asciz "stripes"
+square: .asciz  "square"
+cross:  .asciz  "cross"
+answer: .asciz  "It is a "
+
+        .data
+        .balign 16
+// Real networks learn their weights. These are just the shapes themselves.
+weights:
+        .byte    1, -1,  1, -1
+        .byte    1, -1,  1, -1
+        .byte    1, -1,  1, -1
+        .byte    1, -1,  1, -1
+
+        .byte    1,  1,  1,  1
+        .byte    1, -1, -1,  1
+        .byte    1, -1, -1,  1
+        .byte    1,  1,  1,  1
+
+        .byte    1, -1, -1,  1
+        .byte   -1,  1,  1, -1
+        .byte   -1,  1,  1, -1
+        .byte    1, -1, -1,  1
+names:  .xword  stripes, square, cross
+`,
+  },
+  {
     id: 'aes', title: 'AES: encrypt and decrypt', output: 'plain  00112233445566778899aabbccddeeff\ncipher 69c4e0d86a7b0430d8cdb78070b4c55a\nplain  00112233445566778899aabbccddeeff\n',
     source: `// Encrypts 16 bytes with AES and a key of 128 bits, and decrypts them again.
 // Block and key are the example of the standard, FIPS 197, appendix C.1.

@@ -1,4 +1,4 @@
-import { formatFloat } from '../../core/vfp'
+import { formatFloat, formatHalf, halfBits, halfValue } from '../../core/vfp'
 import type { Arg64, Case64, Elements64, Exercise, Report, Result, Trial } from '../../learn/types'
 import { quote } from '../../learn/values'
 import { assemble, type Program } from '../assembler'
@@ -19,6 +19,7 @@ const KINDS: Record<string, { name: string; pack: (v: number[]) => ArrayBufferVi
   halves: { name: 'halfwords', pack: (v) => Uint16Array.from(v), read: (b, v) => [...(v.some((n) => n > 0x7fff) ? new Uint16Array(b) : new Int16Array(b))] },
   words: { name: 'words', pack: (v) => Uint32Array.from(v), read: (b, v) => [...(v.some((n) => n > 0x7fffffff) ? new Uint32Array(b) : new Int32Array(b))] },
   floats: { name: 'floats', pack: (v) => Float32Array.from(v), read: (b) => [...new Float32Array(b)] },
+  float16s: { name: 'halves', pack: (v) => Uint16Array.from(v, (n) => Number(halfBits(n))), read: (b) => [...new Uint16Array(b)].map(halfValue) },
   doubles: { name: 'doubles', pack: (v) => Float64Array.from(v), read: (b) => [...new Float64Array(b)] },
 }
 const partsOf = (a: Elements64) => Object.entries(a)[0] as [string, number[]]
@@ -28,7 +29,7 @@ function bytesOf(a: Arg64, at: number): Uint8Array {
   const [kind, v] = partsOf(a as Elements64)
   return new Uint8Array(KINDS[kind].pack(v).buffer)
 }
-const numbers = (kind: string, v: number[]) => v.map((n) => (kind === 'floats' || kind === 'doubles' ? formatFloat(n, kind === 'floats') : String(n))).join(', ')
+const numbers = (kind: string, v: number[]) => v.map((n) => (kind === 'float16s' ? formatHalf(Number(halfBits(n))) : kind === 'floats' || kind === 'doubles' ? formatFloat(n, kind === 'floats') : String(n))).join(', ')
 /** An argument as it is shown in messages. */
 function describe(a: Arg64, show: (v: number | bigint) => string): string {
   if (typeof a === 'number' || typeof a === 'bigint') return show(a)

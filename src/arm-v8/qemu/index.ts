@@ -2,6 +2,7 @@ import type { Files } from '../../arch'
 import type { Program } from '../assembler'
 import { CODE_BASE } from '../machine'
 import { decode } from '../isa'
+import { isArmv82 } from '../simd'
 import { INTERNAL, libcImage } from '../libc'
 import { ADDRESSES } from '../libc/image'
 import LINK from './link.ld?raw'
@@ -21,10 +22,15 @@ function mainSource(source: string, p: Program): { text: string; entry: string }
 }
 
 const address = (n: number) => `0x${n.toString(16).padStart(8, '0')}`
-/** The Cortex-A53 has only ARMv8.0. Atomic instructions need a later CPU, which QEMU has since version 7.1. */
+/** The Cortex-A53 has only ARMv8.0. Atomics, half precision and dot products need a later CPU, which QEMU has since version 7.1. */
 function cpuFor(p: Program): string {
   const code = new DataView(p.code.buffer, p.code.byteOffset, p.code.length)
-  return p.listing.some((e) => e.kind === 'code' && ['atomic', 'cas', 'casp'].includes(decode(code.getUint32(e.address - CODE_BASE, true)).kind)) ? 'cortex-a76' : 'cortex-a53'
+  const later = p.listing.some((e) => {
+    if (e.kind !== 'code') return false
+    const i = decode(code.getUint32(e.address - CODE_BASE, true))
+    return ['atomic', 'cas', 'casp'].includes(i.kind) || (i.form !== undefined && isArmv82(i.form))
+  })
+  return later ? 'cortex-a76' : 'cortex-a53'
 }
 
 /** Weak names give way to those of the program. start.s uses names that no program has. */

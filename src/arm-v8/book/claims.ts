@@ -1,4 +1,4 @@
-import { formatFloat } from '../../core/vfp'
+import { formatFloat, formatHalf } from '../../core/vfp'
 import type { Machine } from '../machine'
 
 /** A comment such as `// v0.4s = 1, 2, 3, 4` or `// d0 = 2.5`: what a register holds after the line. Lane 0 comes first. */
@@ -24,7 +24,7 @@ export function claimText(m: Machine, { name, kind }: Pick<Claim, 'name' | 'kind
     if (kind === 'hex') return `0x${v.toString(16).padStart(bits / 4, '0')}`
     if (kind === 'unsigned') return String(v)
     if (kind === 'int') return String(BigInt.asIntN(bits, v))
-    const t = formatFloat(bits === 64 ? m.vectors.doubles[2 * +n + k] : m.vectors.singles[4 * +n + k], bits === 32)
+    const t = bits === 16 ? formatHalf(Number(v)) : formatFloat(bits === 64 ? m.vectors.doubles[2 * +n + k] : m.vectors.singles[4 * +n + k], bits === 32)
     return /^-?\d+$/.test(t) ? `${t}.0` : t
   }).join(', ')
 }

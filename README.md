@@ -17,7 +17,7 @@ The ARM course is at `arm-v7/learn/`: 86 lessons in three levels, from beginner 
 
 The RV32 course at `rv32/learn/` has 50 lessons in the same three levels and 103 exercises, and covers all of RV32IM, floating point (F and D), bit manipulation and compressed instructions. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
 
-The A64 course at `arm-v8/learn/` has 55 lessons and 108 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
+The A64 course at `arm-v8/learn/` has 56 lessons and 110 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
@@ -156,7 +156,7 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 
 Constants that do not fit are errors, also where GNU `as` cuts them off, and so are register choices that the architecture calls unpredictable, such as `ldr x0, [x0], #8`. Not modelled: privileged modes, the MMU, caches and timing.
 
-Floating point and NEON are complete for ARMv8.0: single and double precision, conversions from and to half precision, and all vector instructions, including `ld1`-`ld4` and `st1`-`st4`. `fpcr` sets the rounding mode, flushing of denormals, default NaNs and the alternative half-precision format; `fpsr` collects the exception flags and saturation. The registers are shown under **Floating point and vectors**. The optional instructions for AES, SHA-1 and SHA-256 are there too, with `pmull` for doublewords. Half-precision arithmetic and dot products are later extensions, and are errors here.
+Floating point and NEON are complete for ARMv8.0: single and double precision, conversions from and to half precision, and all vector instructions, including `ld1`-`ld4` and `st1`-`st4`. `fpcr` sets the rounding mode, flushing of denormals, default NaNs and the alternative half-precision format; `fpsr` collects the exception flags and saturation. The registers are shown under **Floating point and vectors**. The optional instructions for AES, SHA-1 and SHA-256 are there too, with `pmull` for doublewords. From ARMv8.2, calculations in half precision (with `.float16` for data) and the dot products `sdot` and `udot` work as well.
 
 ### C library and QEMU for ARM v8
 
@@ -230,7 +230,7 @@ The ARM core in `src/core` has no DOM or Vue dependency. `source.ts`, `expr.ts` 
 ### How it is verified
 
 - Encodings are compared byte for byte with GNU `as` output stored in `tests/fixtures`. Regenerate it with `node tests/generate-encodings.mjs` (needs `arm-none-eabi` binutils), `node tests/generate-encodings-a64.mjs` and `node tests/generate-encodings-a64-simd.mjs` (need `aarch64-linux-gnu` binutils) and `node tests/generate-encodings-rv32.mjs` (needs `riscv64-unknown-elf` binutils). For A64, the disassembly is also compared with `objdump`.
-- Execution is compared with QEMU's Cortex-M3, M4, M7 and A15 on thousands of random instructions, and exceptions on random programs that mix interrupts, priorities, faults and stacks. A64 (on a Cortex-A53, and on a Cortex-A76 for the atomics) and RV32IM are compared in the same way. These tests are skipped when `qemu-system-arm`, `qemu-system-aarch64` or `qemu-system-riscv32` is not installed.
+- Execution is compared with QEMU's Cortex-M3, M4, M7 and A15 on thousands of random instructions, and exceptions on random programs that mix interrupts, priorities, faults and stacks. A64 (on a Cortex-A53, and on a Cortex-A76 for later extensions) and RV32IM are compared in the same way. These tests are skipped when `qemu-system-arm`, `qemu-system-aarch64` or `qemu-system-riscv32` is not installed.
 - The C library examples and most other ARM examples are built with GCC, run in QEMU and compared with the simulator, output and exit code. This needs `gcc-arm-none-eabi` and newlib.
 
 ## Deployment

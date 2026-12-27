@@ -64,6 +64,10 @@ describe('A64 floating point and NEON encodings', () => {
     expect(build('shl v0.4s, v1.4s, #32')).toMatch(/distance is 32, but goes from 0 to 31/)
     expect(build('mov v0.s[4], w0')).toMatch(/index is 4, but goes from 0 to 3/)
     expect(build('ldp s0, d1, [x0]')).toMatch(/same size/)
-    expect(build('fmla v0.8h, v1.8h, v2.8h')).toMatch(/no form/)
+    expect(build('fmla v0.16b, v1.16b, v2.16b')).toMatch(/no form/)
+    // The bytes are those of GNU as.
+    const { program } = assemble('nop\n.float16 1.5, -0.1, 65504, 65519, 1e-8, 5.9604645e-8, 0.00006, 3.14159, 2049, 2051')
+    expect([...new Uint16Array(program!.code.slice(4, 24).buffer)]).toEqual([0x3e00, 0xae66, 0x7bff, 0x7bff, 0, 1, 0x3ef, 0x4248, 0x6800, 0x6802])
+    expect(build('.float16 65520')).toMatch(/does not fit in half precision/)
   })
 })

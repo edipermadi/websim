@@ -1,7 +1,7 @@
 // Regenerates tests/fixtures/encodings-a64-simd.json with GNU as and objdump.
 // Usage: node tests/generate-encodings-a64-simd.mjs   (needs aarch64-linux-gnu binutils)
 // `texts` holds [source, machine code or error]. `words` holds [machine code, disassembly], or null
-// in place of the disassembly for words that are no instruction of ARMv8.0-A, its atomics (ARMv8.1), or AES and SHA.
+// in place of the disassembly for words that are no instruction of ARMv8.0-A, its atomics (ARMv8.1), AES and SHA, or half precision and dot products (ARMv8.2).
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,7 @@ const [S, O, B] = ['a.s', 'a.o', 'a.bin'].map((f) => join(dir, f))
 
 /** Assembles one instruction per line, and gives the word or the error of each. */
 function assemble(lines) {
-  const args = ['-march=armv8-a+crc+lse+crypto', '-o', O, S]
+  const args = ['-march=armv8-a+crc+lse+crypto+fp16+dotprod', '-o', O, S]
   const word = (list) => {
     writeFileSync(S, list.join('\n') + '\n')
     return spawnSync('aarch64-linux-gnu-as', args, { encoding: 'utf8', maxBuffer: 1e9 })
@@ -88,6 +88,12 @@ add(...all(['aese', 'aesd', 'aesmc', 'aesimc'], [' v0.16b', ' v31.16b', ' v0.8b'
 add(...all(['sha1c', 'sha1p', 'sha1m', 'sha1su0', 'sha256h', 'sha256h2', 'sha256su1'], [' q0', ' q31', ' s0', ' v0.4s', ' v31.4s'], [', s1', ', q1', ', v1.4s', ', q31'], [', v2.4s', ', v31.4s', ', v2.16b', ', q2', '']))
 add(...all(['sha1h', 'sha1su1', 'sha256su0'], [' s0', ' s31', ' v0.4s', ' v31.4s', ' q0'], [', s1', ', v1.4s', ', v31.4s', ', q1', ', v1.16b', ', v1.4s, v2.4s']))
 add(...all(['pmull', 'pmull2'], [' v0.1q', ' v31.1q', ' v0.2d', ' v0.8h'], [', v1.1d', ', v1.2d', ', v1.8b', ', v1.16b'], [', v2.1d', ', v31.2d', ', v2.8b', ', v2.16b']))
+for (const op of [...three.slice(24), 'fdiv', 'fsub', 'fminnm', 'fmls', 'facge']) add(...all([`${op} `], ['v0.4h, v1.4h', 'v0.8h, v1.8h', 'v31.8h, v1.4h', 'h0, h1', 'h31, s1'], [', v2.4h', ', v2.8h', ', v31.8h', ', h2', ', v2.h[7]', ', v15.h[1]', ', v16.h[0]']))
+for (const op of ['fabs', 'fneg', 'fsqrt', 'frinta', 'frintx', 'fcvtzs', 'fcvtau', 'fcvtms', 'scvtf', 'ucvtf', 'frecpe', 'frsqrte', 'frecpx', 'fcmgt', 'fcmle', 'fmov']) add(...all([op], [' v0.4h, v1.4h', ' v0.8h, v1.8h', ' h0, h1', ' h0, w1', ' h0, x1', ' w0, h1', ' x0, h1', ' h0, s1'], ['', ', #0.0', ', #1', ', #16', ', #17', ', #32', ', #64']))
+for (const op of ['fmaxv', 'fminnmv', 'fmaxp', 'fminnmp', 'faddp', 'fmaxnmv']) add(...all([op], [' h0', ' s0'], [', v1.4h', ', v1.8h', ', v1.2h', ', v1.4s', ', v1.2s']))
+add(...all(['fmov'], [' h0', ' v0.4h', ' v0.8h', ' v0.2h'], [', #1.0', ', #-0.125', ', #31', ', #0.1', ', #0', ', wzr', ', xzr', ', #32']), ...all(['fmadd', 'fnmsub', 'fmsub'], [' h0, h1, h2, h3', ' h0, h1, h2, s3']), ...all(['fcmp', 'fcmpe'], [' h0, h1', ' h0, #0.0', ' h0, s1']), ...all(['fccmp', 'fccmpe'], [' h0, h1, #3, ne', ' h0, h1, #16, ne']), 'fcsel h0, h1, h2, gt', 'fcsel h0, h1, s2, gt', 'fcvtxn h0, s1', 'urecpe v0.4h, v1.4h')
+add(...all(['sdot', 'udot'], [' v0.2s, v1.8b', ' v0.4s, v1.16b', ' v31.4s, v31.16b', ' v0.4s, v1.8b', ' v0.4h, v1.8b', ' s0, b1'], [', v2.8b', ', v2.16b', ', v2.4b[0]', ', v31.4b[3]', ', v2.4b[4]', ', v2.s[1]', ', v2.b[1]', ', v2.4b', '']))
+add('fmlal v0.4s, v1.4h, v2.4h', 'usdot v0.4s, v1.16b, v2.16b', 'sqrdmlah v0.4h, v1.4h, v2.4h', 'fcmla v0.4h, v1.4h, v2.4h, #90')
 add('sha512h q0, q1, v2.2d', 'eor3 v0.16b, v1.16b, v2.16b, v3.16b', 'sm4e v0.4s, v1.4s')
 const todo = [...new Set(cases)]
 const codes = assemble(todo)

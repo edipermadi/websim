@@ -19,7 +19,7 @@ export const numberOf = (a: Arg64, k: number): bigint | null =>
 /** Only offer a program that the simulator can run. A learner's own `_start`, for example, gets in the way. */
 const usable = (source: string) => (assemble(source, false).program ? source : undefined)
 const MARKER = '// ---- Added to step through a failed check. It starts at _start. ----'
-export const usesVectors = (source: string) => /\b[vqdsb]\d+\b/.test(source.replace(/\/\/.*/g, ''))
+export const usesVectors = (source: string) => /\b[vqdshb]\d+\b/.test(source.replace(/\/\/.*/g, ''))
 
 /** The learner's program, started with the call of one case. Their code comes first, so that it keeps its line numbers. */
 export function reproduceCase(source: string, x: Exercise, c: Case64, failure: string): string | undefined {
@@ -35,7 +35,7 @@ export function reproduceCase(source: string, x: Exercise, c: Case64, failure: s
     if (numberOf(a, k) !== null || (typeof a === 'object' && 'label' in a)) return []
     const contents = typeof a === 'string' ? `.asciz ${JSON.stringify(a)}`
       : Array.isArray(a) ? `.xword ${a.map((w) => (typeof w === 'object' ? `${place(k)} + ${8 * w.to}` : number(w))).join(', ')}`
-      : Object.entries(a as Record<string, number[]>).map(([kind, v]) => `.${{ bytes: 'byte', halves: 'hword', words: 'word', floats: 'float', doubles: 'double' }[kind]} ${v.join(', ')}`)[0]
+      : Object.entries(a as Record<string, number[]>).map(([kind, v]) => `.${{ bytes: 'byte', halves: 'hword', words: 'word', floats: 'float', doubles: 'double', float16s: 'float16' }[kind]} ${v.join(', ')}`)[0]
     // The same filler as in the check, so that reading too far finds the same bytes.
     return ['.balign 16', '.fill 16, 1, 0xa5', `${place(k)}: ${contents}`, '.fill 16, 1, 0xa5']
   }

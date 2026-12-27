@@ -3,12 +3,12 @@ import {
   F16, F32, F64, FLAG, ROUND, add, compare, convert, convertHalf, div, extreme, extremeNumber, fma, fromInt, mul, negate, reciprocal, reciprocalExponent, reciprocalRoot, roundToWhole, sqrt, sub, toInt,
   type Env, type Format,
 } from '../core/softfloat'
-import { doubleBits, expandFpImm, singleBits } from '../core/vfp'
+import { doubleBits, expandFpImm, halfBits, singleBits } from '../core/vfp'
 import { executeCrypto } from './crypto'
-import { expandBytes, imm8Of, indexOf, type Form } from './simd'
+import { expandBytes, imm8Of, indexOf, isArmv82, type Form } from './simd'
 
-/** Bits that can be set: AHP, DN, FZ and the rounding mode; and QC with the exception flags. */
-const FPCR_MASK = 0x07c00000
+/** Bits that can be set: AHP, DN, FZ, the rounding mode and FZ16; and QC with the exception flags. */
+const FPCR_MASK = 0x07c80000
 const FPSR_MASK = 0x0800009f
 const QC = 1 << 27
 
@@ -51,7 +51,7 @@ for (const s of 'su') for (const n of ['shr', 'sra', 'rshr', 'rsra', 'qshl', 'qs
 const DIRECTED: Record<string, number> = { a: -1, n: ROUND.nearest, p: ROUND.up, m: ROUND.down, z: ROUND.zero }
 const formatOf = (bits: number): Format => (bits === 64 ? F64 : bits === 16 ? F16 : F32)
 const magnitude = (v: bigint, f: Format) => v & ((1n << BigInt(f.mant + f.exp)) - 1n)
-const real = (v: number, f: Format) => (f === F64 ? doubleBits(v) : singleBits(v))
+const real = (v: number, f: Format) => (f === F64 ? doubleBits(v) : f === F16 ? halfBits(v) : singleBits(v))
 const all = (yes: boolean) => (yes ? -1n : 0n)
 
 type FloatOp = (a: bigint, b: bigint, d: bigint, f: Format, env: Env) => bigint
@@ -125,7 +125,7 @@ export class VectorUnit {
    * inputs and results, and cannot report inexactness, so that flag must already be set.
    */
   private fast(op: string, bits: number, lanes: number, rd: number, rn: number, rm: number): boolean {
-    if (!(this.fpsr & FLAG.inexact) || this.fpcr & 0xc00000) return false
+    if (bits === 16 || !(this.fpsr & FLAG.inexact) || this.fpcr & 0xc00000) return false
     const wide = bits === 64
     const r = wide ? this.doubles : this.singles
     const lo = wide ? 2.2250738585072014e-308 : 1.1754943508222875e-38
@@ -155,6 +155,9 @@ export class VectorUnit {
     if (shape === 'same' && (op === 'fadd' || op === 'fsub' || op === 'fmul' || op === 'fdiv') && this.fast(op, bits, lanes, rd, rn, rm)) return
     const f = formatOf(bits)
     const env = this.env()
+    // Half precision has a flush-to-zero bit of its own, which does not report inputs.
+    const inHalf = bits === 16 && isArmv82(form)
+    if (inHalf) env.flushToZero = (this.fpcr & 0x80000) !== 0
     let saturated = false
     const lane = (signed: boolean, imm = 0): Lane => ({
       bits, signed, imm, env,
@@ -249,7 +252,8 @@ export class VectorUnit {
         const x = (k: number) => this.lane(rn, k, bits)
         if (!isFloat) { this.write(rd, BigInt.asUintN(bits, x(0) + x(1))); break }
         const fn = (a: bigint, b: bigint) => FLOAT[JOIN(op)](a, b, 0n, f, env)
-        this.write(rd, op.endsWith('v') ? fn(fn(x(0), x(1)), fn(x(2), x(3))) : fn(x(0), x(1)))
+        const join = (from: number, count: number): bigint => (count === 1 ? x(from) : fn(join(from, count / 2), join(from + count / 2, count / 2)))
+        this.write(rd, join(0, op.endsWith('v') ? lanes : 2))
         break
       }
       case 'shift': case 'shiftlong': case 'shiftnarrow': {
@@ -292,7 +296,7 @@ export class VectorUnit {
       }
       case 'fromgp': {
         const v = host.get(rn, form.count === 64)
-        this.write(rd, op === 'fmov' ? v : fromInt(op[0] === 's' ? BigInt.asIntN(form.count, v) : v, form.layout === 'fpfix' ? 64 - ((raw >>> 10) & 63) : 0, f, env))
+        this.write(rd, op === 'fmov' ? BigInt.asUintN(bits, v) : fromInt(op[0] === 's' ? BigInt.asIntN(form.count, v) : v, form.layout === 'fpfix' ? 64 - ((raw >>> 10) & 63) : 0, f, env))
         break
       }
       case 'elemgp': {
@@ -320,9 +324,20 @@ export class VectorUnit {
         fill(lanes, 8, (k) => { const i = Number(this.lane(rm, k, 8)); return i < 16 * form.count ? this.lane((rn + (i >> 4)) & 31, i & 15, 8) : op === 'tbx' ? this.lane(rd, k, 8) : 0n })
         break
       case 'imm': this.constant(form, raw, rd); break
+      case 'dot': case 'dotelem': {
+        const signed = op[0] === 's'
+        const group = (raw >>> 21) & 1 | ((raw >>> 10) & 2)
+        fill(lanes, 32, (k) => {
+          let sum = this.lane(rd, k, 32)
+          for (let b = 0; b < 4; b++) sum += this.lane(rn, 4 * k + b, 8, signed) * this.lane(rm, 4 * (shape === 'dot' ? k : group) + b, 8, signed)
+          return sum
+        })
+        break
+      }
       case 'crypto': executeCrypto(this, op, rd, rn, rm); break
       default: throw new Error(`${op} is not a data instruction`)
     }
+    if (inHalf) env.flags &= ~FLAG.inputDenormal
     this.fpsr = (this.fpsr | env.flags | (saturated ? QC : 0)) >>> 0
   }
 
@@ -339,7 +354,7 @@ export class VectorUnit {
     const { op, bits } = form
     const imm8 = imm8Of(raw), cmode = (raw >>> 12) & 15
     let v: bigint
-    if (op === 'fmov') v = bits === 64 ? doubleBits(expandFpImm(imm8)) : singleBits(expandFpImm(imm8))
+    if (op === 'fmov') v = real(expandFpImm(imm8), formatOf(bits))
     else if (bits === 64) v = expandBytes(imm8)
     else if (bits === 8) v = BigInt(imm8)
     // msl shifts ones in from the right.

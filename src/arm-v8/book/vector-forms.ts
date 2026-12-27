@@ -1,5 +1,5 @@
 import type { Form as Entry } from '../../thumb2/types'
-import { BY_NAME, formText, type Form, type Operand } from '../simd'
+import { BY_NAME, formText, isArmv82, type Form, type Operand } from '../simd'
 
 /** Whether a syntax belongs to floating-point or vector registers. */
 export const isVector = (syntax: string) => /\b(V\w+\.|[BHSDQ][dnmat]\d?\b)/.test(syntax)
@@ -28,6 +28,7 @@ function part(f: Form, o: Operand): Part {
   let m: RegExpExecArray | null
   if ((m = /^v\d+\.(\d+\w)$/.exec(text))) return { text: `V${role}.%`, type: m[1], kind: 'vector' }
   if ((m = /^v\d+\.([bhsd])\[/.exec(text))) return { text: `V${role}.%[${o.get(f.match)!.endsWith('[1]') && f.op === 'fmov' ? '1' : 'index'}]`, type: m[1], kind: 'element' }
+  if ((m = /^v\d+\.(4b)\[/.exec(text))) return { text: `V${role}.%[index]`, type: m[1], kind: 'element' }
   if ((m = /^\{v\d+\.(\w+)(?:-.*)?\}(\[.*\])?$/.exec(text))) {
     const n = f.count
     // ld1 and st1 take lists of any length.
@@ -101,6 +102,7 @@ export function vectorForms(name: string): Entry[] {
     if (syntax.includes('#imm64')) limits.push('each byte of `imm64` is 0 or 0xff')
     if (syntax.includes('#imm8')) limits.push('`imm8` goes from 0 to 255')
     if (syntax.includes('#amount')) limits.push(`\`amount\` is ${syntax.includes('msl') ? '8 or 16' : bits.includes(32) ? (bits.includes(16) ? '0, 8, 16 or 24, or up to 8 with `h`' : '0, 8, 16 or 24') : '0 or 8'}`)
+    if (rows.some((r) => r.f.bits === 16 && isArmv82(r.f))) limits.push('half precision came with ARMv8.2')
     // Two samples of each form, with all operand bits clear and then set, show which fields belong to operands.
     const samples = rows.flatMap(({ f: g }) => {
       const ones = (g.match | ~g.mask) >>> 0

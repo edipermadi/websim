@@ -29,7 +29,7 @@ export interface Case {
 }
 /** An argument for a 64-bit CPU. A plain array holds doublewords; `to` is the address of another one, by index. `w` leaves junk in the upper half. */
 export type Arg64 = number | bigint | string | (number | bigint | { to: number })[] | Elements64 | { label: string } | { w: number }
-export type Elements64 = { bytes: number[] } | { halves: number[] } | { words: number[] } | { floats: number[] } | { doubles: number[] }
+export type Elements64 = { bytes: number[] } | { halves: number[] } | { words: number[] } | { floats: number[] } | { doubles: number[] } | { float16s: number[] }
 /** What a function must do on a 64-bit CPU. The first eight arguments go in x0-x7, and numbers after that on the stack. */
 export interface Case64 {
   args: Arg64[]

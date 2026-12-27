@@ -2,11 +2,11 @@
 import { computed, ref } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
-import { formatFloat } from '../core/vfp'
+import { formatFloat, formatHalf } from '../core/vfp'
 import type { Machine } from './machine'
 
 const { machine, tick, previousFp } = useSimulator<Machine>()
-const VIEWS = { d: 'Double (d)', s: 'Single (s)', f64: 'Vector, 2 doubles', f32: 'Vector, 4 singles', i64: 'Vector, 64-bit', i32: 'Vector, 32-bit', i16: 'Vector, 16-bit', i8: 'Vector, 8-bit' }
+const VIEWS = { d: 'Double (d)', s: 'Single (s)', h: 'Half (h)', f64: 'Vector, 2 doubles', f32: 'Vector, 4 singles', f16: 'Vector, 8 halves', i64: 'Vector, 64-bit', i32: 'Vector, 32-bit', i16: 'Vector, 16-bit', i8: 'Vector, 8-bit' }
 const view = ref<keyof typeof VIEWS>('d')
 const whole = computed(() => view.value.length > 1)
 
@@ -20,9 +20,10 @@ const regs = computed(() => {
     const changed = (list: number[]) => list.some((w) => words[w] !== old[w])
     if (view.value === 'd') return { name: `d${n}`, lanes: [formatFloat(doubles[2 * n], false)], raw: digits.slice(16), changed: changed(parts.slice(2)) }
     if (view.value === 's') return { name: `s${n}`, lanes: [formatFloat(singles[4 * n], true)], raw: digits.slice(24), changed: changed(parts.slice(3)) }
+    if (view.value === 'h') return { name: `h${n}`, lanes: [formatHalf(words[4 * n] & 0xffff)], raw: digits.slice(28), changed: changed(parts.slice(3)) }
     // Highest lane first, so that the text reads like the 128-bit value.
     const size = Number(view.value.slice(1)) / 4
-    const lanes = view.value === 'f64' ? [1, 0].map((k) => formatFloat(doubles[2 * n + k], false)) : view.value === 'f32' ? parts.map((w) => formatFloat(singles[w], true)) : digits.match(new RegExp(`.{${size}}`, 'g'))!
+    const lanes = view.value === 'f64' ? [1, 0].map((k) => formatFloat(doubles[2 * n + k], false)) : view.value === 'f32' ? parts.map((w) => formatFloat(singles[w], true)) : view.value === 'f16' ? parts.flatMap((w) => [formatHalf(words[w] >>> 16), formatHalf(words[w] & 0xffff)]) : digits.match(new RegExp(`.{${size}}`, 'g'))!
     return { name: `v${n}`, lanes, raw: digits, changed: changed(parts) }
   })
 })

@@ -340,7 +340,7 @@ export const ADVANCED: Unit[] = [
     ], exercises: [] },
     { id: 'next', title: 'Where to go from here', goal: 'Know what lies beyond this course.', blocks: [
       'You now know the instructions that nearly every program is made of. ARM keeps adding **extensions**. What you learned stays valid in all of them. [[extensions|The reference]] has a list.',
-      { table: [['Version', 'Adds, among others'], ['ARMv8.2', 'calculating with half precision, and dot products for neural networks'], ['ARMv8.3', 'signed return addresses, against attacks on the stack'], ['ARMv9', 'SVE2: vectors whose length depends on the CPU']] },
+      { table: [['Version', 'Adds, among others'], ['ARMv8.3', 'signed return addresses, against attacks on the stack'], ['ARMv9', 'SVE2: vectors whose length depends on the CPU']] },
       '**Things to do next:**',
       { list: ['Read the output of a compiler. Write a small C function and build it with `-O2 -S`. You can now follow nearly every line.', 'Open a program in GDB or another debugger, and find your way with `x29`, `x30` and the stack.', 'Take a slow loop from a program of yours, and rewrite it with NEON intrinsics. Measure before and after.', 'Take the interpreter from this course, and extend it until it runs a few A64 instructions. You know their fields.', 'If you know 32-bit ARM or want to, [[from-arm32|compare the two]].'] },
     ], quiz: [], exercises: [] },

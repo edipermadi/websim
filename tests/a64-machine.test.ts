@@ -91,7 +91,7 @@ describe('A64 machine', () => {
     expect(message('mov x0, #0\nbr x0')).toMatch(/Instruction abort: nothing is mapped at 0x00000000/)
     expect(message('mov x0, #-4\nbr x0')).toMatch(/Instruction abort|PC alignment/)
     expect(message('udf #0')).toMatch(/Undefined instruction 0x00000000/)
-    expect(message('b 1f\n1: .word 0x1ee22820')).toMatch(/Undefined instruction 0x1ee22820/)
+    expect(message('b 1f\n1: .word 0x0e22ec20')).toMatch(/Undefined instruction 0x0e22ec20/)
     expect(message('svc #10')).toMatch(/svc #10 is not a simulator service/)
     expect(message('mov x8, #1\nsvc #0')).toMatch(/It is 1, but the simulator has 64 \(write\) and 93/)
     expect(message('hlt #1')).toMatch(/semihosting.*use brk/)

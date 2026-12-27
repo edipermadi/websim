@@ -1,6 +1,6 @@
 import { AsmError, evaluate, parseString, splitOperands, type ExprEnv } from './expr'
 import { expand, type Dialect, type Part } from './macros'
-import { doubleBits, singleBits } from './vfp'
+import { doubleBits, halfBits, singleBits } from './vfp'
 
 /** The parts of an assembler that do not depend on the architecture. */
 
@@ -122,11 +122,15 @@ export function emitData(op: string, text: string, emit: (value: number, size: n
     case '.word': case '.long': case '.int': case '.4byte': integers(4); return true
     case '.hword': case '.short': case '.half': case '.2byte': integers(2); return true
     case '.byte': integers(1); return true
-    case '.float': case '.single': case '.double':
+    case '.float16': case '.float': case '.single': case '.double':
       if (!args.length) throw new AsmError(`${op} needs at least one value`)
       for (const a of args) {
         const v = parseReal(a)
         if (op === '.double') { const b = doubleBits(v); emit(Number(b & 0xffffffffn), 4); emit(Number(b >> 32n), 4) }
+        else if (op === '.float16') {
+          if (Number.isFinite(v) && Math.abs(v) >= 65520) throw new AsmError(`Value ${a} does not fit in half precision, whose largest number is 65504`)
+          emit(Number(halfBits(v)), 2)
+        }
         else emit(Number(singleBits(v)), 4)
       }
       return true
