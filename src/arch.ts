@@ -1,6 +1,7 @@
 import type { Extension } from '@codemirror/state'
 import type { Component } from 'vue'
 import type { Diagnostic, SourceListing } from './core/source'
+import type { Help } from './editor-help'
 import type { Example } from './examples'
 
 export interface StopReason {
@@ -67,6 +68,8 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   course?: string
   examples: Example[]
   language: Extension
+  /** For suggestions and explanations in the editor. */
+  help: Help
   codeBase: number
   ramBase: number
   stackTop: number

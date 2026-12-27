@@ -3,6 +3,7 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { lintGutter } from '@codemirror/lint'
 import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view'
 import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { editorHelp } from '../editor-help'
 import { diagnostics } from '../editor-language'
 import { programHash, withExercise } from '../share'
 import { Code, RichText } from '../thumb2/RichText'
@@ -11,7 +12,7 @@ import type { Exercise, Report } from './types'
 
 const props = defineProps<{ exercise: Exercise; number: number }>()
 const x = props.exercise
-const { check, keepCode, language, markDone, progress, received } = inject(COURSE)!
+const { check, help, keepCode, language, markDone, progress, received } = inject(COURSE)!
 const host = ref<HTMLElement>()
 const code = ref(progress.code[x.id] ?? x.starter)
 const report = shallowRef<Report | null>(null)
@@ -27,7 +28,7 @@ onMounted(() => {
     parent: host.value!,
     doc: code.value,
     extensions: [
-      lineNumbers(), lintGutter(), history(), drawSelection(), language,
+      lineNumbers(), lintGutter(), history(), drawSelection(), language, editorHelp(help, '../'),
       // Tab moves on to the buttons, so that the keyboard is not caught in the editor.
       keymap.of([{ key: 'Mod-Enter', run: () => { void run(); return true } }, ...defaultKeymap, ...historyKeymap]),
       EditorView.contentAttributes.of({ 'aria-label': `Solution to ${x.title}` }),

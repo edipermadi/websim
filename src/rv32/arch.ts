@@ -2,6 +2,7 @@ import type { Arch, Row } from '../arch'
 import { hex } from '../core/bits'
 import { assemble, type Program } from './assembler'
 import { examples } from './examples'
+import { RV32_HELP } from './help'
 import InstructionInspector from './InstructionInspector.vue'
 import { decode, disassemble, regNumber } from './isa'
 import { riscv } from './language'
@@ -35,6 +36,7 @@ export const RV32: Arch<Machine, Program> = {
   course: RV32_KEY,
   examples,
   language: riscv,
+  help: RV32_HELP,
   codeBase: CODE_BASE,
   ramBase: RAM_BASE,
   stackTop: STACK_TOP,

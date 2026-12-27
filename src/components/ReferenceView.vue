@@ -37,7 +37,7 @@ const groups = computed(() => {
         </dl>
         <h3>Keys</h3>
         <dl>
-          <dt>F8</dt><dd>Run or pause</dd><dt>F9</dt><dd>Step</dd><dt>Shift F9</dt><dd>Step back</dd><dt>F10</dt><dd>Step over a call</dd><dt>Ctrl B</dt><dd>Toggle a breakpoint on the current line</dd>
+          <dt>F8</dt><dd>Run or pause</dd><dt>F9</dt><dd>Step</dd><dt>Shift F9</dt><dd>Step back</dd><dt>F10</dt><dd>Step over a call</dd><dt>Ctrl B</dt><dd>Toggle a breakpoint on the current line</dd><dt>Tab</dt><dd>Accept a suggestion in the editor</dd><dt>Ctrl Space</dt><dd>Show suggestions</dd>
         </dl>
       </template>
       <section v-for="g in groups" :key="g.title">

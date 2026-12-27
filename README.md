@@ -36,6 +36,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
 - Registers and memory can be edited while a program is paused, and step back undoes that too
 - On ARM v7, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
+- Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
 - Bit-by-bit view of the next instruction, plus machine code, memory and stack views
 - Share a program as a link; the code stays in the URL fragment
 
@@ -182,6 +183,8 @@ npm run build    # type-check and build to dist/
 ```
 
 The page, editor, memory and stack views are shared. `src/arch.ts` defines what an architecture supplies: its CPU, assembler, examples, and register, inspector and reference views. `src/arm-v7.ts`, `src/arm-v8/arch.ts` and `src/rv32/arch.ts` do so.
+
+`src/editor-help.ts` has the suggestions and explanations of the editor, for the simulators and the courses. Its texts are the articles and tables of the references.
 
 The ARM core in `src/core` has no DOM or Vue dependency. `source.ts`, `expr.ts` and `bits.ts` there are shared with ARM v8 and RV32, whose cores are `isa.ts`, `assembler.ts` and `machine.ts` in `src/arm-v8` and `src/rv32`. ARM v8 also uses `softfloat.ts` and the lane arithmetic of `neon.ts`. In `src/arm-v8`, `simd.ts` is one table of floating-point and vector instructions for the assembler, decoder and disassembler, and `vector-unit.ts` executes them.
 

@@ -1,4 +1,5 @@
 import type { Arch, Row } from './arch'
+import { ARM_HELP } from './arm-help'
 import { assembly } from './assembly-language'
 import InstructionInspector from './components/InstructionInspector.vue'
 import ReferenceView from './components/ReferenceView.vue'
@@ -49,6 +50,7 @@ export const ARM_V7: Arch<Machine, Program> = {
   storageKey: 'websim.source',
   examples,
   language: assembly,
+  help: ARM_HELP,
   codeBase: CODE_BASE,
   ramBase: RAM_BASE,
   stackTop: STACK_TOP,

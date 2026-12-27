@@ -1,5 +1,6 @@
 import type { Extension } from '@codemirror/state'
 import { ref, type InjectionKey } from 'vue'
+import type { Help } from '../editor-help'
 import type { Book } from '../thumb2/book'
 import { takeHandoff } from './handoff'
 import { createProgress } from './progress'
@@ -14,6 +15,7 @@ interface Info {
   units: Unit[]
   /** Highlighting for the editor. */
   language: Extension
+  help: Help
   /** The reference that the links of a lesson lead to. */
   book(lesson: Lesson): Book
   /** Assembles a solution and tries it out. */

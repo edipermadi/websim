@@ -5,7 +5,10 @@ import { RangeSet, StateEffect, StateField, type Text } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, drawSelection, gutter, keymap, lineNumbers, type DecorationSet } from '@codemirror/view'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
+import { hex } from '../core/bits'
+import { editorHelp } from '../editor-help'
 import { diagnostics } from '../editor-language'
+import { watchHex, watchSigned } from '../watch'
 
 const sim = useSimulator()
 const host = ref<HTMLElement>()
@@ -53,6 +56,20 @@ const current = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 })
 
+/** What a register holds now, or where a label is and what is there. */
+function valueOf(name: string): string {
+  const p = sim.program.value
+  if (!p) return ''
+  const show = (v: number | bigint, size: number) => `${watchHex(v, size)} (${watchSigned(v, size)})`
+  const register = sim.arch.register(name)
+  if (register) return `= ${show(register.read(), register.size)}`
+  const at = p.symbols.get(name)
+  if (at === undefined) return ''
+  const bytes = [0, 1, 2, 3].map((k) => sim.machine.peek(at + k))
+  const word = at >= sim.arch.ramBase && !bytes.includes(null) ? `, holds ${show(bytes.reduce<number>((n, b, k) => n + b! * 2 ** (8 * k), 0), 4)}` : ''
+  return `at 0x${hex(at)}${word}`
+}
+
 onMounted(() => {
   view = new EditorView({
     parent: host.value!,
@@ -65,7 +82,7 @@ onMounted(() => {
         initialSpacer: () => marker,
         domEventHandlers: { mousedown(v, line) { v.dispatch({ effects: toggle.of(line.from) }); return true } },
       }),
-      lineNumbers(), lintGutter(), history(), drawSelection(), current, sim.arch.language,
+      lineNumbers(), lintGutter(), history(), drawSelection(), current, sim.arch.language, editorHelp(sim.arch.help, './', valueOf),
       keymap.of([
         { key: 'Mod-b', run: (v) => { v.dispatch({ effects: toggle.of(v.state.doc.lineAt(v.state.selection.main.head).from) }); return true } },
         ...defaultKeymap, ...historyKeymap, indentWithTab,

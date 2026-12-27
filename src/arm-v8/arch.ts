@@ -2,6 +2,7 @@ import type { Arch, Row } from '../arch'
 import { hex } from '../core/bits'
 import { assemble, register, type Program } from './assembler'
 import { examples } from './examples'
+import { A64_HELP } from './help'
 import InstructionInspector from './InstructionInspector.vue'
 import { decode, disassemble } from './isa'
 import { a64 } from './language'
@@ -35,6 +36,7 @@ export const A64: Arch<Machine, Program> = {
   course: A64_KEY,
   examples,
   language: a64,
+  help: A64_HELP,
   codeBase: CODE_BASE,
   ramBase: RAM_BASE,
   stackTop: STACK_TOP,
