@@ -47,6 +47,11 @@ for (const op of ['ldxr', 'ldaxr', 'ldar', 'stlr']) for (const s of ['', 'b', 'h
 for (const op of ['stxr', 'stlxr']) for (const s of ['', 'b', 'h']) add(...all([op + s], [' w3, x0', ' w3, w0', ' x3, w0'], [', [x1]', ', [sp]']))
 for (const op of ['ldxp', 'ldaxp']) add(`${op} x0, x1, [x2]`, `${op} w0, w1, [x2]`, `${op} x0, w1, [x2]`)
 for (const op of ['stxp', 'stlxp']) add(`${op} w4, x0, x1, [x2]`, `${op} w4, w0, w1, [x2]`, `${op} x4, x0, x1, [x2]`)
+for (const op of ['ldadd', 'ldclr', 'ldeor', 'ldset', 'ldsmax', 'ldsmin', 'ldumax', 'ldumin', 'swp', 'cas']) for (const o of ['', 'a', 'l', 'al']) for (const s of ['', 'b', 'h']) add(...all([op + o + s], [' x3, x0', ' w3, w0'], [', [x1]', ', [sp]']))
+for (const op of ['add', 'clr', 'eor', 'set', 'smax', 'smin', 'umax', 'umin']) for (const o of ['', 'l', 'a']) for (const s of ['', 'b', 'h']) add(...all([`st${op}${o}${s}`], [' x3', ' w3'], [', [x1]', ', [sp]']))
+for (const op of ['ldadd', 'ldsmin', 'swpa', 'cas', 'casal']) add(...all([op], [' x3, w0', ' w3, x0', ' x3, xzr', ' wzr, w3', ' sp, x0', ' x3, x3', ' x3'], [', [x1]', ', [x1, #0]', ', [x1, #8]', ', [x1], #8', ', [w1]']))
+for (const op of ['casp', 'caspa', 'caspl', 'caspal']) add(...all([op], [' x0, x1, x2, x3', ' w4, w5, w28, w29', ' x1, x2, x4, x5', ' x0, x1, x3, x4', ' x0, x2, x4, x5', ' x0, x1, w2, w3', ' x0, x1', ' x0, x1, x0, x1'], [', [x6]', ', [sp]', ', [x6, #16]']))
+add('caspb w0, w1, w2, w3, [x4]', 'stswp x0, [x1]', 'ldaddla x0, x1, [x2]')
 add('prfm pldl1keep, [x0]', 'prfm pstl3strm, [x0, #8]', 'prfm plil2keep, [x0, x1, lsl #3]', 'prfm #6, [x0]', 'prfm #31, [x0]', 'prfm #32, [x0]', 'prfum pldl1strm, [x0, #-3]', 'prfm pldl1keep, [x0, #-8]', 'prfm pldl1keep, .', 'prfm pldl1keep, [x0, #8]!')
 add('b .', 'bl .', 'b .+8', 'b .+2', 'b x0', 'br x0', 'br w0', 'br', 'blr x30', 'ret', 'ret x1', 'cbz x0, .', 'cbnz w0, .+16', 'cbz sp, .', 'tbz x0, #0, .', 'tbz x0, #63, .', 'tbnz w0, #31, .', 'tbnz w0, #32, .', 'tbz x0, #64, .', 'cbz xzr, .')
 add('nop; b f; .space 131072 - 16; f: nop', 'f: nop; .space 40000; tbz x0, #1, f', 'f: nop; .space 32760; tbz x0, #1, f', 'b.eq f; .space 100000; f: nop')
@@ -65,7 +70,7 @@ async function assembleOne(src, k) {
   const f = join(dir, `case_${k}`)
   writeFileSync(`${f}.s`, `${src.replaceAll('; ', '\n')}\n`)
   try {
-    const { stderr } = await run('aarch64-linux-gnu-as', ['-march=armv8-a+crc', '-o', `${f}.o`, `${f}.s`])
+    const { stderr } = await run('aarch64-linux-gnu-as', ['-march=armv8.1-a', '-o', `${f}.o`, `${f}.s`])
     if (/unpredictable/.test(stderr)) return null
     await run('aarch64-linux-gnu-ld', ['-Ttext=0x400000', '-Tdata=0x20000000', '-e', '0x400000', '-o', `${f}.elf`, `${f}.o`])
     await run('aarch64-linux-gnu-objcopy', ['-O', 'binary', '-j', '.text', `${f}.elf`, `${f}.bin`])

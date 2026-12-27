@@ -2,14 +2,14 @@
 #   make binutils-aarch64-linux-gnu qemu-system-arm gdb-multiarch
 # The C library is here as it is in the simulator, so there is no need for a C compiler.
 CROSS = aarch64-linux-gnu-
-QEMU  = qemu-system-aarch64 -M virt -cpu cortex-a53 -display none -monitor none -serial stdio -semihosting
+QEMU  = qemu-system-aarch64 -M virt -cpu CPU -display none -monitor none -serial stdio -semihosting
 OBJS  = main.o start.o library.o
 
 main.elf: $(OBJS) link.ld
 	$(CROSS)ld --no-warn-rwx-segments -T link.ld -o $@ $(OBJS)
 
 %.o: %.s
-	$(CROSS)as -g -o $@ $<
+	$(CROSS)as -march=armv8.1-a -g -o $@ $<
 
 library.o: library.s library-code.bin library-data.bin
 

@@ -71,7 +71,25 @@ function randomInstruction(next: () => number): string {
   }
 }
 
-function buildSource(seed: number): { source: string; blocks: string[] } {
+/** An atomic instruction of ARMv8.1. Often the expected value of a comparison is the right one. */
+function randomAtomic(next: () => number): string {
+  const n = (k: number) => next() % k
+  const pick = <T>(xs: readonly T[]) => xs[n(xs.length)]
+  const [suffix, bytes, w] = pick([['', 8, 'x'], ['', 4, 'w'], ['b', 1, 'w'], ['h', 2, 'w']] as const)
+  const r = () => pick([0, 1, 2, 3, 4, 5, 5, 31].map((k) => (k === 31 ? `${w}zr` : w + k)))
+  const at = (size: number) => `add x6, x6, #${n(16 / size) * size}\n`
+  const order = pick(['', 'a', 'l', 'al'])
+  if (n(5) === 0) {
+    const v = pick(['x', 'w']), big = v === 'x' ? 16 : 8
+    const [s, t] = [2 * n(3), 2 * n(3)]
+    return `${at(big)}${pick(['', `ldp ${v}${s}, ${v}${s + 1}, [x6]\n`])}casp${order} ${v}${s}, ${v}${s + 1}, ${v}${t}, ${v}${t + 1}, [x6]`
+  }
+  if (n(3) === 0) { const s = `${w}${n(6)}`; return `${at(bytes)}${pick(['', `ldr${suffix} ${s}, [x6]\n`])}cas${order}${suffix} ${s}, ${r()}, [x6]` }
+  const op = pick(['add', 'clr', 'eor', 'set', 'smax', 'smin', 'umax', 'umin'])
+  return at(bytes) + pick([`ld${op}${order}${suffix} ${r()}, ${r()}, [x6]`, `ld${op}${order}${suffix} ${r()}, ${r()}, [x6]`, `st${op}${pick(['', 'l'])}${suffix} ${r()}, [x6]`, `swp${order}${suffix} ${r()}, ${r()}, [x6]`])
+}
+
+function buildSource(seed: number, random = randomInstruction): { source: string; blocks: string[] } {
   const next = rng(seed)
   const special = [0n, 1n, 2n, 31n, 63n, 64n, 0x7fffffffn, 0x80000000n, 0xffffffffn, 0x100000000n, 0x7fffffffffffffffn, 0x8000000000000000n, 0xffffffffffffffffn, 0xfffffffffffffffen, 0xffffffff80000000n]
   const value = () => (next() % 3 === 0 ? special[next() % special.length] : ((BigInt(next()) << 32n) | BigInt(next())) >> BigInt(next() % 60))
@@ -79,7 +97,7 @@ function buildSource(seed: number): { source: string; blocks: string[] } {
   const blocks: string[] = []
   const constant = (r: string, v: bigint) => { lines.push(`movz ${r}, #${v & 0xffffn}`); for (let k = 1; k < 4; k++) if ((v >> BigInt(16 * k)) & 0xffffn) lines.push(`movk ${r}, #${(v >> BigInt(16 * k)) & 0xffffn}, lsl #${16 * k}`) }
   for (let b = 0; b < BLOCKS; b++) {
-    const ins = randomInstruction(next)
+    const ins = random(next)
     blocks.push(ins)
     lines.push('ldr x6, =0x20000110', 'ldr x9, =0x89abcdef71625344', 'ldr x10, =0x0123456789abcdef', 'stp x9, x10, [x6, #-16]', 'stp x10, x9, [x6]', `mov x7, #${next() % 8}`, `mov x9, #${(next() % 16) * 2 ** 28}`, 'msr nzcv, x9')
     for (let k = 0; k < 6; k++) constant(`x${k}`, value())
@@ -94,15 +112,17 @@ function buildSource(seed: number): { source: string; blocks: string[] } {
 }
 
 describe.skipIf(!hasQemu)('A64 execution matches QEMU', () => {
-  it.concurrent.each([1, 2, 3, 4, 5, 6, 7, 8])('random program %i', async (seed) => {
-    const { source, blocks } = buildSource(seed)
+  const programs = [1, 2, 3, 4, 5, 6, 7, 8].map((seed) => [seed, 'cortex-a53', randomInstruction] as const)
+  const atomics = [11, 12, 13, 14].map((seed) => [seed, 'cortex-a76', randomAtomic] as const)
+  it.concurrent.each([...programs, ...atomics])('random program %i on a %s', async (seed, cpu, random) => {
+    const { source, blocks } = buildSource(seed, random)
     const { program, errors } = assemble(source)
     expect(errors.map((e) => `${source.split('\n')[e.line - 1]}: ${e.message}`)).toEqual([])
     const dir = mkdtempSync(join(tmpdir(), 'websim-a64-'))
     const file = join(dir, 'image.bin')
     writeFileSync(file, program!.code)
     // An empty board with flat RAM from address 0. A clean exit on SIGTERM would make a timeout look like a short run.
-    const q = await promisify(execFile)('qemu-system-aarch64', ['-M', 'none', '-cpu', 'cortex-a53', '-m', '600M', '-device', `loader,file=${file},addr=${CODE_BASE},force-raw=on`, '-device', `loader,addr=${CODE_BASE},cpu-num=0`,
+    const q = await promisify(execFile)('qemu-system-aarch64', ['-M', 'none', '-cpu', cpu, '-m', '600M', '-device', `loader,file=${file},addr=${CODE_BASE},force-raw=on`, '-device', `loader,addr=${CODE_BASE},cpu-num=0`,
       '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', 'enable=on,target=native'], { encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL' })
     rmSync(dir, { recursive: true })
     const m = new Machine()

@@ -1,7 +1,7 @@
 // Regenerates tests/fixtures/encodings-a64-simd.json with GNU as and objdump.
 // Usage: node tests/generate-encodings-a64-simd.mjs   (needs aarch64-linux-gnu binutils)
 // `texts` holds [source, machine code or error]. `words` holds [machine code, disassembly], or null
-// in place of the disassembly for words that are no instruction of ARMv8.0-A.
+// in place of the disassembly for words that are no instruction of ARMv8.0-A or its atomics (ARMv8.1).
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,7 @@ const [S, O, B] = ['a.s', 'a.o', 'a.bin'].map((f) => join(dir, f))
 
 /** Assembles one instruction per line, and gives the word or the error of each. */
 function assemble(lines) {
-  const args = ['-march=armv8-a+crc', '-o', O, S]
+  const args = ['-march=armv8-a+crc+lse', '-o', O, S]
   const word = (list) => {
     writeFileSync(S, list.join('\n') + '\n')
     return spawnSync('aarch64-linux-gnu-as', args, { encoding: 'utf8', maxBuffer: 1e9 })

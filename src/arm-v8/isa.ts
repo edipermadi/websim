@@ -1,4 +1,4 @@
-/** The A64 instruction set of ARMv8.0-A in user mode: bit layouts, decoding and disassembly. Floating-point and vector arithmetic is in simd.ts. */
+/** The A64 instruction set of ARMv8.0-A in user mode, with the atomics of ARMv8.1: bit layouts, decoding and disassembly. Floating-point and vector arithmetic is in simd.ts. */
 import { CONDS, regName } from './names'
 import { LAYOUTS as VECTOR_LAYOUTS, formOf, formText, type Form } from './simd'
 
@@ -10,6 +10,16 @@ export const BARRIERS: Record<string, number> = { oshld: 1, oshst: 2, osh: 3, ns
 export const PREFETCHES: string[] = ['pld', 'pli', 'pst'].flatMap((t) => ['l1', 'l2', 'l3', ''].flatMap((l) => ['keep', 'strm'].map((p) => (l ? t + l + p : ''))))
 /** System registers by op0, op1, CRn, CRm and op2, packed as in the instruction. */
 export const SYSTEM_REGISTERS: Record<string, number> = { nzcv: 0xda10, tpidr_el0: 0xde82, tpidrro_el0: 0xde83, fpcr: 0xda20, fpsr: 0xda21 }
+
+/** What the atomic instructions do to memory, by opc. */
+export const ATOMICS = ['ldadd', 'ldclr', 'ldeor', 'ldset', 'ldsmax', 'ldsmin', 'ldumax', 'ldumin']
+export interface AtomicName { /** The name without order and size. */ base: string; acquire: boolean; release: boolean; /** Log2 of the size, or -1 if the registers tell it. */ size: number }
+/** Every name of an atomic instruction. An order and a size can follow the base: ldaddalb. */
+export const ATOMIC_NAMES = new Map<string, AtomicName>([...ATOMICS, ...ATOMICS.map((n) => n.replace('ld', 'st')), 'swp', 'cas', 'casp'].flatMap((base) =>
+  // Without a loaded value there is nothing to acquire.
+  (base.startsWith('st') ? ['', 'l'] : ['', 'a', 'l', 'al']).flatMap((order) => (base === 'casp' ? [''] : ['', 'b', 'h']).map((size): [string, AtomicName] =>
+    [base + order + size, { base, acquire: order[0] === 'a', release: order.endsWith('l'), size: ['b', 'h'].indexOf(size) }]))))
+const ordered = (base: string, acquire: number, release: number, size = 3) => `${base}${acquire ? 'a' : ''}${release ? 'l' : ''}${['b', 'h'][size] ?? ''}`
 
 /** `name:width` is a field; digits are fixed. */
 const PATTERNS = {
@@ -43,6 +53,10 @@ const PATTERNS = {
   dp3: 'sf:1 0011011 op31:3 Rm:5 o0:1 Ra:5 Rn:5 Rd:5',
   literal: 'opc:2 011000 imm19:19 Rt:5',
   pair: 'opc:2 10100 mode:2 L:1 imm7:7 Rt2:5 Rn:5 Rt:5',
+  // Before the exclusive ones, whose layout covers these.
+  casp: '0 sz:1 0010000 L:1 1 Rs:5 o0:1 11111 Rn:5 Rt:5',
+  cas: 'size:2 0010001 L:1 1 Rs:5 o0:1 11111 Rn:5 Rt:5',
+  atomic: 'size:2 111000 A:1 R:1 1 Rs:5 o3:1 opc:3 00 Rn:5 Rt:5',
   exclusive: 'size:2 001000 o2:1 L:1 o1:1 Rs:5 o0:1 Rt2:5 Rn:5 Rt:5',
   uimm: 'size:2 111001 opc:2 imm12:12 Rn:5 Rt:5',
   simm: 'size:2 111000 opc:2 0 imm9:9 mode:2 Rn:5 Rt:5',
@@ -193,6 +207,10 @@ export function decode(raw: number): Instr {
       i.mode = f.mode === 1 ? 'post' : f.mode === 3 ? 'pre' : 'offset'
       break
     }
+    case 'atomic': i.sf = f.size === 3; if (!f.o3 || !f.opc) i.op = ordered(f.o3 ? 'swp' : ATOMICS[f.opc], f.A, f.R, f.size); break
+    case 'cas': i.sf = f.size === 3; i.op = ordered('cas', f.L, f.o0, f.size); break
+    // Both pairs start at an even register.
+    case 'casp': i.sf = f.sz === 1; i.size = 2 + f.sz; if (!((f.Rs | f.Rt) & 1)) i.op = ordered('casp', f.L, f.o0); break
     case 'exclusive': {
       const name = (f.L ? 'ld' : 'st')
       const order = f.o0 ? (f.L ? 'a' : 'l') : ''
@@ -359,6 +377,11 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
     }
     case 'literal': return out(i.op, i.op === 'prfm' ? prefetch(rd) : X(rd), target())
     case 'pair': return out(i.op, X(rd), X(ra), ...memory(S(rn, true), imm, i.mode))
+    case 'atomic':
+      if (rd === 31 && !f.A && !f.o3) return out(i.op.replace('ld', 'st'), X(f.Rs), `[${S(rn, true)}]`)
+      return out(i.op, X(f.Rs), X(rd), `[${S(rn, true)}]`)
+    case 'cas': return out(i.op, X(f.Rs), X(rd), `[${S(rn, true)}]`)
+    case 'casp': return out(i.op, X(f.Rs), X(f.Rs + 1), X(rd), X(rd + 1), `[${S(rn, true)}]`)
     case 'exclusive': {
       const status = !i.load && !f.o2 ? X(f.Rs, false) : ''
       return out(i.op, status, X(rd), f.o1 ? X(ra) : '', `[${S(rn, true)}]`)

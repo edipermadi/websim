@@ -1,5 +1,7 @@
 import type { Files } from '../../arch'
 import type { Program } from '../assembler'
+import { CODE_BASE } from '../machine'
+import { decode } from '../isa'
 import { INTERNAL, libcImage } from '../libc'
 import { ADDRESSES } from '../libc/image'
 import LINK from './link.ld?raw'
@@ -19,6 +21,12 @@ function mainSource(source: string, p: Program): { text: string; entry: string }
 }
 
 const address = (n: number) => `0x${n.toString(16).padStart(8, '0')}`
+/** The Cortex-A53 has only ARMv8.0. Atomic instructions need a later CPU, which QEMU has since version 7.1. */
+function cpuFor(p: Program): string {
+  const code = new DataView(p.code.buffer, p.code.byteOffset, p.code.length)
+  return p.listing.some((e) => e.kind === 'code' && ['atomic', 'cas', 'casp'].includes(decode(code.getUint32(e.address - CODE_BASE, true)).kind)) ? 'cortex-a76' : 'cortex-a53'
+}
+
 /** Weak names give way to those of the program. start.s uses names that no program has. */
 const library = () => `// The C library of the simulator: newlib, linked to run at these addresses. Its notices are in newlib.txt.
 // system.c is the part of it that knows the board. It is here to read, and is not compiled again.
@@ -45,6 +53,6 @@ export async function qemuProject(source: string, p: Program): Promise<Files> {
     'library-data.bin': data,
     'system.c': SYSTEM,
     'newlib.txt': (await import('./newlib.txt?raw')).default,
-    Makefile: MAKEFILE.replaceAll('ENTRY', entry),
+    Makefile: MAKEFILE.replace('-cpu CPU', `-cpu ${cpuFor(p)}`).replaceAll('ENTRY', entry),
   }
 }

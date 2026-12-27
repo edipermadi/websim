@@ -1,3 +1,5 @@
+import { ATOMIC_NAMES } from './isa'
+
 export const SERVICES: [string, string][] = [
   ['svc #0', 'Linux system call, with its number in x8. 64, write: print x2 bytes from the address in x1, with x0 = 1. 93, exit: end with the code in x0'],
   ['svc #1', 'Print the character in x0'], ['svc #2', 'Print x0 as a signed integer'], ['svc #3', 'Print the zero-terminated string at x0'], ['svc #4', 'Print x0 in hexadecimal'],
@@ -59,6 +61,11 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'ldxr, ldxrb, ldxrh, ldxp': 'Load and watch the address, to change it in one step', 'stxr, stxrb, stxrh, stxp': 'Store if nothing touched the watched address; the first register becomes 0 on success, 1 on failure',
     'ldaxr, ldaxrb, ldaxrh, ldaxp': 'Load exclusive, before all later accesses', 'stlxr, stlxrb, stlxrh, stlxp': 'Store exclusive, after all earlier accesses', 'ldar, ldarb, ldarh': 'Load, before all later accesses', 'stlr, stlrb, stlrh': 'Store, after all earlier accesses',
     clrex: 'Stop watching the address', 'dmb, dsb': 'Order memory accesses; no effect here', isb: 'Fetch the next instructions again; no effect here',
+  } },
+  { title: 'Atomic access', entries: {
+    ldadd: 'Add to memory in one step, and load the old value', ldset: 'Set bits in memory in one step, and load the old value', ldclr: 'Clear bits in memory in one step, and load the old value', ldeor: 'Flip bits in memory in one step, and load the old value',
+    'ldsmax, ldumax': 'Keep the larger of memory and a register, signed or unsigned, and load the old value', 'ldsmin, ldumin': 'Keep the smaller of memory and a register, signed or unsigned, and load the old value',
+    'stadd, stset, stclr, steor, stsmax, stumax, stsmin, stumin': 'The same without loading the old value', swp: 'Swap a register with memory in one step', cas: 'Store if memory still holds the expected value; the first register becomes what was there', casp: 'The same for two registers at once',
   } },
   { title: 'Branches', entries: {
     b: 'Branch', 'b.cond': 'Branch if the condition is true, for example b.eq', bl: 'Call a function: branch, and put the return address in x30', blr: 'Call the function whose address is in a register', br: 'Branch to the address in a register', ret: 'Return to the address in x30',
@@ -122,12 +129,17 @@ const names = (groups: typeof GROUPS) => new Map(groups.flatMap((g) => Object.en
 const ALL = names(GROUPS)
 const VECTOR = names(VECTOR_GROUPS)
 /** Whether general registers have an instruction of this name. */
-export const isInteger = (name: string): boolean => ALL.has(name)
+export const isInteger = (name: string): boolean => ALL.has(name) || ATOMIC_NAMES.has(name)
 /** What an instruction does, by the name that is shown. `vector` is for floating-point and vector registers. */
 export function describeOp(name: string, vector = false): string {
   if (vector) {
     const upper = VECTOR.get(name.replace(/2$/, ''))
     return VECTOR.get(name) ?? (upper ? `${upper}. The 2 stands for the upper half of the narrow register` : 'Not an A64 instruction that this simulator knows')
+  }
+  const atomic = ATOMIC_NAMES.get(name)
+  if (atomic) {
+    const { base, acquire, release, size } = atomic
+    return `${ALL.get(base)}${size < 0 ? '' : `, for a ${['byte', 'halfword'][size]}`}${acquire && release ? '. In order with all other accesses' : acquire ? '. Before all later accesses' : release ? '. After all earlier accesses' : ''}`
   }
   return ALL.get(/^b\.../.test(name) ? 'b.cond' : name) ?? 'Not an A64 instruction that this simulator knows'
 }

@@ -77,13 +77,13 @@ describe('A64', () => {
       const back = build(t)
       // Unused fields and unpredictable register choices have no text of their own.
       if (back.startsWith('error')) { expect(back, `${t} (${raw.toString(16)})`).toMatch(/two ways|cannot load two|cannot use x\d+ as data|not used for|too far away|cannot use [xw]?(zr|sp)|Negative|tpidrro/); continue }
-      if (i.kind === 'exclusive' || i.op === 'smulh' || i.op === 'umulh') continue
+      if (i.kind === 'exclusive' || i.kind === 'casp' || i.op === 'smulh' || i.op === 'umulh') continue
       expect(text(word(back)), raw.toString(16)).toBe(t)
     }
     expect(known).toBeGreaterThan(10000)
   }, 20000)
   it('leaves other instruction sets and extensions alone', () => {
-    // fadd h0, h1, h2; aese v0.16b, v1.16b; ldadd x0, x1, [x2]; cas x0, x1, [x2]; eret; sha1h; sdot.
-    for (const raw of [0x1ee22820, 0x4e284820, 0xf8200041, 0xc8a07c41, 0xd69f03e0, 0x5e280820, 0x4e829420, 0xffffffff]) expect(decode(raw).kind, raw.toString(16)).toBe('illegal')
+    // fadd h0, h1, h2; aese v0.16b, v1.16b; ldapr x0, [x1]; casp with an odd register; eret; sha1h; sdot.
+    for (const raw of [0x1ee22820, 0x4e284820, 0xf8bfc020, 0x48217c82, 0xd69f03e0, 0x5e280820, 0x4e829420, 0xffffffff]) expect(decode(raw).kind, raw.toString(16)).toBe('illegal')
   })
 })

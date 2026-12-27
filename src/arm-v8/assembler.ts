@@ -1,7 +1,7 @@
 import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, evaluate64, splitOperands, type ExprEnv } from '../core/expr'
 import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
-import { BARRIERS, CONDS, EXTENDS, HINTS, PREFETCHES, SHIFTS, SYSTEM_REGISTERS, encodeBitmask, movable } from './isa'
+import { ATOMICS, ATOMIC_NAMES, BARRIERS, CONDS, EXTENDS, HINTS, PREFETCHES, SHIFTS, SYSTEM_REGISTERS, encodeBitmask, movable } from './isa'
 import { BY_NAME, encodeSimd, isVectorOperand, scalarRegister } from './simd'
 import { libcAddress } from './libc'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
@@ -69,7 +69,7 @@ const B_COND = new Set([...CONDS, 'hs', 'lo'].flatMap((c) => (c === 'al' || c ==
 /** Every name that can start an instruction on general registers. */
 export const INTEGER_MNEMONICS = new Set([
   ...[ADD, LOGIC, CARRY, SELECT, SELECT_ONE, SELECT_NONE, TWO, ONE, ACCUMULATE, LONG, LONG_SHORT, FIELD, RAW_FIELD, EXTEND, WIDE, MEMORY, PAIR, EXCEPTION, BRANCH_REG].flatMap((t) => Object.keys(t)),
-  ...CRC, ...SMALL.keys(), ...EXCLUSIVES.keys(), ...B_COND, ...HINTS, ...SHIFTS,
+  ...CRC, ...SMALL.keys(), ...EXCLUSIVES.keys(), ...ATOMIC_NAMES.keys(), ...B_COND, ...HINTS, ...SHIFTS,
   ...'cmp cmn neg negs tst mvn mov ngc ngcs mul mneg smulh umulh uxtw bfc extr ccmp ccmn adr adrp b bl cbz cbnz tbz tbnz prfm prfum hint dmb dsb isb clrex mrs msr'.split(' '),
 ])
 /** Every name that can start an instruction. */
@@ -369,6 +369,27 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
     if (status && s !== 31 && (s === t.n || s === t2?.n || s === a.rn.n)) fail(`${op} needs a status register that is not used for the data or the address`)
     if (l && t2 && t.n === t2.n) fail(`${op} cannot load two values into ${t.text}`)
     return word((small >= 0 ? small : t.sf ? 3 : 2) << 30, 0x08000000, o2 << 23, l << 22, o1 << 21, s << 16, o0 << 15, (t2?.n ?? 31) << 10, a.rn.n << 5, t.n)
+  }
+  const atomic = ATOMIC_NAMES.get(op)
+  if (atomic) {
+    const { base, acquire, release, size } = atomic
+    const pair = base === 'casp', store = base.startsWith('st')
+    const n = pair ? 4 : store ? 1 : 2
+    count(n + 1, n + 1, pair ? 'xs, xs+1, xt, xt+1, [xn]' : store ? 'xs, [xn]' : 'xs, xt, [xn]')
+    const regs = Array.from({ length: n }, (_, k) => gp(k))
+    const sf = same(...regs)
+    if (size >= 0) wide(regs[0], false)
+    const a = address(n)
+    if (a.rm || a.mode !== 'offset' || (a.offset !== undefined && number(a.offset) !== 0n)) fail(`${op} takes an address without an offset, such as [x1]`)
+    const s = regs[0].n, rn = a.rn.n << 5
+    if (pair) {
+      const [s1, s2, t1, t2] = regs
+      for (const [r, next] of [[s1, s2], [t1, t2]]) if (r.n & 1 || next.n !== r.n + 1) fail(`${op} needs pairs that start at an even register, such as x0, x1. Not ${r.text}, ${next.text}`)
+      return word(+sf << 30, 0x08207c00, +acquire << 22, s << 16, +release << 15, rn, t1.n)
+    }
+    const bits = (size >= 0 ? size : sf ? 3 : 2) << 30
+    if (base === 'cas') return word(bits, 0x08a07c00, +acquire << 22, s << 16, +release << 15, rn, regs[1].n)
+    return word(bits, 0x38200000, +acquire << 23, +release << 22, s << 16, base === 'swp' ? 0x8000 : ATOMICS.indexOf(base.replace('st', 'ld')) << 12, rn, store ? 31 : regs[1].n)
   }
   if (op in MEMORY || SMALL.has(op)) {
     count(2, 3, 'xt, [xn, #offset]')

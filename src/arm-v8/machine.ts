@@ -2,7 +2,7 @@ import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
 import { Uart, UART_STATE } from '../core/uart'
 import { formatFloat } from '../core/vfp'
-import { decode, systemRegister, type Instr } from './isa'
+import { ATOMICS, decode, systemRegister, type Instr } from './isa'
 import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, libcAddress, libcImage, libcName } from './libc'
 import { VectorUnit, type Host } from './vector-unit'
 
@@ -220,13 +220,18 @@ export class Machine implements CoreMachine, Host {
       this.output += this.uart.write(a, Number(value & M32))
       return
     }
+    this.checkWrite(address, size)
+    const o = a - RAM_BASE
+    this.writes = [{ address: a, old: this.ram.slice(o, o + size) }]
+    for (let k = 0; k < size; k++) this.ram[o + k] = Number((value >> BigInt(8 * k)) & 0xffn)
+  }
+
+  private checkWrite(address: bigint, size: number): void {
+    const a = Number(address)
     if (a < RAM_BASE || a + size > RAM_BASE + this.ram.length) {
       const code = a >= CODE_BASE && a < CODE_BASE + this.code.length
       throw new Fault(`Data abort: ${code ? `${at(address)} is in the program, which is read-only` : `nothing is mapped at ${at(address)}`}`)
     }
-    const o = a - RAM_BASE
-    this.writes = [{ address: a, old: this.ram.slice(o, o + size) }]
-    for (let k = 0; k < size; k++) this.ram[o + k] = Number((value >> BigInt(8 * k)) & 0xffn)
   }
 
   /** Keeps the state of the serial port before it changes, for undo. */
@@ -385,6 +390,8 @@ export class Machine implements CoreMachine, Host {
         return
       }
       case 'exclusive': this.exclusive(i); return
+      case 'atomic': this.atomic(i); return
+      case 'cas': case 'casp': this.compareAndSwap(i); return
       case 'vector': {
         const form = i.form!
         if (form.shape === 'multi' || form.shape === 'single' || form.shape === 'replicate') this.structure(i)
@@ -467,11 +474,54 @@ export class Machine implements CoreMachine, Host {
     return BigInt.asUintN(bits, i.f.o0 ? c - a * b : c + a * b)
   }
 
+  private checkAligned(i: Instr, address: bigint, size: number): void {
+    if (address % BigInt(size)) throw new Fault(`Alignment fault: ${i.op} needs an address that is a multiple of ${size}, but got ${at(address)}`)
+  }
+
+  /** ldadd and its relatives, and swp. */
+  private atomic(i: Instr): void {
+    const { f } = i
+    const address = this.base(i.rn)
+    const size = 1 << i.size, bits = 8 * size
+    this.checkAligned(i, address, size)
+    const old = this.read(address, size)
+    const v = BigInt.asUintN(bits, this.get(f.Rs, true))
+    const less = f.opc & 2 ? old < v : BigInt.asIntN(bits, old) < BigInt.asIntN(bits, v)
+    const change = (): bigint => {
+      switch (f.o3 ? 'swp' : ATOMICS[f.opc]) {
+        case 'swp': return v
+        case 'ldadd': return BigInt.asUintN(bits, old + v)
+        case 'ldclr': return old & ~v
+        case 'ldeor': return old ^ v
+        case 'ldset': return old | v
+        case 'ldsmax': case 'ldumax': return less ? v : old
+        default: return less ? old : v
+      }
+    }
+    this.write(address, size, change())
+    this.set(i.rd, i.sf, old)
+  }
+
+  /** cas and casp. */
+  private compareAndSwap(i: Instr): void {
+    const { f, sf } = i
+    const address = this.base(i.rn)
+    const pair = i.kind === 'casp', one = 1 << i.size
+    const size = pair ? 2 * one : one, half = BigInt(8 * one)
+    this.checkAligned(i, address, size)
+    const old = this.read(address, size)
+    const from = (n: number) => BigInt.asUintN(8 * one, this.get(n, true)) | (pair ? BigInt.asUintN(8 * one, this.get(n + 1, true)) << half : 0n)
+    // The memory must be writable even if nothing is stored.
+    if (from(f.Rs) === old) this.write(address, size, from(i.rd)); else this.checkWrite(address, size)
+    this.set(f.Rs, sf, BigInt.asUintN(8 * one, old))
+    if (pair) this.set(f.Rs + 1, sf, old >> half)
+  }
+
   private exclusive(i: Instr): void {
     const { f } = i
     const address = this.base(i.rn)
     const size = (1 << i.size) << f.o1
-    if (address % BigInt(size)) throw new Fault(`Alignment fault: ${i.op} needs an address that is a multiple of ${size}, but got ${at(address)}`)
+    this.checkAligned(i, address, size)
     const half = BigInt(8 << i.size)
     if (i.load) {
       const v = this.read(address, size)

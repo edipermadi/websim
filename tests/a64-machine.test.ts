@@ -112,6 +112,32 @@ describe('A64 machine', () => {
     expect(slow.executed).toBeGreaterThan(1000)
     expect([...fast.vectors.d]).toEqual([...slow.vectors.d])
   })
+  it('faults before an atomic instruction changes anything, and steps back over one', () => {
+    const setup = 'ldr x6, =d\nldr x7, =rodata\nmov x0, #1\nmov x1, #2\nmov x2, #3\nmov x3, #4\n'
+    const end = '\nret\nrodata: .xword 9, 9\n.data\n.balign 16\nd: .xword 1, 2, 3'
+    const state = (m: Machine) => JSON.stringify([[...m.r], m.nzcv, m.pc, [...m.ram.subarray(0, 32)]])
+    // x0 differs from the 9 in the program, so cas and casp would store nothing there. They need a writable address all the same.
+    for (const [ins, why] of [
+      ['ldadd x0, x2, [x7]', /read-only/], ['swp x0, x2, [x7]', /read-only/], ['cas x0, x2, [x7]', /read-only/], ['casp x0, x1, x2, x3, [x7]', /read-only|multiple of 16/], ['stadd x0, [x7]', /read-only/],
+      ['add x6, x6, #4\nldadd x0, x2, [x6]', /Alignment fault: ldadd needs .* multiple of 8/], ['add x6, x6, #1\nswpalh w0, w2, [x6]', /multiple of 2/], ['add x6, x6, #8\ncasp x0, x1, x2, x3, [x6]', /multiple of 16/], ['add x6, x6, #4\ncasp w0, w1, w2, w3, [x6]', /multiple of 8/],
+      ['ldadd x0, x2, [x3]', /./],
+    ] as const) {
+      const m = load(setup + ins + end)
+      let before = state(m)
+      while (!m.stopped) { before = state(m); m.step() }
+      expect(m.stopped.message, ins).toMatch(why)
+      expect(state(m), ins).toBe(before)
+    }
+    // Success and failure of a comparison, and bytes, which need no alignment.
+    for (const ins of ['casp x0, x1, x2, x3, [x6]', 'casp x2, x3, x0, x1, [x6]', 'cas x0, x3, [x6]', 'cas x3, x0, [x6]', 'swp x2, x2, [x6]', 'add x6, x6, #1\nldaddalb w3, w0, [x6]']) {
+      const m = load(setup + ins + end)
+      const states: string[] = []
+      do states.push(state(m)); while (m.step())
+      expect(m.stopped?.message, ins).toMatch(/^Program returned/)
+      while (m.undo()) expect(state(m), ins).toBe(states[m.executed])
+      expect(m.executed).toBe(0)
+    }
+  })
   it('faults before a vector load or store changes anything', () => {
     const m = run('ldr x1, =0x2000fff8\nmovi v0.16b, #7\nst1 {v0.16b}, [x1], #16')
     expect(m.stopped?.message).toMatch(/Data abort: nothing is mapped/)

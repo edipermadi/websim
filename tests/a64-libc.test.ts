@@ -154,6 +154,8 @@ describe('A64 project for QEMU', () => {
     ['services that keep registers', `fmov s1, #3\nmov x1, #1\nmov x9, #9\nmov x30, #30\nldr x0, =-9223372036854775808\nsvc #2\nsvc #4\nldr d0, =0x3fb999999999999a\nsvc #6\nfdiv s0, s0, s1\nldr s0, =0x3dcccccd\nsvc #5\nadd x0, x1, x9\nadd x0, x0, x30\nfcvtzs x1, s1\nadd x0, x0, x1\nsvc #2${EXIT}`, ''],
     ['printf in many ways', `${IN}ldr x0, =f\nldr x1, =s\nldr x2, =0x9abcdef012345678\nldr d0, =0x400921fb54442d18\nbl printf\nldr x0, =p\nldr x1, =s\nldr x2, =printf\nmov x3, sp\nbl printf\nmov x0, #9${OUT}.data\nf: .asciz "%s %.10f %ld|\\n"\ns: .asciz "naïve"\np: .asciz "%p %p %p"`, ''],
     ['services after printf', `ldr x0, =f\nmov w1, #1\nbl printf\nmov x0, #-5\nsvc #2\nldr x0, =f\nmov w1, #2\nbl printf\nmov x0, #0${EXIT}.data\nf: .asciz "<%d>\\n"`, ''],
+    ['checksums and atomics', `mov w0, #-1\nmov w1, #65\ncrc32b w0, w0, w1\nsvc #2\nldr x1, =n\nmov w2, #3\nldaddal w2, w0, [x1]\nsvc #2\nldr x0, [x1]\nsvc #2\nmov x0, #0${EXIT}.data\nn: .word 4, 0`, ''],
+    ['checksums on a CPU without atomics', `mov w0, #-1\nmov w1, #65\ncrc32cb w0, w0, w1\nsvc #2\nmov x0, #0${EXIT}`, ''],
     ['sorting', SORT, ''],
     ['heap', `${IN}mov x0, #3000\nbl malloc\nmov x19, x0\nmov w1, #0\nmov x2, #3000\nbl memset\nldr x1, =s\nadd x0, x19, #1\nbl strcpy\nadd x0, x19, #1\nbl puts\nldr x0, =f\nmov x1, x19\nbl printf\nmov x0, x19\nbl free\nmov x0, #0${OUT}.data\ns: .asciz "unaligned"\nf: .asciz "%p\\n"`, ''],
     ['its own puts', `bl puts\nmov x0, #0${EXIT}puts: mov x0, #'!'\nsvc #1\nret`, ''],

@@ -545,6 +545,93 @@ signs:  .ascii  "+-*"
 `,
   },
   {
+    id: 'atomics', title: 'Atomic instructions', output: 'tickets 100 101 102\nlock free 1, again 0\nhighest 42\n',
+    source: `// Changes memory in one step, so that other cores cannot get in between.
+// These instructions came with ARMv8.1. GNU as needs the next line for them.
+        .arch   armv8.1-a
+
+        .text
+        .global _start
+_start:
+        // ldadd gives each caller another number
+        ldr     x0, =tickets
+        svc     #3
+        mov     x20, #3
+1:
+        ldr     x1, =counter
+        mov     x2, #1
+        ldadd   x2, x0, [x1]            // x0 is the old value
+        svc     #2
+        subs    x20, x20, #1
+        mov     x0, #' '
+        mov     x3, #'\\n'
+        csel    x0, x0, x3, ne
+        svc     #1
+        b.ne    1b
+
+        // swp takes a lock: whoever gets 0 back has it
+        ldr     x0, =free
+        svc     #3
+        bl      try_lock
+        svc     #2
+        ldr     x0, =again
+        svc     #3
+        bl      try_lock
+        svc     #2
+
+        // cas can do anything: here, keep the largest number below 50
+        ldr     x4, =highest
+        mov     x5, #0
+2:
+        mul     x6, x5, x5
+        add     x6, x6, x5              // 0, 2, 6, 12, 20, 30, 42, 56
+        cmp     x6, #50
+        b.hs    4f
+        ldr     x7, [x4]                // what we expect
+3:
+        cmp     x6, x7
+        b.ls    5f                      // not larger
+        mov     x8, x7
+        cas     x7, x6, [x4]            // x7 becomes what was there
+        cmp     x7, x8
+        b.ne    3b                      // changed meanwhile: try again
+5:
+        add     x5, x5, #1
+        b       2b
+4:
+        ldr     x0, =largest
+        svc     #3
+        ldr     x0, [x4]
+        svc     #2
+        mov     x0, #'\\n'
+        svc     #1
+
+        mov     x0, #0
+        mov     x8, #93                 // exit
+        svc     #0
+
+// x0 = 1 if the lock was free and is now ours, else 0
+try_lock:
+        ldr     x1, =lock
+        mov     w2, #1
+        swpa    w2, w0, [x1]
+        eor     w0, w0, #1
+        ret
+
+        .section .rodata
+tickets: .asciz "tickets "
+free:   .asciz  "lock free "
+again:  .asciz  ", again "
+largest: .asciz "\\nhighest "
+
+        .data
+        .balign 8
+counter: .xword 100
+highest: .xword 0
+lock:   .word   0
+`,
+  },
+  {
     id: 'float', title: 'Floating point: mean and deviation', output: 'mean 5\ndeviation 2\n',
     source: `// The mean and standard deviation of eight numbers, in double precision.
 // Choose "Floating point and vectors" above the registers to watch d0-d31.
