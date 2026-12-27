@@ -89,6 +89,8 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   inLibrary?(address: number): boolean
   /** The instruction that called the library. */
   libraryCaller?(): number
+  /** Compares the program in two instruction sets. */
+  compare?: Component
   /** The program as a project that runs outside this page. */
   project?: { label: string; title: string; name: string; files(source: string, program: P): Record<string, string> }
   /** A register to watch or edit, by any of its names; null if there is none. */

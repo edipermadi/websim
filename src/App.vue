@@ -31,7 +31,7 @@ const sizes = computed(() => {
   return { '--left': left && `${left}fr`, '--right': left && `${1 - left}fr`, '--output': output && 1 - output, '--top': top }
 })
 
-const TABS = ['Machine code', 'Memory', 'Stack', 'Watch', 'Reference'] as const
+const TABS = (['Machine code', 'Compare', 'Memory', 'Stack', 'Watch', 'Reference'] as const).filter((t) => t !== 'Compare' || arch.compare)
 const tab = ref<(typeof TABS)[number]>('Machine code')
 const ready = ref(false)
 const shareLabel = ref('Share')
@@ -178,6 +178,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
         <div role="tabpanel" class="tabpanel">
           <DisassemblyView v-if="tab === 'Machine code'" />
+          <component :is="arch.compare" v-else-if="tab === 'Compare'" />
           <MemoryView v-else-if="tab === 'Memory'" />
           <StackView v-else-if="tab === 'Stack'" />
           <WatchView v-else-if="tab === 'Watch'" />

@@ -96,30 +96,60 @@ function chooseProfile(statements: Statement[], errors: Diagnostic[]): Profile {
   return named ?? (armCode ? 'a' : 'm')
 }
 
+/** Assembles all code for one state, to compare them. Statements on some lines can be left out. */
+export interface Conversion { arm: boolean; without: Set<number> }
+
+/** Instructions after which an IT block ends. */
+const leaves = (st: Statement) => ['b', 'bl', 'bx', 'blx', 'tbb', 'tbh'].includes(st.mnemonic!.base) || /\bpc\b/i.test(st.args)
+/** Gives conditional ARM instructions the IT blocks that they need in Thumb code. A plain b has its own condition there. */
+function addIT(statements: Statement[], wasArm: Set<Statement>): Statement[] {
+  const needs = (st?: Statement) => !!st?.mnemonic && wasArm.has(st) && st.mnemonic.cond !== 14 && st.mnemonic.base !== 'b'
+  const out: Statement[] = []
+  for (let k = 0; k < statements.length;) {
+    const first = statements[k]
+    if (!needs(first)) { if (!(wasArm.has(first) && /^it[te]{0,3}$/.test(first.op))) out.push(first); else if (first.labels.length) out.push({ ...first, op: '', args: '' }); k++; continue }
+    const { cond } = first.mnemonic!
+    const block = [first]
+    while (block.length < 4 && !leaves(block.at(-1)!)) {
+      const next = statements[k + block.length]
+      if (!needs(next) || next.labels.length || next.mnemonic!.cond >> 1 !== cond >> 1) break
+      block.push(next)
+    }
+    const pattern = block.slice(1).map((st) => (st.mnemonic!.cond === cond ? 't' : 'e')).join('')
+    out.push({ line: first.line, note: first.note, labels: first.labels, op: `it${pattern}`, args: COND_NAMES[cond], size: 0, arm: false }, { ...first, labels: [] }, ...block.slice(1))
+    k += block.length
+  }
+  return out
+}
+
 /** `library`: whether names that are not defined can be functions of the C library. */
-export function assemble(source: string, library = true): AssembleResult {
+export function assemble(source: string, library = true, as?: Conversion): AssembleResult {
   const errors: Diagnostic[] = []
-  const statements: Statement[] = parseSource(source, errors, startsComment, { isRegister: (t) => regNumber(t) >= 0 || /^([sd]([12]?\d|3[01])|q(\d|1[0-5]))$/i.test(t), braces: true }).map((st) => ({ ...st, size: 0, arm: false }))
+  let statements: Statement[] = parseSource(source, errors, startsComment, { isRegister: (t) => regNumber(t) >= 0 || /^([sd]([12]?\d|3[01])|q(\d|1[0-5]))$/i.test(t), braces: true }).map((st) => ({ ...st, size: 0, arm: false }))
   const equs = new Map<string, { expr: string; st: Statement }>()
   const functions = new Set<string>()
   const defined = new Map<string, number>()
 
-  const profile = chooseProfile(statements, errors)
+  const profile = as ? 'a' : chooseProfile(statements, errors)
   const fpu = chooseFpu(statements, profile, errors)
   const { dsp, fpv5 } = chooseExtensions(statements, profile, fpu)
   /** Which labels name ARM code, to catch calls that would need a state change. */
   const armLabels = new Map<string, boolean>()
   // Like GNU as, an ARMv7-A target starts in ARM state when the source names its CPU.
-  let arm = profile === 'a' && statements.some((st) => st.op === '.cpu' || st.op === '.arch')
+  let arm = (as ? chooseProfile(statements, []) : profile) === 'a' && statements.some((st) => st.op === '.cpu' || st.op === '.arch')
+
+  const wasArm = new Set<Statement>()
 
   // Static facts that do not depend on layout.
   let pendingFunc = false
   for (const st of statements) {
     arm = stateAfter(st, arm)
-    st.arm = arm
+    st.arm = as?.arm ?? arm
+    if (arm) wasArm.add(st)
+    if (as?.without.has(st.line)) st.op = st.args = ''
     for (const l of st.labels) {
       if (/^\d+$/.test(l)) continue
-      armLabels.set(l, arm)
+      armLabels.set(l, st.arm)
       if (defined.has(l)) errors.push(errorAt(st, `Label "${l}" is already defined on line ${defined.get(l)}`))
       else defined.set(l, st.line)
       if (regNumber(l) >= 0) errors.push(errorAt(st, `"${l}" is a register name and cannot be a label`))
@@ -142,6 +172,7 @@ export function assemble(source: string, library = true): AssembleResult {
     }
   }
   if (errors.length) return { program: null, errors }
+  if (as && !as.arm) statements = addIT(statements, wasArm)
 
   /** The functions of the C library that the program uses. */
   const imported = new Map<string, number>()
@@ -312,7 +343,9 @@ export function assemble(source: string, library = true): AssembleResult {
         for (let k = 1; k < pattern.length; k++) mask |= (pattern[k] === 't' ? cond & 1 : (cond & 1) ^ 1) << (4 - k)
         halves = [0xbf00 | (cond << 4) | mask | (1 << (4 - pattern.length))]
       } else {
-        const m = callLibrary(st, st.mnemonic!)
+        let m = callLibrary(st, st.mnemonic!)
+        // With only one state left, no call switches it.
+        if (as && m.base === 'blx' && armLabels.has(st.operands![0])) m = { ...m, base: 'bl' }
         const inIT = itConds.length > 0
         checkState(st, m)
         if (inIT) {
@@ -349,10 +382,12 @@ export function assemble(source: string, library = true): AssembleResult {
       for (const h of halves) emit(h, 2)
     }
 
-    for (const st of statements) {
+    for (const [index, st] of statements.entries()) {
       if (st.op === '.end') break
       armState = st.arm
       const isCode = st.op !== '' && st.op[0] !== '.'
+      // Data in Thumb code can end where no ARM instruction can start.
+      if (as?.arm && section === 'text' && here() % 4 && /^[^.]/.test(statements.slice(index).find((x) => x.op)?.op ?? '')) while (here() % 4) emit(0, 1)
       for (const l of st.labels) {
         if (/^\d+$/.test(l)) newLocals.set(l, [...(newLocals.get(l) ?? []), here()])
         else newSymbols.set(l, here())

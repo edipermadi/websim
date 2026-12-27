@@ -1,6 +1,7 @@
 import type { Arch, Row } from './arch'
 import { ARM_HELP } from './arm-help'
 import { assembly } from './assembly-language'
+import CompareView from './components/CompareView.vue'
 import InstructionInspector from './components/InstructionInspector.vue'
 import ReferenceView from './components/ReferenceView.vue'
 import RegisterPanel from './components/RegisterPanel.vue'
@@ -71,6 +72,7 @@ export const ARM_V7: Arch<Machine, Program> = {
   },
   inLibrary: (address) => machine.inLibrary(address),
   project: { label: 'QEMU', title: 'Downloads your program as a project for QEMU: unpack it and type make run', name: 'qemu-program', files: qemuProject },
+  compare: CompareView,
   libraryCaller: () => machine.libraryCall.from,
   register(name) {
     const n = regNumber(name)

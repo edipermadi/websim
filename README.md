@@ -38,6 +38,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - On ARM v7, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
 - Panes can be resized with the dividers between them; the page remembers it, and "Reset layout" undoes it
+- On ARM v7, the program as ARM and as Thumb-2 code side by side, line by line, with the size of both
 - Bit-by-bit view of the next instruction, plus machine code, memory and stack views; memory shows as bytes, halfwords, words or doublewords, in hex, signed, unsigned or as floats
 - Share a program as a link; the code stays in the URL fragment
 
