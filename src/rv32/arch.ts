@@ -52,7 +52,7 @@ export const RV32: Arch<Machine, Program> = {
   register(name) {
     const n = regNumber(name)
     // x0 is always 0.
-    return n > 0 ? { read: () => machine.r[n], size: 4 } : null
+    return n > 0 ? { read: () => machine.r[n], write: (v) => { machine.r[n] = Number(v) }, size: 4 } : null
   },
   emptyStack: 'The stack is empty. A function makes room by subtracting from sp, then stores registers with sw.',
   registers: RegisterPanel,

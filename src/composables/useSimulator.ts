@@ -1,7 +1,8 @@
 import { computed, ref, shallowRef } from 'vue'
-import type { Arch, CoreMachine, CoreProgram, Row } from '../arch'
+import type { Arch, CoreMachine, CoreProgram, Place, Row } from '../arch'
 import { hex } from '../core/bits'
 import type { Diagnostic } from '../core/source'
+import { createEdits, parseValue } from '../edits'
 import { changedWatch, resolveWatch, watchHex, type Watch, type WatchSpec } from '../watch'
 import { exerciseFromHash, programFromHash, programHash } from '../share'
 
@@ -38,6 +39,8 @@ const watches = ref<WatchSpec[]>([])
 const watched = shallowRef<(Watch | string)[]>([])
 /** Their values before the last command, to show what changed. */
 const watchedBefore = shallowRef<(number | bigint | null)[]>([])
+
+const edits = createEdits(() => machine)
 
 let frame = 0
 let debounce = 0
@@ -85,6 +88,7 @@ function reset(): void {
   pause()
   if (!program.value) return
   arch.load(program.value)
+  edits.clear()
   notice.value = ''
   syncBreakpoints()
   watched.value = watches.value.map(resolve)
@@ -108,7 +112,7 @@ function syncBreakpoints(): void {
   }
 }
 
-const resolve = (spec: WatchSpec): Watch | string => resolveWatch(spec, machine, program.value!, arch.register)
+const resolve = (spec: WatchSpec): Watch | string => resolveWatch(spec, machine, program.value!, arch)
 
 /** Adds a watch. Returns what is wrong with it, or ''. */
 function addWatch(spec: WatchSpec): string {
@@ -143,8 +147,24 @@ function back(): void {
   if (running.value) return
   snapshot()
   notice.value = ''
-  machine.undo()
+  edits.undo()
   refresh()
+}
+
+/** Whether registers and memory can be changed now. */
+const canEdit = computed(() => { void tick.value; return !running.value && program.value !== null && !finished() })
+const canUndo = computed(() => { void tick.value; return !running.value && edits.canUndo() })
+
+/** Changes a register or memory by hand. Returns what is wrong with the value, or ''. */
+function edit(place: Place, text: string): string {
+  if (!canEdit.value || !place.write) return 'This cannot be changed now.'
+  const v = parseValue(text, place.size)
+  if (v === null) return `Enter a number of at most ${place.size} byte${place.size > 1 ? 's' : ''}, in decimal or as 0x and hex digits.`
+  snapshot()
+  notice.value = ''
+  if (v !== BigInt(place.read())) edits.write(place, v)
+  refresh()
+  return ''
 }
 
 function stepOver(): void {
@@ -261,6 +281,6 @@ export function useArch<M extends CoreMachine, P extends CoreProgram>(a: Arch<M,
 /** The one simulator of the page. Views for a single CPU name its machine type. */
 export const useSimulator = <M extends CoreMachine = CoreMachine>() => ({
   arch, machine: machine as M, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
-  watches, watched, watchedBefore, addWatch, removeWatch,
+  watches, watched, watchedBefore, addWatch, removeWatch, canEdit, canUndo, edit,
   init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

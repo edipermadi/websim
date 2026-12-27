@@ -10,7 +10,7 @@ import { SPEEDS, useSimulator } from './composables/useSimulator'
 import { sendToExercise } from './learn/handoff'
 
 const sim = useSimulator()
-const { arch, machine, tick, running, status, speed, program, source, exercise } = sim
+const { arch, machine, tick, running, status, speed, program, source, exercise, canUndo } = sim
 
 const { examples } = arch
 
@@ -23,7 +23,6 @@ const consoleBox = ref<HTMLElement>()
 
 const output = computed(() => { void tick.value; return machine.output.slice(-20000) })
 const executed = computed(() => { void tick.value; return machine.executed.toLocaleString('en') })
-const canUndo = computed(() => { void tick.value; return !running.value && machine.canUndo })
 const canStep = computed(() => {
   void tick.value
   return !running.value && program.value !== null && (!machine.stopped || machine.stopped.kind === 'breakpoint')

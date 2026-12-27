@@ -31,6 +31,7 @@ The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/bo
 - Executes the encoded machine code, not the source text
 - Run at several speeds, step, step over, **step back** (up to 20,000 instructions), breakpoints, and watches that pause when a register or a place in memory changes
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
+- Registers and memory can be edited while a program is paused, and step back undoes that too
 - Bit-by-bit view of the next instruction, plus machine code, memory and stack views
 - Share a program as a link; the code stays in the URL fragment
 

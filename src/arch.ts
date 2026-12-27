@@ -17,7 +17,8 @@ export interface CoreMachine {
   readonly canUndo: boolean
   readonly executed: number
   readonly output: string
-  readonly stopped: StopReason | null
+  stopped: StopReason | null
+  readonly ram: Uint8Array
   readonly lastWrites: MemWrite[]
   /** Executes one instruction. Returns false once the machine has stopped. */
   step(): boolean
@@ -26,8 +27,14 @@ export interface CoreMachine {
   peek(address: number): number | null
 }
 
-/** A value that can be looked at again and again. */
-export interface Readable { read(): number | bigint; /** In bytes. */ size: number }
+/** A register or a piece of memory. */
+export interface Place {
+  read(): number | bigint
+  /** Missing if it cannot be changed. The value is not negative. */
+  write?(value: bigint): void
+  /** In bytes. */
+  size: number
+}
 
 export interface CoreProgram {
   code: Uint8Array
@@ -73,8 +80,8 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   rows(program: P): Row[]
   /** If the next instruction is a call, the address it returns to. */
   callReturn(): number | null
-  /** A register that can be watched, by any of its names; null if there is none. */
-  register(name: string): Readable | null
+  /** A register to watch or edit, by any of its names; null if there is none. */
+  register(name: string): Place | null
   /** Names special values on the stack. */
   hint?(value: number): string
   emptyStack: string

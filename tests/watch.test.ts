@@ -10,7 +10,7 @@ function changes(arch: Arch, source: string, text: string, size = 4): string[] {
   const { program, errors } = arch.assemble(source)
   expect(errors).toEqual([])
   arch.load(program!)
-  const w = resolveWatch({ text, size }, arch.machine, program!, arch.register)
+  const w = resolveWatch({ text, size }, arch.machine, program!, arch)
   if (typeof w === 'string') return [w]
   const list: string[] = []
   for (let alive = true; alive;) {

@@ -52,7 +52,9 @@ export const A64: Arch<Machine, Program> = {
   register(name) {
     const r = register(name)
     if (!r || r.zero) return null
-    return r.sf ? { read: () => machine.x[r.n], size: 8 } : { read: () => machine.r[2 * r.n], size: 4 }
+    // Writing w0 clears the upper half of x0, as instructions do.
+    const write = (v: bigint) => { machine.x[r.n] = v }
+    return r.sf ? { read: () => machine.x[r.n], write, size: 8 } : { read: () => machine.r[2 * r.n], write, size: 4 }
   },
   emptyStack: 'The stack is empty. A function makes room by subtracting from sp, then stores registers with stp.',
   registers: RegisterPanel,

@@ -68,8 +68,8 @@ export const ARM_V7: Arch<Machine, Program> = {
   },
   register(name) {
     const n = regNumber(name)
-    // The program counter changes all the time.
-    return n >= 0 && n < 15 ? { read: () => machine.r[n], size: 4 } : null
+    // The program counter changes all the time. The lowest two bits of sp are always 0.
+    return n >= 0 && n < 15 ? { read: () => machine.r[n], write: (v) => { machine.r[n] = Number(n === 13 ? v & ~3n : v) }, size: 4 } : null
   },
   hint: (value) => (value >= 0xffffffe0 && machine.profile === 'm' ? 'return from exception' : ''),
   emptyStack: 'The stack is empty. push stores registers here and moves sp down.',

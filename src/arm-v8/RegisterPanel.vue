@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import RegisterCell from '../components/RegisterCell.vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex64, type Machine } from './machine'
 import VectorRegisters from './VectorRegisters.vue'
@@ -34,10 +35,7 @@ const state = computed(() => { void tick.value; return { pc: machine.pc, nzcv: m
     </div>
     <VectorRegisters v-if="vectors" />
     <div v-else class="regs wide32">
-      <button v-for="r in regs" :key="r.name" type="button" class="reg" :class="{ changed: r.changed }" :title="r.address === null ? r.title : `${r.title}. Show memory at this address`" @click="r.address !== null && emit('inspect', r.address)">
-        <span class="reg-name">{{ r.name }}</span>
-        <span class="reg-hex"><span class="zeros">{{ r.zeros }}</span>{{ r.digits }}</span>
-      </button>
+      <RegisterCell v-for="r in regs" :key="r.name" :name="r.name" :digits="r.digits" :zeros="r.zeros" :title="r.title" :changed="r.changed" :address="r.address" @inspect="emit('inspect', $event)" />
     </div>
     <div class="flags">
       <span v-for="([f, title], k) in FLAGS" :key="f" class="flag" :class="{ on: state.nzcv & (8 >> k) }" :title="title">{{ f }}<b>{{ state.nzcv & (8 >> k) ? 1 : 0 }}</b></span>

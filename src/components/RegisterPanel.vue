@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
 import type { Machine } from '../core/machine'
+import RegisterCell from './RegisterCell.vue'
 import FloatRegisters from './FloatRegisters.vue'
 import { COND_NAMES, REG_NAMES, hex } from '../core/bits'
 
@@ -47,11 +48,7 @@ const it = computed(() => {
     <FloatRegisters v-if="float" />
     <template v-else>
     <div class="regs">
-      <button v-for="r in regs" :key="r.name" type="button" class="reg" :class="{ changed: r.changed }" :title="`Show memory at ${r.name}`" @click="emit('inspect', r.value)">
-        <span class="reg-name">{{ r.name }}</span>
-        <span class="reg-hex">{{ hex(r.value) }}</span>
-        <span class="reg-dec">{{ r.value | 0 }}</span>
-      </button>
+      <RegisterCell v-for="r in regs" :key="r.name" :name="r.name" :digits="hex(r.value)" :decimal="String(r.value | 0)" :changed="r.changed" :address="r.value" @inspect="emit('inspect', $event)" />
     </div>
     <div class="flags">
       <span v-for="f in flags" :key="f.name" class="flag" :class="{ on: f.on, changed: f.changed }" :title="f.title">{{ f.name }}<b>{{ f.on }}</b></span>
