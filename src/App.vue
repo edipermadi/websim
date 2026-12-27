@@ -3,17 +3,33 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CodeEditor from './components/CodeEditor.vue'
 import DisassemblyView from './components/DisassemblyView.vue'
 import MemoryView from './components/MemoryView.vue'
+import PaneDivider from './components/PaneDivider.vue'
 import StackView from './components/StackView.vue'
 import ThemeSelect from './components/ThemeSelect.vue'
 import WatchView from './components/WatchView.vue'
 import { SPEEDS, useSimulator } from './composables/useSimulator'
 import { sendToExercise } from './learn/handoff'
+import { loadPanes, savePanes } from './panes'
 import { zip } from './zip'
 
 const sim = useSimulator()
 const { arch, machine, tick, running, status, speed, program, source, exercise, canUndo } = sim
 
 const { examples } = arch
+
+const PANES = `${arch.storageKey}.panes`
+const panes = ref(loadPanes(PANES))
+const keepPanes = () => savePanes(PANES, panes.value)
+const moved = computed(() => Object.values(panes.value).some((v) => v !== undefined))
+function resetLayout() {
+  panes.value = {}
+  keepPanes()
+}
+const topBox = ref<HTMLElement>()
+const sizes = computed(() => {
+  const { left, output, top } = panes.value
+  return { '--left': left && `${left}fr`, '--right': left && `${1 - left}fr`, '--output': output && 1 - output, '--top': top }
+})
 
 const TABS = ['Machine code', 'Memory', 'Stack', 'Watch', 'Reference'] as const
 const tab = ref<(typeof TABS)[number]>('Machine code')
@@ -131,11 +147,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     </div>
   </header>
 
-  <p class="status" :class="status.kind" role="status"><span>{{ status.text }}</span><span class="count">{{ executed }} executed</span></p>
+  <div class="status-line">
+    <p class="status" :class="status.kind" role="status"><span>{{ status.text }}</span><span class="count">{{ executed }} executed</span></p>
+    <button v-if="moved" type="button" class="reset-layout" title="Gives all panes their usual size" @click="resetLayout">Reset layout</button>
+  </div>
 
-  <main v-if="ready">
+  <main v-if="ready" :style="sizes">
     <div class="left">
       <CodeEditor class="panel" />
+      <PaneDivider label="Height of the editor" :share="panes.output" :least="[100, 130]" @move="panes.output = $event" @done="keepPanes" />
       <section class="panel console" aria-label="Program output">
         <h2>Output</h2>
         <pre ref="consoleBox">{{ output }}</pre>
@@ -145,9 +165,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </form>
       </section>
     </div>
+    <PaneDivider label="Width of the editor" columns :share="panes.left" :least="[280, 320]" @move="panes.left = $event" @done="keepPanes" />
     <div class="right">
-      <component :is="arch.registers" @inspect="inspect" />
-      <component :is="arch.inspector" />
+      <div ref="topBox" class="top" :class="{ sized: panes.top }">
+        <component :is="arch.registers" @inspect="inspect" />
+        <component :is="arch.inspector" />
+      </div>
+      <PaneDivider label="Height of the registers" :share="panes.top" :least="[80, 130]" :most="() => topBox!.scrollHeight" @move="panes.top = $event" @done="keepPanes" />
       <section class="panel tabs">
         <div role="tablist" class="tablist">
           <button v-for="t in TABS" :key="t" type="button" role="tab" :aria-selected="tab === t" @click="tab = t">{{ t }}</button>

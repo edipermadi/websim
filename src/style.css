@@ -15,14 +15,26 @@ button:hover:not(:disabled) { border-color: var(--green); }
 button:disabled { opacity: 0.45; cursor: default; }
 .primary { background: var(--green); border-color: var(--green); color: var(--on-green); font-weight: 600; min-width: 72px; }
 
-.status { display: flex; justify-content: space-between; gap: 16px; margin: 0; color: var(--muted); }
+.status-line { display: flex; align-items: flex-start; gap: 16px; }
+.reset-layout { flex: none; min-height: 0; padding: 0; border: 0; background: none; line-height: inherit; color: var(--green); text-decoration: underline; }
+.status { flex: 1; min-width: 0; display: flex; justify-content: space-between; gap: 16px; margin: 0; color: var(--muted); }
 .status.fault > :first-child { color: var(--red); }
 .status.exit > :first-child, .status.running > :first-child { color: var(--green); }
 .status.input > :first-child, .status.breakpoint > :first-child, .status.loop > :first-child { color: var(--copper); }
 .count { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 10px; }
-.left, .right { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, var(--left, 1fr)) 10px minmax(320px, var(--right, 1.1fr)); }
+.left, .right { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.right { container: right / inline-size; }
+/* The registers and the instruction. They scroll if there is too little room for them. */
+.top { display: flex; flex-direction: column; gap: 10px; flex: none; max-height: calc(100% - 140px); overflow-y: auto; }
+.top > * { flex: none; }
+.top.sized { height: calc((100% - 10px) * var(--top)); }
+.divider { flex: none; height: 10px; position: relative; cursor: row-resize; touch-action: none; border-radius: 3px; }
+.divider.columns { height: auto; cursor: col-resize; }
+.divider::after { content: ''; position: absolute; inset: 0; margin: auto; width: 36px; height: 3px; border-radius: 2px; background: var(--line); }
+.divider.columns::after { width: 3px; height: 36px; }
+.divider:hover::after, .divider:active::after, .divider:focus-visible::after { background: var(--green); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
 .empty { color: var(--muted); margin: 0; padding: 12px; }
 
@@ -33,7 +45,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .cm-breakpoints .cm-gutterElement:hover:not(:has(.bp-dot))::before { content: ''; width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--red); }
 .bp-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); }
 
-.console { flex: 0 0 26%; min-height: 130px; display: flex; flex-direction: column; }
+.console { flex: 0 0 calc((100% - 10px) * var(--output, 0.26)); min-height: 130px; max-height: calc(100% - 110px); display: flex; flex-direction: column; }
 .console h2 { font-size: 14px; font-weight: 600; margin: 0; padding: 6px 12px 0; color: var(--muted); }
 .typing { display: flex; gap: 6px; padding: 6px 12px 8px; border-top: 1px solid var(--line); }
 .typing input { flex: 1; min-width: 0; font: 13.5px var(--mono); }
@@ -136,11 +148,28 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .reference dt { font: 13px/1.6 var(--mono); color: var(--green); }
 .reference dd { margin: 0; }
 
+/* When the column with the registers was made narrow. */
+@container right (max-width: 480px) {
+  .regs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }
+  .regs.all32 { grid-template-rows: repeat(16, auto); }
+  .fregs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); }
+  .flags { flex-wrap: wrap; }
+}
+@container right (max-width: 540px) {
+  .regs.wide32 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); }
+}
+@container right (max-width: 400px) {
+  .regs.wide32 { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-flow: row; }
+}
+
 @media (max-width: 1000px) {
   #app { height: auto; min-height: 100dvh; }
   header { position: sticky; top: 0; z-index: 10; background: var(--bg); padding: 6px 0; }
   .controls.end { margin-left: 0; }
-  main { grid-template-columns: minmax(0, 1fr); }
+  main { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .left, .right { gap: 10px; }
+  .divider, .reset-layout { display: none; }
+  .top, .top.sized { height: auto; max-height: none; overflow: visible; }
   .editor { flex: none; height: 46vh; }
   .console { flex: none; max-height: 230px; }
   .tabs { height: 440px; flex: none; }
@@ -149,7 +178,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
   h1 span { display: none; }
   .regs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }
   .regs.all32 { grid-template-rows: repeat(16, auto); }
-  .regs.wide32 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); }
+  .regs.wide32 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(16, auto); grid-auto-flow: column; }
   .wide32 .reg { column-gap: 0; padding: 1px 2px; }
   .wide32 .reg button.reg-hex { font-size: 12px; }
   .flags { flex-wrap: wrap; }
