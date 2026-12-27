@@ -3,6 +3,7 @@ import { AsmError, evaluate, evaluate64, splitOperands, type ExprEnv } from '../
 import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
 import { BARRIERS, CONDS, EXTENDS, HINTS, PREFETCHES, SHIFTS, SYSTEM_REGISTERS, encodeBitmask, movable } from './isa'
 import { BY_NAME, encodeSimd, isVectorOperand, scalarRegister } from './simd'
+import { libcAddress } from './libc'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
@@ -469,7 +470,8 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
 
 export const startsComment = (line: string, at: number) => line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim())
 
-export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
+/** `library`: whether names that are not defined can be functions of the C library. */
+export function assemble(source: string, library = true): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
   const statements: SourceStatement[] = parseSource(source, errors, startsComment, { isRegister: (t) => !!register(t) || !!scalarRegister(t) || /^v([12]?\d|3[01])$/i.test(t) })
   /** Names defined by .equ and .set, with their expressions. */
@@ -500,6 +502,14 @@ export function assemble(source: string): { program: Program | null; errors: Dia
   }
   if (errors.length) return { program: null, errors }
 
+  /** The functions of the C library that the program uses. */
+  const imported = new Map<string, number>()
+  const libraryFunction = (name: string): number | undefined => {
+    const address = library && !defined.has(name) && !equs.has(name) ? libcAddress(name) : undefined
+    if (address !== undefined) imported.set(name, address)
+    return address
+  }
+
   let constants = new Map<string, bigint>()
   let symbols = new Map<string, number>()
   let locals = new Map<string, number[]>()
@@ -529,7 +539,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         return (lm[2] === 'b' ? newLocals.get(lm[1])?.[n - 1] : locals.get(lm[1])?.[n]) ?? (final ? undefined : here() + 4)
       }
       // A constant that is defined further down has the value of the previous pass.
-      return newConstants.get(name) ?? constants.get(name) ?? symbols.get(name) ?? (!final && (defined.has(name) || equs.has(name)) ? here() + 4 : undefined)
+      return newConstants.get(name) ?? constants.get(name) ?? symbols.get(name) ?? libraryFunction(name) ?? (!final && (defined.has(name) || equs.has(name)) ? here() + 4 : undefined)
     }
     const env = (): ExprEnv => ({ here: here(), lookup: resolve })
     const emit = (value: number, size: number) => { for (let k = 0; k < size; k++) bytes[section].push(Math.floor(value / 2 ** (8 * k)) & 0xff) }
@@ -617,7 +627,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
               const v = evaluate64(text.replace(/^\s*#/, ''), env())
               if (v >= 1n << BigInt(8 * size) || v < -(1n << BigInt(8 * size - 1))) throw new AsmError(`${v} does not fit in ${size * 8} bits`)
               // Addresses and plain numbers are kept apart, as GNU as does, since a linker may move the former.
-              const names = (text.match(/[A-Za-z_.$][\w.$]*/g) ?? []).some((n) => defined.has(n) || n === '.')
+              const names = (text.match(/[A-Za-z_.$][\w.$]*/g) ?? []).some((n) => defined.has(n) || imported.has(n) || n === '.')
               const key = `${size} ${names ? '=' : ''}${v}`
               const e = pool.get(key) ?? { value: BigInt.asUintN(8 * size, v), size, line: st.line, users: [] }
               e.users.push(index)
@@ -661,5 +671,5 @@ export function assemble(source: string): { program: Program | null; errors: Dia
   symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
-  return { program: { code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols, listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
+  return { program: { code: Uint8Array.from(code), data: Uint8Array.from(data), entry, libc: imported.size > 0, symbols: new Map([...symbols, ...imported]), listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
 }

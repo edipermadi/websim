@@ -2,6 +2,7 @@ export const SERVICES: [string, string][] = [
   ['svc #0', 'Linux system call, with its number in x8. 64, write: print x2 bytes from the address in x1, with x0 = 1. 93, exit: end with the code in x0'],
   ['svc #1', 'Print the character in x0'], ['svc #2', 'Print x0 as a signed integer'], ['svc #3', 'Print the zero-terminated string at x0'], ['svc #4', 'Print x0 in hexadecimal'],
   ['svc #5', 'Print the single-precision number in s0'], ['svc #6', 'Print the double-precision number in d0'],
+  ['svc #7', 'Wait for a character and put it in x0'], ['svc #8', 'Wait for a line and store it at x0, whose size is in x1; x0 becomes its length'], ['svc #9', 'Wait for a line and put the integer in it in x0'],
 ]
 /** Register names, their use and who must preserve them. */
 export const ABI: [string, string][] = [

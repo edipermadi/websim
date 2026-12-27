@@ -31,6 +31,9 @@ export interface CoreMachine {
   peek(address: number): number | null
 }
 
+/** Files of a project, by name. */
+export type Files = Record<string, string | Uint8Array>
+
 /** A register or a piece of memory. */
 export interface Place {
   read(): number | bigint
@@ -97,7 +100,7 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   /** Compares the program in two instruction sets. */
   compare?: Comparison<P>
   /** The program as a project that runs outside this page. */
-  project?: { label: string; title: string; name: string; files(source: string, program: P): Record<string, string> }
+  project?: { label: string; title: string; name: string; files(source: string, program: P): Files | Promise<Files> }
   /** A register to watch or edit, by any of its names; null if there is none. */
   register(name: string): Place | null
   /** Names special values on the stack. */

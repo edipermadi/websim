@@ -35,7 +35,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - Run at several speeds, step, step over, **step back** (up to 20,000 instructions), breakpoints, and watches that pause when a register or a place in memory changes
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
 - Registers and memory can be edited while a program is paused, and step back undoes that too
-- On ARM v7, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
+- On ARM v7 and v8, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
 - On ARM v7, a cookbook of 15 small tasks, each solved in pure Thumb-2 and in pure ARM code
 - Format lines up labels, instructions, operands and comments without changing the program
@@ -133,6 +133,8 @@ The integer instructions of A64 (AArch64) that user-mode code can use on ARMv8.0
 | `0x00400000` | `.text` and `.rodata`, 128 KB, read-only |
 | `0x20000000` | `.data`, then `.bss`, 64 KB of RAM |
 | `0x20010000` | Initial `sp` |
+| `0x09000000` | Serial port, a PL011 |
+| `0x00420000`, `0x20010000` | Code and data of the C library, if the program calls it |
 
 Execution starts at `_start`, or `main`, or the first instruction. A program ends with an exit call, or by returning to the initial `x30`.
 
@@ -145,13 +147,22 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 | `svc #3` | Print the zero-terminated string at `x0` |
 | `svc #4` | Print `x0` in hexadecimal |
 | `svc #5`, `svc #6` | Print the number in `s0` or `d0` |
-| `hlt #0xf000` | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_EXIT` |
+| `svc #7` | Wait for a character and put it in `x0` |
+| `svc #8` | Wait for a line and store it at `x0`, whose size is in `x1`; `x0` becomes its length |
+| `svc #9` | Wait for a line and put the integer in it in `x0` |
+| `hlt #0xf000` | Semihosting: `SYS_WRITEC`, `SYS_WRITE0`, `SYS_READC`, `SYS_EXIT`, `SYS_EXIT_EXTENDED` |
 
 `brk` pauses the program. Unaligned loads and stores work, except for exclusive and ordered ones, and `sp` must be a multiple of 16 when it is used as an address.
 
 Constants that do not fit are errors, also where GNU `as` cuts them off, and so are register choices that the architecture calls unpredictable, such as `ldr x0, [x0], #8`. Not modelled: atomics of ARMv8.1 (`ldadd`, `cas`), privileged modes, the MMU, caches and timing.
 
 Floating point and NEON are complete for ARMv8.0: single and double precision, conversions from and to half precision, and all vector instructions, including `ld1`-`ld4` and `st1`-`st4`. `fpcr` sets the rounding mode, flushing of denormals, default NaNs and the alternative half-precision format; `fpsr` collects the exception flags and saturation. The registers are shown under **Floating point and vectors**. Half-precision arithmetic, dot products and the AES and SHA instructions are later or optional extensions, and are errors here.
+
+### C library and QEMU for ARM v8
+
+As on ARM v7, a program can call `printf`, `scanf`, `malloc`, `qsort` and other functions of newlib with `bl`. This is the full newlib from Arm's toolchain, linked by `tests/generate-libc-a64.mjs` into `src/arm-v8/libc/image.ts`. Only making that file again needs the toolchain for `aarch64-none-elf`.
+
+The **QEMU** button downloads the program as a project for the `virt` board (from `src/arm-v8/qemu`). It contains the same library image, so `make run` needs only `make`, `binutils-aarch64-linux-gnu` and `qemu-system-aarch64`, and no C compiler. Its start code maps the memory of the board to the addresses of the simulator, and answers the same `svc` services. The notices of newlib are in the project, too.
 
 ## RV32
 

@@ -1,7 +1,9 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
+import { Uart, UART_STATE } from '../core/uart'
 import { formatFloat } from '../core/vfp'
 import { decode, systemRegister, type Instr } from './isa'
+import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, libcAddress, libcImage, libcName } from './libc'
 import { VectorUnit, type Host } from './vector-unit'
 
 export const CODE_BASE = 0x00400000
@@ -14,13 +16,21 @@ export const RETURN_ADDRESS = 0xfffffffc
 
 const HISTORY = 20000
 const SP = 31, LR = 30
-const NZCV = 0xda10, TPIDR = 0xde82, TPIDRRO = 0xde83, FPCR = 0xda20, FPSR = 0xda21
+const NZCV = 0xda10, TPIDR = 0xde82, TPIDRRO = 0xde83, FPCR = 0xda20, FPSR = 0xda21, DCZID = 0xd807
 const M32 = 0xffffffffn, M64 = 0xffffffffffffffffn
 
 class Fault extends Error {}
+/** Stops an instruction that needs input which has not arrived. It runs again later. */
+class NeedsInput extends Error {}
 
-export interface Image { code: Uint8Array; data: Uint8Array; entry: number }
-interface Undo { pc: number; nzcv: number; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number; vectors: BigUint64Array | null }
+export interface Image {
+  code: Uint8Array
+  data: Uint8Array
+  entry: number
+  /** Calls the C library, which then gets loaded too. */
+  libc: boolean
+}
+interface Undo { pc: number; nzcv: number; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number; vectors: BigUint64Array | null; uart: Uint32Array | null }
 /** What the last exclusive load has reserved. */
 interface Monitor { address: number; size: number }
 const NONE: MemWrite[] = []
@@ -49,8 +59,14 @@ export class Machine implements CoreMachine, Host {
   pc = 0
   /** N, Z, C and V, from bit 3 to bit 0. */
   nzcv = 0
-  readonly code = new Uint8Array(CODE_SIZE)
-  readonly ram = new Uint8Array(RAM_SIZE)
+  private readonly allCode = new Uint8Array(CODE_SIZE + LIBC_CODE_SIZE)
+  private readonly allRam = new Uint8Array(RAM_SIZE + LIBC_RAM_SIZE)
+  /** Both are longer if the C library is loaded. Its code follows the program, and its data is above the stack. */
+  code = this.allCode.subarray(0, CODE_SIZE)
+  ram = this.allRam.subarray(0, RAM_SIZE)
+  libc = false
+  /** The instruction that called the C library, and the function it called. */
+  libraryCall = { from: 0, to: 0 }
   codeLength = 0
   output = ''
   executed = 0
@@ -67,19 +83,36 @@ export class Machine implements CoreMachine, Host {
   private readonly saved = new BigUint64Array(32 * HISTORY)
   private depth = 0
   private writes: MemWrite[] = NONE
+  private readonly uartState = new Uint32Array(UART_STATE)
+  private readonly uart = new Uart(this.uartState)
+  /** The state of the serial port before an instruction that changes it. */
+  private savedUart: Uint32Array | null = null
 
   get sp(): number { return Number(this.x[SP]) }
+  /** Where the program returns to. With the C library that is exit, as after the start code of a C program. */
+  get returnAddress(): number { return this.libc ? libcAddress('exit')! : RETURN_ADDRESS }
+  /** Whether an address is in the code of the C library. */
+  inLibrary(address: number): boolean { return this.libc && address >= LIBC_CODE && address < CODE_BASE + this.code.length }
   get canUndo(): boolean { return this.depth > 0 }
 
   load(image: Image): void {
+    this.libc = image.libc
+    this.code = this.allCode.subarray(0, CODE_SIZE + (image.libc ? LIBC_CODE_SIZE : 0))
+    this.ram = this.allRam.subarray(0, RAM_SIZE + (image.libc ? LIBC_RAM_SIZE : 0))
     this.code.fill(0)
     this.code.set(image.code)
     this.codeLength = image.code.length
     this.ram.fill(0)
     this.ram.set(image.data)
+    if (image.libc) {
+      const { code, data } = libcImage()
+      this.code.set(code, LIBC_CODE - CODE_BASE)
+      this.ram.set(data, RAM_SIZE)
+    }
+    this.uart.reset('virt')
     this.cache = []
     this.x.fill(0n)
-    this.x[LR] = BigInt(RETURN_ADDRESS)
+    this.x[LR] = BigInt(this.returnAddress)
     this.x[SP] = BigInt(STACK_TOP)
     this.pc = image.entry
     this.nzcv = 0
@@ -99,11 +132,12 @@ export class Machine implements CoreMachine, Host {
   }
 
   step(): boolean {
-    if (this.stopped && this.stopped.kind !== 'breakpoint') return false
+    if (this.stopped && this.stopped.kind !== 'breakpoint' && this.stopped.kind !== 'input') return false
     this.stopped = null
     const { pc } = this
     this.writes = NONE
-    const undo: Undo = { pc, nzcv: this.nzcv, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length, vectors: null }
+    this.savedUart = null
+    const undo: Undo = { pc, nzcv: this.nzcv, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length, vectors: null, uart: null }
     const slot = this.executed % HISTORY
     try {
       const i = this.fetch(pc)
@@ -112,6 +146,8 @@ export class Machine implements CoreMachine, Host {
       if (i.kind === 'vector' || i.kind[0] === 'f' || i.kind === 'sysreg') undo.vectors = this.vectors.save()
       this.execute(i, pc)
       undo.writes = this.lastWrites = this.writes
+      undo.uart = this.savedUart
+      if (this.libc && this.inLibrary(this.next) && !this.inLibrary(pc)) this.libraryCall = { from: pc, to: this.next }
       this.history[slot] = undo
       this.executed++
       this.depth = Math.min(this.depth + 1, HISTORY)
@@ -120,10 +156,16 @@ export class Machine implements CoreMachine, Host {
       if (!halt && this.next === pc) this.stopped = { kind: 'loop', message: 'Reached a branch to itself (idle loop).' }
       if (!halt && this.next === RETURN_ADDRESS) this.stopped = { kind: 'exit', message: `Program returned. x0 = ${BigInt.asIntN(64, this.x[0])}` }
     } catch (e) {
+      if (e instanceof NeedsInput) {
+        this.lastWrites = NONE
+        this.stopped = { kind: 'input', message: 'Waiting for input.' }
+        return false
+      }
       if (!(e instanceof Fault)) throw e
-      // Every check comes before the first change, so a faulting instruction has done nothing.
+      // Every check comes before the first change, except that a service may have read input.
+      if (this.savedUart) { this.uartState.set(this.savedUart); this.output = this.output.slice(0, undo.outLen) }
       this.lastWrites = NONE
-      this.stopped = { kind: 'fault', message: `${e.message} (at ${at(BigInt(pc))})` }
+      this.stopped = { kind: 'fault', message: `${e.message} (at ${at(BigInt(pc))}${this.inLibrary(pc) ? `, in ${libcName(this.libraryCall.to) ?? 'the C library'}` : ''})` }
     }
     return this.stopped === null
   }
@@ -138,6 +180,7 @@ export class Machine implements CoreMachine, Host {
     this.pc = u.pc
     this.nzcv = u.nzcv
     if (u.vectors) this.vectors.restore(u.vectors)
+    if (u.uart) this.uartState.set(u.uart)
     this.thread = u.thread
     this.monitor = u.monitor
     for (let k = u.writes.length - 1; k >= 0; k--) this.ram.set(u.writes[k].old, u.writes[k].address - RAM_BASE)
@@ -150,13 +193,17 @@ export class Machine implements CoreMachine, Host {
   // ---- memory -------------------------------------------------------------
 
   peek(address: number): number | null {
-    if (address >= RAM_BASE && address < STACK_TOP) return this.ram[address - RAM_BASE]
-    if (address >= CODE_BASE && address < CODE_BASE + CODE_SIZE) return this.code[address - CODE_BASE]
+    if (address >= RAM_BASE && address < RAM_BASE + this.ram.length) return this.ram[address - RAM_BASE]
+    if (address >= CODE_BASE && address < CODE_BASE + this.code.length) return this.code[address - CODE_BASE]
     return null
   }
 
   private read(address: bigint, size: number): bigint {
     const a = Number(address)
+    if (this.uart.has(a)) {
+      if (this.uart.takes(a)) this.keepUart()
+      return BigInt(this.uart.read(a, Math.min(size, 4)))
+    }
     let v = 0n
     for (let k = size - 1; k >= 0; k--) {
       const b = this.peek(a + k)
@@ -168,14 +215,22 @@ export class Machine implements CoreMachine, Host {
 
   private write(address: bigint, size: number, value: bigint): void {
     const a = Number(address)
-    if (a < RAM_BASE || a + size > STACK_TOP) {
-      const code = a >= CODE_BASE && a < CODE_BASE + CODE_SIZE
+    if (this.uart.has(a)) {
+      this.keepUart()
+      this.output += this.uart.write(a, Number(value & M32))
+      return
+    }
+    if (a < RAM_BASE || a + size > RAM_BASE + this.ram.length) {
+      const code = a >= CODE_BASE && a < CODE_BASE + this.code.length
       throw new Fault(`Data abort: ${code ? `${at(address)} is in the program, which is read-only` : `nothing is mapped at ${at(address)}`}`)
     }
     const o = a - RAM_BASE
     this.writes = [{ address: a, old: this.ram.slice(o, o + size) }]
     for (let k = 0; k < size; k++) this.ram[o + k] = Number((value >> BigInt(8 * k)) & 0xffn)
   }
+
+  /** Keeps the state of the serial port before it changes, for undo. */
+  private keepUart(): void { this.savedUart ??= this.uartState.slice() }
 
   /** The base register of a memory access. */
   private base(n: number): bigint {
@@ -187,13 +242,13 @@ export class Machine implements CoreMachine, Host {
   private fetch(pc: number): Instr {
     const o = pc - CODE_BASE
     if (pc % 4) throw new Fault(`PC alignment fault: ${at(BigInt(pc))} is not a multiple of 4`)
-    const cached = o >= 0 && o < CODE_SIZE ? this.cache[o / 4] : undefined
+    const cached = o >= 0 && o < this.code.length ? this.cache[o / 4] : undefined
     if (cached) return cached
     if (o >= this.codeLength && o < CODE_SIZE) throw new Fault('Execution ran past the end of the program. End with an exit call (mov x8, #93 and svc #0), or return with ret')
     if (this.peek(pc) === null) throw new Fault(`Instruction abort: nothing is mapped at ${at(BigInt(pc))}`)
     // Data can be executed, but it can also change, so only code is cached.
     const i = decode(this.word(pc))
-    if (o >= 0 && o < CODE_SIZE) this.cache[o / 4] = i
+    if (o >= 0 && o < this.code.length) this.cache[o / 4] = i
     return i
   }
 
@@ -354,13 +409,16 @@ export class Machine implements CoreMachine, Host {
         if (i.imm === NZCV) { if (f.L) this.set(rd, true, BigInt(this.nzcv) << 28n); else this.nzcv = Number((this.get(rd, true) >> 28n) & 15n) }
         else if (i.imm === TPIDR) { if (f.L) this.set(rd, true, this.thread); else this.thread = this.get(rd, true) }
         else if (i.imm === TPIDRRO && f.L) this.set(rd, true, 0n)
+        // Clearing memory by cache lines (dc zva) is not allowed here; the C library asks.
+        else if (i.imm === DCZID && f.L) this.set(rd, true, 16n)
         else if (i.imm === FPCR) { if (f.L) this.set(rd, true, BigInt(this.vectors.fpcr)); else this.vectors.writeControl(this.get(rd, true)) }
         else if (i.imm === FPSR) { if (f.L) this.set(rd, true, BigInt(this.vectors.fpsr)); else this.vectors.writeStatus(this.get(rd, true)) }
         else throw new Fault(`Undefined instruction: ${i.op} cannot use ${systemRegister(i.imm)} here. The simulator has nzcv, fpcr, fpsr and tpidr_el0`)
         return
       }
       case 'barrier': if (i.op === 'clrex') this.monitor = null; return
-      case 'hint': return
+      // The library yields while it waits for the serial port.
+      case 'hint': if (i.op === 'yield' && this.uart.empty && this.inLibrary(pc)) throw new NeedsInput(); return
       case 'svc': this.service(i.imm); return
       case 'brk': this.stopped = { kind: 'breakpoint', message: `Hit brk #${i.imm}.` }; return
       case 'hlt': if (i.imm === 0xf000) { this.semihost(); return } throw new Fault('Undefined instruction: hlt works only as a semihosting call, hlt #0xf000. To pause the program, use brk')
@@ -464,9 +522,28 @@ export class Machine implements CoreMachine, Host {
       case 4: this.output += `0x${hex64(x0)}`; return
       case 5: this.output += formatFloat(this.vectors.singles[0], true); return
       case 6: this.output += formatFloat(this.vectors.doubles[0], false); return
-      default: throw new Fault(`svc #${n} is not a simulator service (0 Linux call, 1 character, 2 integer, 3 string, 4 hex, 5 float, 6 double)`)
+      case 7: if (this.uart.empty) throw new NeedsInput(); this.x[0] = BigInt(this.typed()); return
+      case 8: {
+        if (x1 < 1n) throw new Fault('svc #8 needs the size of the buffer in x1')
+        if (!this.uart.hasLine) throw new NeedsInput()
+        const line = this.typedLine().slice(0, Number(x1 - 1n))
+        this.write(x0, line.length + 1, line.reduce((v, b, k) => v | (BigInt(b) << BigInt(8 * k)), 0n))
+        this.x[0] = BigInt(line.length)
+        return
+      }
+      case 9: {
+        if (!this.uart.hasLine) throw new NeedsInput()
+        const digits = /^\s*([+-]?)(\d+)/.exec(String.fromCharCode(...this.typedLine()))
+        const v = digits ? BigInt(digits[2]) * (digits[1] === '-' ? -1n : 1n) : 0n
+        const most = (1n << 63n) - 1n
+        this.x[0] = BigInt.asUintN(64, v > most ? most : v < -most - 1n ? -most - 1n : v)
+        return
+      }
+      default: throw new Fault(`svc #${n} is not a simulator service (0 Linux call, 1 to 6 print, 7 to 9 read input)`)
     }
     const call = this.x[8]
+    // exit first prints what printf still holds back.
+    if ((call === 93n || call === 94n) && this.libc) { this.next = libcAddress('exit')!; return }
     if (call === 93n || call === 94n) { this.stopped = { kind: 'exit', message: `Program exited with code ${BigInt.asIntN(32, x0)}.` }; return }
     if (call !== 64n) throw new Fault(`svc #0 is a Linux system call, whose number is in x8. It is ${BigInt.asIntN(64, call)}, but the simulator has 64 (write) and 93 (exit)`)
     if (x0 !== 1n && x0 !== 2n) throw new Fault(`write (x8 = 64) needs x0 = 1, the output, but x0 is ${BigInt.asIntN(64, x0)}`)
@@ -476,12 +553,30 @@ export class Machine implements CoreMachine, Host {
     this.x[0] = x2
   }
 
+  /** Gives the program what somebody typed. */
+  type(text: string): void { this.uart.receive(new TextEncoder().encode(text)) }
+
+  /** The next byte of the input, which also appears in the output, as in a terminal. */
+  private typed(): number {
+    this.keepUart()
+    const byte = this.uart.take()
+    this.output += this.uart.send(byte)
+    return byte
+  }
+  private typedLine(): number[] {
+    const line: number[] = []
+    for (let b = this.typed(); b !== 10; b = this.typed()) line.push(b)
+    return line
+  }
+
   private semihost(): void {
     const op = Number(this.x[0] & M32), arg = this.x[1]
     switch (op) {
       case 0x03: this.output += String.fromCharCode(Number(this.read(arg, 1))); return
       case 0x04: this.output += this.text(arg); return
-      case 0x18: case 0x20: this.stopped = { kind: 'exit', message: 'Program exited (semihosting).' }; return
+      case 0x07: if (this.uart.empty) throw new NeedsInput(); this.keepUart(); this.x[0] = BigInt(this.uart.take()); return
+      case 0x20: this.stopped = { kind: 'exit', message: `Program exited with code ${BigInt.asIntN(32, this.read(arg + 8n, 8))}.` }; return
+      case 0x18: this.stopped = { kind: 'exit', message: 'Program exited (semihosting).' }; return
       default: throw new Fault(`Semihosting operation 0x${hex(op, 2)} is not supported`)
     }
   }

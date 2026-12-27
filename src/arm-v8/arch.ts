@@ -8,6 +8,7 @@ import { decode, disassemble } from './isa'
 import { a64 } from './language'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './machine'
 import { A64_KEY } from './learn/key'
+import { qemuProject } from './qemu'
 import ReferenceView from './ReferenceView.vue'
 import RegisterPanel from './RegisterPanel.vue'
 
@@ -52,6 +53,10 @@ export const A64: Arch<Machine, Program> = {
     const i = machine.instructionAt(machine.pc)
     return i && (i.op === 'bl' || i.op === 'blr') ? machine.pc + 4 : null
   },
+  inLibrary: (address) => machine.inLibrary(address),
+  libraryCaller: () => machine.libraryCall.from,
+  hint: (value) => (value === machine.returnAddress ? 'end of program' : ''),
+  project: { label: 'QEMU', title: 'Downloads your program as a project for QEMU: unpack it and type make run', name: 'qemu-program', files: qemuProject },
   register(name) {
     const r = register(name)
     if (!r || r.zero) return null

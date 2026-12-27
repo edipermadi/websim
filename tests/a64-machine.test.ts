@@ -19,9 +19,15 @@ const error = (source: string) => assemble(source).errors.map((e) => `${e.line}:
 describe('A64 machine', () => {
   it.each(examples.map((e) => [e.id, e] as const))('example %s', (_id, e) => {
     const m = run(e.source)
-    expect(m.stopped?.message).toBe('Program exited with code 0.')
+    if (e.input) {
+      expect(m.stopped?.kind).toBe('input')
+      m.type(e.input)
+      while (m.step());
+    }
+    expect(m.stopped?.message).toMatch(/^Program (exited with code 0\.|returned\. x0 = 0)$/)
     expect(m.output).toBe(e.output)
-    expect(m.sp).toBe(STACK_TOP)
+    // The library ends the program from inside exit.
+    if (!m.libc) expect(m.sp).toBe(STACK_TOP)
   })
   it('steps back to exactly where it was', () => {
     const more = 'ldr x1, =d\nldxr x0, [x1]\nmsr tpidr_el0, x1\nstxr w2, x1, [x1]\nstxr w2, x1, [x1]\nmsr nzcv, x1\nmrs x3, tpidr_el0\nclrex\nldr q0, =0x112233445566778899\nmsr fpcr, x1\nld1 {v1.2s}, [x1]\nfadd v2.4s, v0.4s, v1.4s\nfdiv d3, d2, d9\nsqadd v4.8h, v0.8h, v0.8h\nst2 {v0.b, v1.b}[3], [x1], #2\nstr q0, [sp, #-16]!\nadd sp, sp, #16\nret\n.data\n.align 3\nd: .xword 5'
@@ -69,7 +75,7 @@ describe('A64 machine', () => {
     expect(message('mov x0, #-4\nbr x0')).toMatch(/Instruction abort|PC alignment/)
     expect(message('udf #0')).toMatch(/Undefined instruction 0x00000000/)
     expect(message('b 1f\n1: .word 0x1ee22820')).toMatch(/Undefined instruction 0x1ee22820/)
-    expect(message('svc #9')).toMatch(/svc #9 is not a simulator service/)
+    expect(message('svc #10')).toMatch(/svc #10 is not a simulator service/)
     expect(message('mov x8, #1\nsvc #0')).toMatch(/It is 1, but the simulator has 64 \(write\) and 93/)
     expect(message('hlt #1')).toMatch(/semihosting.*use brk/)
     expect(message('mrs x0, s3_0_c1_c0_0')).toMatch(/cannot use s3_0_c1_c0_0/)

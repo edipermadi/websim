@@ -1,7 +1,5 @@
-import type { Profile } from './machine'
-
-/** The first serial port of the QEMU boards: a CMSDK UART on the mps2 boards with a Cortex-M, a PL011 on the vexpress with a Cortex-A15. */
-export const UART_BASE: Record<Profile, number> = { m: 0x40004000, a: 0x1c090000 }
+/** The first serial port of the QEMU boards: a CMSDK UART on the mps2 boards with a Cortex-M, a PL011 on the vexpress with a Cortex-A15 and on the virt board with a 64-bit CPU. */
+export const UART_BASE = { m: 0x40004000, a: 0x1c090000, virt: 0x09000000 }
 /** How many words of state it needs, which SystemControl keeps so that undo can copy them. */
 export const UART_STATE = 8
 /** Slots of the state. The last ones collect the bytes of a character in UTF-8. */
@@ -19,9 +17,9 @@ export class Uart {
   private input: number[] = []
   constructor(private readonly state: Uint32Array) {}
 
-  reset(profile: Profile): void {
-    this.base = UART_BASE[profile]
-    this.pl011 = profile === 'a'
+  reset(board: keyof typeof UART_BASE): void {
+    this.base = UART_BASE[board]
+    this.pl011 = board !== 'm'
     this.state.fill(0)
     this.input = []
     if (this.pl011) this.state[CONTROL] = 0x300

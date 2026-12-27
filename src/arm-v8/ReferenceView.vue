@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { GROUPS as FUNCTIONS } from './libc'
 import { ABI, CONDITIONS, GROUPS, SERVICES, VECTOR_GROUPS } from './reference'
 
+const LIBRARY = Object.values(FUNCTIONS).flat().join(', ')
 const filter = ref('')
 const groups = computed(() => {
   const q = filter.value.trim().toLowerCase()
@@ -16,6 +18,8 @@ const groups = computed(() => {
       <template v-if="!filter.trim()">
         <h3>Simulator services</h3>
         <dl><template v-for="[n, d] in SERVICES" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+        <h3>C library</h3>
+        <p>Call functions of newlib with <code>bl</code>: {{ LIBRARY }}. See <a href="./reference/#library" target="_blank">C library and serial port</a>.</p>
         <h3>Registers</h3>
         <dl><template v-for="[n, d] in ABI" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
         <h3>Condition names</h3>
@@ -23,8 +27,11 @@ const groups = computed(() => {
         <h3>Memory map</h3>
         <dl>
           <dt>00400000</dt><dd>Code and .rodata, 128 KB, read-only</dd>
+          <dt>00420000</dt><dd>The C library, if the program calls it</dd>
+          <dt>09000000</dt><dd>Serial port: a PL011</dd>
           <dt>20000000</dt><dd>.data, then .bss, 64 KB of RAM</dd>
           <dt>20010000</dt><dd>Initial sp; the stack grows down from here</dd>
+          <dt>20010000</dt><dd>Data and heap of the C library, 64 KB, if the program calls it</dd>
         </dl>
         <h3>Keys</h3>
         <dl>

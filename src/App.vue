@@ -96,11 +96,12 @@ async function share() {
   setTimeout(() => { shareLabel.value = 'Share' }, 2500)
 }
 
-function download() {
+async function download() {
   const { project } = arch
   if (!project || !sim.assembled()) return
+  const files = await project.files(source.value, program.value!)
   const a = document.createElement('a')
-  a.href = URL.createObjectURL(new Blob([zip(project.name, project.files(source.value, program.value!))], { type: 'application/zip' }))
+  a.href = URL.createObjectURL(new Blob([zip(project.name, files)], { type: 'application/zip' }))
   a.download = `${project.name}.zip`
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 10000)

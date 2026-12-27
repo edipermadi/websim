@@ -1,0 +1,50 @@
+import type { Files } from '../../arch'
+import type { Program } from '../assembler'
+import { INTERNAL, libcImage } from '../libc'
+import { ADDRESSES } from '../libc/image'
+import LINK from './link.ld?raw'
+import MAKEFILE from './Makefile?raw'
+import START from './start.s?raw'
+import SYSTEM from './system.c?raw'
+
+/** The program, with a name that start.s can find. */
+function mainSource(source: string, p: Program): { text: string; entry: string } {
+  const lines = source.trimEnd().split('\n')
+  const found = ['_start', 'main'].find((n) => p.symbols.has(n))
+  // Without a name to start at, the first instruction gets one.
+  const first = p.listing.find((e) => e.kind === 'code' && e.line)?.line
+  if (!found && first) lines.splice(first - 1, 0, 'program:')
+  const entry = found ?? 'program'
+  return { entry, text: [...lines, '', '// Lets start.s find the program.', `        .global ${entry}`, ''].join('\n') }
+}
+
+const address = (n: number) => `0x${n.toString(16).padStart(8, '0')}`
+/** Weak names give way to those of the program. start.s uses names that no program has. */
+const library = () => `// The C library of the simulator: newlib, linked to run at these addresses. Its notices are in newlib.txt.
+// system.c is the part of it that knows the board. It is here to read, and is not compiled again.
+        .section .library.code, "ax"
+        .incbin "library-code.bin"
+        .section .library.data, "aw"
+        .incbin "library-data.bin"
+
+${Object.entries(ADDRESSES).map(([name, a]) => `        .weak   ${name}\n        .set    ${name}, ${address(a)}`).join('\n')}
+
+${Object.entries({ exit: ADDRESSES.exit, service: INTERNAL.__service, fault: INTERNAL.__fault }).map(([name, a]) => `        .global lib.${name}\n        .set    lib.${name}, ${address(a)}`).join('\n')}
+`
+
+/** The program with all that it takes to run it in QEMU: `make run`. */
+export async function qemuProject(source: string, p: Program): Promise<Files> {
+  const { text, entry } = mainSource(source, p)
+  const { code, data } = libcImage()
+  return {
+    'main.s': text,
+    'start.s': START.replace('=PROGRAM', `=${entry}`),
+    'link.ld': LINK,
+    'library.s': library(),
+    'library-code.bin': code,
+    'library-data.bin': data,
+    'system.c': SYSTEM,
+    'newlib.txt': (await import('./newlib.txt?raw')).default,
+    Makefile: MAKEFILE.replaceAll('ENTRY', entry),
+  }
+}

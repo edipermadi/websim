@@ -1,4 +1,5 @@
 import type { Block, Chapter } from '../../thumb2/types'
+import { GROUPS as FUNCTIONS } from '../libc'
 import { SERVICES } from '../reference'
 
 const program = (code: string): Block => ({ code: code.split('\n').map((l) => (!l || /^([\w.]+:|\.|\/\/)/.test(l) ? l : `        ${l}`)).join('\n'), run: true })
@@ -79,7 +80,7 @@ export const CHAPTERS: Chapter[] = [
     program('ldr  x1, =x\nldrb w0, [x1]                   // w0 = 0x78\nldrb w2, [x1, #3]               // w2 = 0x12\nret\n.data\nx: .word 0x12345678'),
     '**Alignment.** Ordinary loads and stores work at any address. Those that cross a cache line can be slower. There are two exceptions: exclusive and ordered accesses such as [[ldxr]] and [[ldar]] must be aligned, and `sp` must be a multiple of 16 whenever it is the base of an address.',
     '**The memory map** of this simulator:',
-    { table: [['Address', 'Contents'], ['`0x00400000`', 'program and `.rodata`, 128 KB, read-only'], ['`0x20000000`', '`.data`, then `.bss`, 64 KB of RAM'], ['`0x20010000`', 'initial `sp`; the stack grows down from here']] },
+    { table: [['Address', 'Contents'], ['`0x00400000`', 'program and `.rodata`, 128 KB, read-only'], ['`0x20000000`', '`.data`, then `.bss`, 64 KB of RAM'], ['`0x20010000`', 'initial `sp`; the stack grows down from here'], ['`0x09000000`', 'serial port'], ['`0x00420000`, `0x20010000`', 'code and data of the [[library|C library]], if the program uses it']] },
   ] },
   { id: 'flags', title: 'Flags and conditions', blocks: [
     'Four bits describe the last result that was asked for them. Only instructions that end in `s`, such as [[adds]], and the comparisons [[cmp]], [[cmn]], [[tst]], [[ccmp]] and [[ccmn]] change them. [[msr]] can set them directly.',
@@ -177,15 +178,30 @@ export const CHAPTERS: Chapter[] = [
     'A program starts at `_start`, or else at `main`, or else at its first instruction.',
   ] },
   { id: 'services', title: 'Input, output and the end', blocks: [
-    'A program asks the system for a service with [[svc]]. The simulator has a few for printing:',
+    'A program asks the system for a service with [[svc]]. The simulator has a few for printing and reading:',
     { table: [['Call', 'Effect'], ...SERVICES.map(([call, text]) => [`\`${call}\``, text])] },
-    `Services keep all registers, except that \`write\` returns the number of bytes in \`x0\`.`,
+    `Services keep all registers, except that \`x0\` gets what was read, or the number of bytes from \`write\`. To print with a format, call \`printf\`; see [[library]].`,
     program("mov  x0, #-42\nsvc  #2                         // print -42\nmov  x0, #' '\nsvc  #1\nldr  x0, =text\nsvc  #3                         // print hello\nmov  x0, #0\nmov  x8, #93\nsvc  #0\n.data\ntext: .asciz \"hello\""),
     '**Linux.** `svc #0` with the number of the call in `x8` works in the same way under Linux on a 64-bit ARM computer. The simulator has two calls: 64 to write and 93 to exit. A program that uses only these runs on both.',
     program('mov  x0, #1                     // standard output\nadr  x1, text\nmov  x2, #3\nmov  x8, #64\nsvc  #0                         // print abc\nmov  x0, #0\nmov  x8, #93\nsvc  #0\ntext: .ascii "abc"'),
     '**Semihosting.** `hlt #0xf000` calls a debugger, with the operation in `w0` and an address in `x1`. QEMU understands it as well.',
-    { table: [['`w0`', 'Effect'], ['`0x03`', 'print the character at the address in `x1`'], ['`0x04`', 'print the zero-terminated text at the address in `x1`'], ['`0x18`', 'end the program']] },
+    { table: [['`w0`', 'Effect'], ['`0x03`', 'print the character at the address in `x1`'], ['`0x04`', 'print the zero-terminated text at the address in `x1`'], ['`0x07`', 'wait for a character and put it in `x0`'], ['`0x18`', 'end the program'], ['`0x20`', 'end it with a code, in the second of two doublewords at `x1`']] },
     '**The end.** Use the exit call, or return with [[ret]] while `x30` still has its first value. Without either, the simulator stops with an error after the last instruction.',
+  ] },
+  { id: 'library', title: 'C library and serial port', blocks: [
+    'Programs in the simulator can call functions of **newlib**, a C library for small systems, such as `printf` and `memcpy`. It is the real library, and its code runs in the simulator like yours. To use a function, call it with [[bl]]. The arguments follow the usual rules; see [[calls]].',
+    program('stp  x29, x30, [sp, #-16]!\nldr  x0, =format                // first argument: the format\nmov  w1, #6                     // for the first %d\nmov  w2, #7                     // for the second\nmov  w3, #42                    // for the third\nbl   printf                     // print 6*7=42\nmov  w0, #0                     // the exit code\nldp  x29, x30, [sp], #16\nret\n.data\nformat: .asciz "%d*%d=%d"'),
+    { table: [['For', 'Functions'], ...Object.entries(FUNCTIONS).map(([title, names]) => [title.toLowerCase(), names.map((n) => `\`${n}\``).join(', ')])] },
+    '**What to watch for**',
+    { list: ['A call may change `x0`-`x17`, `x30` and the flags. Keep other values in `x19`-`x28`, and save `x30` before your first call.', '`sp` must be a multiple of 16.', '`%d` prints 32 bits. For all 64 bits of an X register, write `%ld` or `%lx`.', '`%f` takes a double, in `d0` if it is the first one. Numbers for `%d` and `%f` are counted separately: `printf("%f %d", x, n)` has `x` in `d0` and `n` in `w1`. Convert a single with [[fcvt]] first.', '`printf` holds text back until a line ends. `exit`, the exit call and returning from the program print the rest. After a fault it is lost.', 'If your program has a label with the name of a function, the label wins.', 'There are no files.'] },
+    'Stepping goes through a library function at once, because there is no source to show. The library is at `0x00420000`, after your code, and its data and the heap for `malloc` are at `0x20010000`, above the stack.',
+    '**The serial port.** The library sends its output to a UART, the serial port of the board, one byte at a time. The simulator has the one of the `virt` board of QEMU, a PL011 at `0x09000000`, so your code can also use it directly.',
+    { table: [['Register', 'Offset', 'Use'], ['`DR`', '`0x00`', 'write a byte to send it, read to take one that has arrived'], ['`FR`', '`0x18`', 'bit 5 is 1 while the sender is full, and bit 4 while nothing has arrived'], ['`CR`', '`0x30`', 'control: `0x301` switches the UART, the sender and the receiver on']] },
+    program("ldr  x1, =0x09000000            // the UART\nmov  w0, #0x301\nstr  w0, [x1, #0x30]\nmov  w0, #'A'\nstr  w0, [x1]                   // print A\nret"),
+    'In the simulator, bytes are sent at once. The port causes no interrupts.',
+    '**Keyboard input.** Type into the line below the output and press Enter. A program that needs input waits for it. What you type appears in the output when the program reads it, and stepping back makes it unread again. The simplest ways to read are the services `svc #7` for a character, `svc #8` for a line and `svc #9` for a number.',
+    { code: '.data\nquestion: .asciz "Number? "\n.text\n        ldr  x0, =question\n        svc  #3\n        svc  #9                 // wait for a number, in x0\n        lsl  x0, x0, #1\n        svc  #2                 // twice the number\n        ret' },
+    '**Running in QEMU.** The **QEMU** button of the simulator downloads your program as a project. Unpack it and type `make run`. It needs only the assembler and linker for 64-bit ARM and QEMU, whose packages are named at the top of the Makefile, and no C compiler, because the library is in the project. The start code switches on the MMU so that your code, data and stack have the same addresses as in the simulator. The services `svc #0` to `svc #9` work there too, and [[brk]] is skipped.',
   ] },
   { id: 'idioms', title: 'Useful patterns', blocks: [
     '**Absolute value, minimum and maximum**, without a branch:',

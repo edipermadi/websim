@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ARM_COURSE_HELP, ARM_HELP } from '../src/arm-help'
-import { A64_HELP } from '../src/arm-v8/help'
+import { A64_COURSE_HELP, A64_HELP } from '../src/arm-v8/help'
 import { MNEMONICS as A64_NAMES } from '../src/arm-v8/assembler'
 import { GROUPS } from '../src/core/libc'
 import { FUNCTIONS } from '../src/core/libc/docs'
@@ -45,6 +45,8 @@ describe('suggestions', () => {
     expect(names(ARM_HELP, 'ldr r3, =put|')).toEqual(['puts', 'putchar'])
     expect(names(ARM_HELP, 'mov r0, prin|')).toEqual([])
     expect(names(ARM_COURSE_HELP, 'bl prin|')).toEqual([])
+    expect(names(A64_HELP, 'bl prin|')).toEqual(['printf'])
+    expect(names(A64_COURSE_HELP, 'bl prin|')).toEqual([])
   })
   it('keeps out of the way', () => {
     for (const t of ['a|', 'mov r0, #12|', 'nop|', '.cpu cort|', '|']) expect(names(ARM_HELP, t), t).toEqual([])

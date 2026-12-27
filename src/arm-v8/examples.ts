@@ -49,6 +49,131 @@ message:
 `,
   },
   {
+    id: 'printf', title: 'C library: printf',
+    output: 'The C library prints through a serial port.\n 1 squared is  1\n 2 squared is  4\n 3 squared is  9\nresult of copy: "AArch64", 7 characters\nhalf of 5 is 2.50\n',
+    source: `// Calls functions of newlib, a C library for small systems. It prints through the serial port.
+// The QEMU button downloads this program, ready to run in QEMU with the same library.
+
+        .text
+        .global main
+main:
+        stp     x19, x30, [sp, #-16]!   // sp stays a multiple of 16
+        ldr     x0, =title
+        bl      puts                    // prints a string and a new line
+
+        mov     w19, #1
+1:
+        ldr     x0, =line               // first argument: the format
+        mov     w1, w19                 // for the first %2d
+        mul     w2, w19, w19            // for the second
+        bl      printf                  // may change x0-x18, but not x19
+        add     w19, w19, #1
+        cmp     w19, #3
+        b.le    1b
+
+        ldr     x0, =copy               // to
+        ldr     x1, =name               // from
+        mov     x2, #8                  // bytes, with the 0 at the end
+        bl      memcpy
+        ldr     x0, =copy
+        bl      strlen
+        mov     x2, x0
+        ldr     x1, =copy
+        ldr     x0, =result
+        bl      printf
+
+        ldr     x0, =half
+        fmov    d0, #2.5                // %f takes a double, in d0
+        bl      printf
+
+        mov     w0, #0                  // the exit code
+        ldp     x19, x30, [sp], #16
+        ret                             // returning from main ends the program
+
+        .section .rodata
+title:  .asciz  "The C library prints through a serial port."
+line:   .asciz  "%2d squared is %2d\\n"
+result: .asciz  "result of copy: \\"%s\\", %ld characters\\n"
+half:   .asciz  "half of 5 is %.2f\\n"
+name:   .asciz  "AArch64"
+
+        .bss
+copy:   .space  8
+`,
+  },
+  {
+    id: 'input', title: 'Keyboard input: guess the number',
+    input: '50\n30\n42\n',
+    output: 'Guess a number from 1 to 100: 50\nToo high. Try again: 30\nToo low. Try again: 42\nRight! Guesses: 3\n',
+    source: `// Reads numbers from the line below the output. The program waits there until you press Enter.
+// svc #7 reads a character, svc #8 a line, and svc #9 a number.
+        .equ    SECRET, 42
+
+        .text
+        .global main
+main:
+        mov     x19, #0                 // number of guesses
+        ldr     x0, =question
+ask:
+        svc     #3                      // print the string at x0
+        svc     #9                      // wait for a number, in x0
+        add     x19, x19, #1
+        cmp     x0, #SECRET
+        b.eq    right
+        ldr     x1, =high
+        ldr     x2, =low
+        csel    x0, x1, x2, gt
+        b       ask
+right:
+        ldr     x0, =done
+        svc     #3
+        mov     x0, x19
+        svc     #2
+        mov     x0, #'\\n'
+        svc     #1
+        mov     x0, #0
+        ret
+
+        .section .rodata
+question: .asciz "Guess a number from 1 to 100: "
+high:   .asciz  "Too high. Try again: "
+low:    .asciz  "Too low. Try again: "
+done:   .asciz  "Right! Guesses: "
+`,
+  },
+  {
+    id: 'uart', title: 'Serial port without a library',
+    output: 'Hello, UART!\n',
+    source: `// Drives the serial port of QEMU's virt board, a PL011, by its registers.
+        .equ    UART, 0x09000000
+        .equ    DATA, 0x00              // write a byte to send it
+        .equ    FLAGS, 0x18             // bit 5: the sender is full
+        .equ    CONTROL, 0x30           // bits 0, 8 and 9: UART, sender and receiver on
+
+        .text
+        .global main
+main:
+        ldr     x1, =UART
+        mov     w0, #0x301
+        str     w0, [x1, #CONTROL]
+        ldr     x2, =message
+next:
+        ldrb    w0, [x2], #1
+        cbz     w0, done
+wait:
+        ldr     w3, [x1, #FLAGS]
+        tbnz    w3, #5, wait            // no space for another byte yet
+        str     w0, [x1, #DATA]
+        b       next
+done:
+        mov     x0, #0
+        ret
+
+        .section .rodata
+message: .asciz "Hello, UART!\\n"
+`,
+  },
+  {
     id: 'fibonacci', title: 'Fibonacci', output: '0 1 1 2 3 5 8 13 21 34 55 89 \nF(90) = 2880067194370816120\n',
     source: `// Fibonacci numbers. The 90th one needs 64 bits.
         .equ    COUNT, 12

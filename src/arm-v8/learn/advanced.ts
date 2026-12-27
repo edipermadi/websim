@@ -272,6 +272,7 @@ export const ADVANCED: Unit[] = [
       { file: 'hello.s', plain: true, code: LINUX },
       { plain: true, code: 'as -g -o hello.o hello.s\nld -o hello hello.o\n./hello\necho $?         # shows the exit code' },
       'On a Mac with an Apple chip, the instructions are the same, but the system calls, the names of labels and the ways to get an address differ.',
+      '**The short way.** The **QEMU** button of the simulator downloads your program with everything around it: start code, a Makefile, the services such as `svc #2`, and a C library with `printf`. Unpack it and type `make run`. The rest of this section does the same by hand, so that you know what is needed.',
       '**On any other computer**, QEMU can emulate a whole ARM machine. On Debian or Ubuntu, this installs what you need:',
       { plain: true, code: 'sudo apt install make binutils-aarch64-linux-gnu \\\n                 qemu-system-arm gdb-multiarch' },
       'Put these three files in an empty folder. `main.s` is your program. The others stay the same from one project to the next.',

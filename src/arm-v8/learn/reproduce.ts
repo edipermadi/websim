@@ -17,7 +17,7 @@ export const numberOf = (a: Arg64, k: number): bigint | null =>
   typeof a === 'number' || typeof a === 'bigint' ? BigInt.asUintN(64, BigInt(a)) : typeof a === 'object' && 'w' in a ? (junk(k) & ~0xffffffffn) | BigInt(a.w >>> 0) : null
 
 /** Only offer a program that the simulator can run. A learner's own `_start`, for example, gets in the way. */
-const usable = (source: string) => (assemble(source).program ? source : undefined)
+const usable = (source: string) => (assemble(source, false).program ? source : undefined)
 const MARKER = '// ---- Added to step through a failed check. It starts at _start. ----'
 export const usesVectors = (source: string) => /\b[vqdsb]\d+\b/.test(source.replace(/\/\/.*/g, ''))
 
