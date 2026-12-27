@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import InstructionBits from '../components/InstructionBits.vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
 import { disassemble, fieldsOf } from './isa'
@@ -40,14 +41,7 @@ const info = computed(() => {
         <a v-if="info.article" :href="info.article" target="_blank">Read more</a>{{ ' ' }}
         <span v-if="info.test" :class="info.test.holds ? 'pass' : 'skip'">{{ info.test.text }}</span>
       </p>
-      <div class="bits whole">
-        <div class="half">
-          <div v-for="(f, k) in info.fields" :key="k" class="field" :class="f.kind" :style="{ gridColumn: `span ${f.bits.length}` }" :title="f.name ? `${f.name} = ${f.value}` : 'Fixed bits'">
-            <span class="cells"><i v-for="(b, n) in f.bits" :key="n">{{ b }}</i></span>
-            <span class="field-name">{{ f.name }}</span>
-          </div>
-        </div>
-      </div>
+      <InstructionBits :rows="[info.fields]" :tops="[31]" unnamed="Fixed bits" />
     </template>
     <p v-else class="empty">No instruction at the program counter.</p>
   </section>

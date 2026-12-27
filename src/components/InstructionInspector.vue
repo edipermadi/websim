@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import InstructionBits from './InstructionBits.vue'
 import { useSimulator } from '../composables/useSimulator'
 import type { Machine } from '../core/machine'
 import { COND_NAMES, hex } from '../core/bits'
@@ -33,7 +34,8 @@ const info = computed(() => {
   const article = book.articleFor(text.mnemonic, !!i.neon || i.op === 'vmovlane' || i.op === 'vdupcore')
   const halves = i.size === 4 ? [fields.filter((f) => f.high >= 16), fields.filter((f) => f.high < 16)] : [fields]
   return {
-    pc, text, halves, form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op), article: article && `./${book.path}/#${article}`,
+    // Thumb numbers each halfword from 15; ARM numbers the whole word from 31.
+    pc, text, halves, tops: i.size === 4 ? [i.arm ? 31 : 15, 15] : [15], form: i.arm ? 'ARM' : `Thumb, ${i.size * 8}-bit`, about: describeOp(i.op), article: article && `./${book.path}/#${article}`,
     cond: cond === 14 ? null : { name: COND_NAMES[cond], pass: machine.passed(cond) },
   }
 })
@@ -51,14 +53,7 @@ const info = computed(() => {
         <a v-if="info.article" :href="info.article" target="_blank">Read more</a>
         <span v-if="info.cond" :class="info.cond.pass ? 'pass' : 'skip'">Condition {{ info.cond.name }} is {{ info.cond.pass ? 'true' : 'false, so it does nothing' }}.</span>
       </p>
-      <div class="bits">
-        <div v-for="(fields, h) in info.halves" :key="h" class="half">
-          <div v-for="f in fields" :key="f.high" class="field" :class="f.kind" :style="{ gridColumn: `span ${f.bits.length}` }" :title="f.name ? `${f.name} = ${f.value}` : 'Fixed opcode bits'">
-            <span class="cells"><i v-for="(b, k) in f.bits" :key="k">{{ b }}</i></span>
-            <span class="field-name">{{ f.name }}</span>
-          </div>
-        </div>
-      </div>
+      <InstructionBits :rows="info.halves" :tops="info.tops" unnamed="Fixed opcode bits" />
     </template>
     <p v-else class="empty">No instruction at the program counter.</p>
   </section>
