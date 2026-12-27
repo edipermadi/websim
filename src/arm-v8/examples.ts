@@ -1,6 +1,7 @@
 import type { Example } from '../examples'
+import { cookbook } from './cookbook'
 
-export const examples: Example[] = [
+const list: Example[] = [
   {
     id: 'hello', title: 'Hello, world', output: 'Hello, A64!\n',
     source: `// Prints a string one character at a time.
@@ -1149,3 +1150,5 @@ buffer: .space  128
 `,
   },
 ]
+
+export const examples: Example[] = [...list, ...cookbook]
