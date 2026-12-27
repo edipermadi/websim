@@ -122,6 +122,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .mem-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; }
 .mem-bar input { flex: 1 1 140px; max-width: 240px; min-width: 0; }
 .mem-bar [aria-invalid='true'] { border-color: var(--red); }
+.mem-bar select { flex: none; }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .mem-row { display: flex; gap: 14px; padding: 0 10px; font: 13px/1.6 var(--mono); white-space: pre; width: max-content; }
 .mem-addr, .mem-text { color: var(--muted); }
 .mem-bytes { display: flex; }

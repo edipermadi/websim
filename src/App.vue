@@ -5,6 +5,7 @@ import DisassemblyView from './components/DisassemblyView.vue'
 import MemoryView from './components/MemoryView.vue'
 import StackView from './components/StackView.vue'
 import ThemeSelect from './components/ThemeSelect.vue'
+import WatchView from './components/WatchView.vue'
 import { SPEEDS, useSimulator } from './composables/useSimulator'
 import { sendToExercise } from './learn/handoff'
 
@@ -13,7 +14,7 @@ const { arch, machine, tick, running, status, speed, program, source, exercise }
 
 const { examples } = arch
 
-const TABS = ['Machine code', 'Memory', 'Stack', 'Reference'] as const
+const TABS = ['Machine code', 'Memory', 'Stack', 'Watch', 'Reference'] as const
 const tab = ref<(typeof TABS)[number]>('Machine code')
 const ready = ref(false)
 const shareLabel = ref('Share')
@@ -130,6 +131,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <DisassemblyView v-if="tab === 'Machine code'" />
           <MemoryView v-else-if="tab === 'Memory'" />
           <StackView v-else-if="tab === 'Stack'" />
+          <WatchView v-else-if="tab === 'Watch'" />
           <component :is="arch.reference" v-else />
         </div>
       </section>

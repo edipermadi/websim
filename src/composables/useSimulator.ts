@@ -2,6 +2,7 @@ import { computed, ref, shallowRef } from 'vue'
 import type { Arch, CoreMachine, CoreProgram, Row } from '../arch'
 import { hex } from '../core/bits'
 import type { Diagnostic } from '../core/source'
+import { changedWatch, resolveWatch, watchHex, type Watch, type WatchSpec } from '../watch'
 import { exerciseFromHash, programFromHash, programHash } from '../share'
 
 const OUTPUT_LIMIT = 200_000
@@ -32,13 +33,22 @@ const breakpointLines = ref<number[]>([])
 const previous = shallowRef<Uint32Array>(new Uint32Array())
 const previousFp = shallowRef<Uint32Array>(new Uint32Array())
 const memoryAddress = ref(0)
+const watches = ref<WatchSpec[]>([])
+/** The watches in the loaded program, or what is wrong with them. */
+const watched = shallowRef<(Watch | string)[]>([])
+/** Their values before the last command, to show what changed. */
+const watchedBefore = shallowRef<(number | bigint | null)[]>([])
 
 let frame = 0
 let debounce = 0
 let breakAddresses = new Set<number>()
 
 const refresh = () => { tick.value++ }
-const snapshot = () => { [previous.value, previousFp.value] = arch.snapshot() }
+const watchValues = () => watched.value.map((w) => (typeof w === 'string' ? null : w.read()))
+const snapshot = () => {
+  [previous.value, previousFp.value] = arch.snapshot()
+  watchedBefore.value = watchValues()
+}
 
 function build(): void {
   pause()
@@ -77,6 +87,7 @@ function reset(): void {
   arch.load(program.value)
   notice.value = ''
   syncBreakpoints()
+  watched.value = watches.value.map(resolve)
   snapshot()
   refresh()
 }
@@ -95,6 +106,27 @@ function syncBreakpoints(): void {
     const hit = code.find(([, l]) => l >= line)
     if (hit) breakAddresses.add(hit[0])
   }
+}
+
+const resolve = (spec: WatchSpec): Watch | string => resolveWatch(spec, machine, program.value!, arch.register)
+
+/** Adds a watch. Returns what is wrong with it, or ''. */
+function addWatch(spec: WatchSpec): string {
+  if (!flush()) return 'The program must assemble first.'
+  if (watches.value.some((w) => w.text === spec.text && (w.size === spec.size || arch.register(w.text)))) return `${spec.text} is already watched.`
+  const w = resolve(spec)
+  if (typeof w === 'string') return w
+  watches.value = [...watches.value, spec]
+  watched.value = [...watched.value, w]
+  watchedBefore.value = [...watchedBefore.value, w.last]
+  return ''
+}
+
+function removeWatch(index: number): void {
+  const others = <T>(list: T[]) => list.filter((_, k) => k !== index)
+  watches.value = others(watches.value)
+  watched.value = others(watched.value)
+  watchedBefore.value = others(watchedBefore.value)
 }
 
 const finished = () => machine.stopped !== null && machine.stopped.kind !== 'breakpoint'
@@ -134,6 +166,8 @@ function start(until: () => boolean, fixedRate: number | null): void {
   snapshot()
   notice.value = ''
   running.value = true
+  // Changes from single steps, or from stepping back, are not news.
+  changedWatch(watched.value)
   let last = performance.now()
   let owed = 1
   let first = true
@@ -144,7 +178,16 @@ function start(until: () => boolean, fixedRate: number | null): void {
       return false
     }
     first = false
-    if (!machine.step() || until()) return false
+    const { pc } = machine
+    const alive = machine.step()
+    const change = watched.value.length ? changedWatch(watched.value) : null
+    if (change) {
+      const { size } = watched.value[change.index] as Watch
+      const line = program.value?.lineOf.get(pc)
+      notice.value = `Paused: ${watches.value[change.index].text} changed from ${watchHex(change.from, size)} to ${watchHex(change.to, size)}${line ? ` in line ${line}` : ''}.`
+      return false
+    }
+    if (!alive || until()) return false
     if (machine.output.length > OUTPUT_LIMIT) {
       notice.value = 'Paused: the program has printed more than 200,000 characters.'
       return false
@@ -218,5 +261,6 @@ export function useArch<M extends CoreMachine, P extends CoreProgram>(a: Arch<M,
 /** The one simulator of the page. Views for a single CPU name its machine type. */
 export const useSimulator = <M extends CoreMachine = CoreMachine>() => ({
   arch, machine: machine as M, tick, source, exercise, errors, program, running, speed, breakpointLines, previous, previousFp, memoryAddress, rows, currentLine, status,
+  watches, watched, watchedBefore, addWatch, removeWatch,
   init, setSource, reset, setBreakpoints, step, back, stepOver, run, shareUrl,
 })

@@ -8,6 +8,7 @@ import { hex } from './core/bits'
 import { decode } from './core/decoder'
 import { decodeArm } from './core/decoder-arm'
 import { disassemble } from './core/disasm'
+import { regNumber } from './core/operands'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './core/machine'
 import { examples } from './examples'
 
@@ -64,6 +65,11 @@ export const ARM_V7: Arch<Machine, Program> = {
   callReturn() {
     const i = machine.instructionAt(machine.pc)
     return i && (i.op === 'bl' || i.op === 'blx') ? machine.pc + i.size : null
+  },
+  register(name) {
+    const n = regNumber(name)
+    // The program counter changes all the time.
+    return n >= 0 && n < 15 ? { read: () => machine.r[n], size: 4 } : null
   },
   hint: (value) => (value >= 0xffffffe0 && machine.profile === 'm' ? 'return from exception' : ''),
   emptyStack: 'The stack is empty. push stores registers here and moves sp down.',

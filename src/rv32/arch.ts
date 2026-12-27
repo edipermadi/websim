@@ -3,7 +3,7 @@ import { hex } from '../core/bits'
 import { assemble, type Program } from './assembler'
 import { examples } from './examples'
 import InstructionInspector from './InstructionInspector.vue'
-import { decode, disassemble } from './isa'
+import { decode, disassemble, regNumber } from './isa'
 import { riscv } from './language'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './machine'
 import { RV32_KEY } from './learn/key'
@@ -48,6 +48,11 @@ export const RV32: Arch<Machine, Program> = {
     const i = machine.instructionAt(machine.pc)
     // A jump that saves the return address in ra is a call.
     return i && (i.op === 'jal' || i.op === 'jalr') && i.rd === 1 ? machine.pc + 4 : null
+  },
+  register(name) {
+    const n = regNumber(name)
+    // x0 is always 0.
+    return n > 0 ? { read: () => machine.r[n], size: 4 } : null
   },
   emptyStack: 'The stack is empty. A function makes room by subtracting from sp, then stores registers with sw.',
   registers: RegisterPanel,

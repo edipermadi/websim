@@ -1,6 +1,6 @@
 import type { Arch, Row } from '../arch'
 import { hex } from '../core/bits'
-import { assemble, type Program } from './assembler'
+import { assemble, register, type Program } from './assembler'
 import { examples } from './examples'
 import InstructionInspector from './InstructionInspector.vue'
 import { decode, disassemble } from './isa'
@@ -48,6 +48,11 @@ export const A64: Arch<Machine, Program> = {
   callReturn() {
     const i = machine.instructionAt(machine.pc)
     return i && (i.op === 'bl' || i.op === 'blr') ? machine.pc + 4 : null
+  },
+  register(name) {
+    const r = register(name)
+    if (!r || r.zero) return null
+    return r.sf ? { read: () => machine.x[r.n], size: 8 } : { read: () => machine.r[2 * r.n], size: 4 }
   },
   emptyStack: 'The stack is empty. A function makes room by subtracting from sp, then stores registers with stp.',
   registers: RegisterPanel,

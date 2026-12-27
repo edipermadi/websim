@@ -26,6 +26,9 @@ export interface CoreMachine {
   peek(address: number): number | null
 }
 
+/** A value that can be looked at again and again. */
+export interface Readable { read(): number | bigint; /** In bytes. */ size: number }
+
 export interface CoreProgram {
   code: Uint8Array
   data: Uint8Array
@@ -70,6 +73,8 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   rows(program: P): Row[]
   /** If the next instruction is a call, the address it returns to. */
   callReturn(): number | null
+  /** A register that can be watched, by any of its names; null if there is none. */
+  register(name: string): Readable | null
   /** Names special values on the stack. */
   hint?(value: number): string
   emptyStack: string

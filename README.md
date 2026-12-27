@@ -29,7 +29,7 @@ The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/bo
 
 - Assembler using GNU `as` syntax. For ARM, unified syntax: ARM and Thumb state, literal pools, IT blocks, local labels, expressions and automatic 16/32-bit encoding selection
 - Executes the encoded machine code, not the source text
-- Run at several speeds, step, step over, **step back** (up to 20,000 instructions) and breakpoints
+- Run at several speeds, step, step over, **step back** (up to 20,000 instructions), breakpoints, and watches that pause when a register or a place in memory changes
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
 - Bit-by-bit view of the next instruction, plus machine code, memory and stack views
 - Share a program as a link; the code stays in the URL fragment
