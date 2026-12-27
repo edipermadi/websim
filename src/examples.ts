@@ -1,4 +1,6 @@
-export interface Example { id: string; title: string; source: string; output: string; /** What to type for this output. */ input?: string }
+import { cookbook } from './cookbook'
+
+export interface Example { id: string; title: string; /** The heading for it in the menu, if it has one. */ group?: string; source: string; output: string; /** What to type for this output. */ input?: string }
 
 const list: Example[] = [
   {
@@ -966,4 +968,4 @@ waiting: .space 4                       @ saved stack pointer of the task that i
 `,
   },
 ]
-export const examples = list
+export const examples: Example[] = [...list, ...cookbook]

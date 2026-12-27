@@ -37,6 +37,8 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - Registers and memory can be edited while a program is paused, and step back undoes that too
 - On ARM v7, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
+- On ARM v7, a cookbook of 15 small tasks, each solved in pure Thumb-2 and in pure ARM code
+- The editor and the pane with memory and machine code can be maximized
 - Panes can be resized with the dividers between them; the page remembers it, and "Reset layout" undoes it
 - On ARM v7, the program as ARM and as Thumb-2 code side by side, line by line, with the size of both
 - Bit-by-bit view of the next instruction, plus machine code, memory and stack views; memory shows as bytes, halfwords, words or doublewords, in hex, signed, unsigned or as floats
@@ -183,6 +185,8 @@ npm run dev      # local server; open /arm-v7/, /arm-v8/ or /rv32/
 npm test
 npm run build    # type-check and build to dist/
 ```
+
+The cookbook is in `src/cookbook.ts`; the tests check that each recipe uses only its instruction set and prints what it should.
 
 The page, editor, memory and stack views are shared. `src/arch.ts` defines what an architecture supplies: its CPU, assembler, examples, and register, inspector and reference views. `src/arm-v7.ts`, `src/arm-v8/arch.ts` and `src/rv32/arch.ts` do so.
 

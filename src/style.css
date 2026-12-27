@@ -9,6 +9,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 600; }
 h1 span { font-weight: 400; font-size: 15px; color: var(--muted); margin-left: 4px; }
 .controls { display: flex; flex-wrap: wrap; gap: 6px; }
 .controls.end { margin-left: auto; }
+.controls.end select { max-width: 218px; }
 button, select, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 11px; min-height: 32px; }
 button, select { cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--green); }
@@ -157,6 +158,14 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280p
 .reference dt { font: 13px/1.6 var(--mono); color: var(--green); }
 .reference dd { margin: 0; }
 
+.left, .tabs { position: relative; }
+.maximize { position: absolute; z-index: 5; top: 5px; right: 5px; display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border-color: transparent; color: var(--muted); }
+.left > .maximize { right: 20px; }
+.maximize:hover { color: var(--green); }
+.tabs .tablist { padding-right: 38px; }
+main.max { grid-template-columns: minmax(0, 1fr); }
+.max > .divider, .max .divider, .max-editor > .right, .max-editor .console, .max-tabs > .left, .max-tabs .top { display: none; }
+
 /* When the column with the registers was made narrow. */
 @container right (max-width: 480px) {
   .regs { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); }
@@ -182,6 +191,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280p
   .editor { flex: none; height: 46vh; }
   .console { flex: none; max-height: 230px; }
   .tabs { height: 440px; flex: none; }
+  #app:has(> .max) { height: 100dvh; }
+  .max .editor, .max .tabs { flex: 1; height: auto; }
 }
 @media (max-width: 560px) {
   h1 span { display: none; }

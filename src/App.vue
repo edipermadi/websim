@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CodeEditor from './components/CodeEditor.vue'
 import DisassemblyView from './components/DisassemblyView.vue'
+import MaximizeButton from './components/MaximizeButton.vue'
 import MemoryView from './components/MemoryView.vue'
 import PaneDivider from './components/PaneDivider.vue'
 import StackView from './components/StackView.vue'
@@ -16,6 +17,7 @@ const sim = useSimulator()
 const { arch, machine, tick, running, status, speed, program, source, exercise, canUndo } = sim
 
 const { examples } = arch
+const groups = [...new Set(examples.flatMap((e) => e.group ?? []))]
 
 const PANES = `${arch.storageKey}.panes`
 const panes = ref(loadPanes(PANES))
@@ -25,6 +27,15 @@ function resetLayout() {
   panes.value = {}
   keepPanes()
 }
+/** The pane that has the page to itself. */
+const maximized = ref<'editor' | 'tabs' | ''>('')
+const toggleMax = (pane: 'editor' | 'tabs') => { maximized.value = maximized.value ? '' : pane }
+/** Escape first closes a list of suggestions or a field. */
+function escape(e: KeyboardEvent) {
+  if (e.key === 'Escape' && !e.defaultPrevented && !(e.target instanceof HTMLInputElement)) maximized.value = ''
+}
+onMounted(() => window.addEventListener('keydown', escape))
+onBeforeUnmount(() => window.removeEventListener('keydown', escape))
 const topBox = ref<HTMLElement>()
 const sizes = computed(() => {
   const { left, output, top } = panes.value
@@ -138,7 +149,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <div class="controls end">
       <select :value="example" aria-label="Example program" @change="loadExample">
         <option value="" disabled>Your program</option>
-        <option v-for="e in examples" :key="e.id" :value="e.id">{{ e.title }}</option>
+        <option v-for="e in examples.filter((x) => !x.group)" :key="e.id" :value="e.id">{{ e.title }}</option>
+        <optgroup v-for="g in groups" :key="g" :label="g"><option v-for="e in examples.filter((x) => x.group === g)" :key="e.id" :value="e.id">{{ e.title }}</option></optgroup>
       </select>
       <button v-if="exercise" type="button" class="primary" title="Puts this code into the exercise and returns there" @click="useInExercise">{{ exerciseLabel }}</button>
       <button v-if="arch.project" type="button" :disabled="!program" :title="arch.project.title" @click="download">{{ arch.project.label }}</button>
@@ -152,9 +164,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <button v-if="moved" type="button" class="reset-layout" title="Gives all panes their usual size" @click="resetLayout">Reset layout</button>
   </div>
 
-  <main v-if="ready" :style="sizes">
+  <main v-if="ready" :style="sizes" :class="maximized && `max max-${maximized}`">
     <div class="left">
       <CodeEditor class="panel" />
+      <MaximizeButton name="the editor" :on="maximized === 'editor'" @toggle="toggleMax('editor')" />
       <PaneDivider label="Height of the editor" :share="panes.output" :least="[100, 130]" @move="panes.output = $event" @done="keepPanes" />
       <section class="panel console" aria-label="Program output">
         <h2>Output</h2>
@@ -173,6 +186,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </div>
       <PaneDivider label="Height of the registers" :share="panes.top" :least="[80, 130]" :most="() => topBox!.scrollHeight" @move="panes.top = $event" @done="keepPanes" />
       <section class="panel tabs">
+        <MaximizeButton name="this pane" :on="maximized === 'tabs'" @toggle="toggleMax('tabs')" />
         <div role="tablist" class="tablist">
           <button v-for="t in TABS" :key="t" type="button" role="tab" :aria-selected="tab === t" @click="tab = t">{{ t }}</button>
         </div>

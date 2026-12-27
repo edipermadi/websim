@@ -61,6 +61,8 @@ describe('ARM and Thumb-2 versions', () => {
         if (v.written || v.missing.size) continue
         // Interrupts work differently on CPUs with ARM state.
         if (['systick', 'pendsv'].includes(e.id)) continue
+        // It calls by reading pc, which is 8 bytes ahead in ARM state only.
+        if (e.id === 'arm-pointers') continue
         converted.push(`${e.id} ${name}`)
         const original = assemble(e.source).program!
         expect(run(v.program!, e.input ?? ''), `${e.id} ${name}`).toEqual(run(original, e.input ?? ''))
