@@ -165,6 +165,52 @@ array:  .word   19, -7, 255, 0, 64, 3, -40, 12
 `,
   },
   {
+    id: 'macros', title: 'Macros and register names',
+    output: '7 squared is 49\n8 squared is 64\n9 squared is 81\n',
+    source: `@ Names for registers, macros, and a table made by the assembler.
+number  .req    r4
+table   .req    r5
+
+        .macro  print_char code
+        movs    r0, #\\code
+        svc     #1
+        .endm
+
+        .macro  print_text text
+        ldr     r0, =text_\\@   @ \\@ is different in every use
+        svc     #3
+        .data
+text_\\@: .asciz "\\text"
+        .text
+        .endm
+
+_start:
+        ldr     table, =squares
+        movs    number, #7
+next:
+        mov     r0, number
+        svc     #2
+        print_text " squared is "
+        ldr     r0, [table, number, lsl #2]
+        svc     #2
+        print_char 10
+        adds    number, #1
+        cmp     number, #10
+        blo     next
+        movs    r0, #0
+        svc     #0
+
+        .data
+        .align  2
+squares:
+        .set    i, 0
+        .rept   10
+        .word   i * i
+        .set    i, i + 1
+        .endr
+`,
+  },
+  {
     id: 'jumptable', title: 'Jump table with TBB',
     output: '7 + 3 = 10\n7 - 3 = 4\n7 * 3 = 21\n7 / 3 = 2\n',
     source: `@ A switch statement built from a table branch.

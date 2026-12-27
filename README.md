@@ -27,7 +27,8 @@ The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/bo
 
 ## Features
 
-- Assembler using GNU `as` syntax. For ARM, unified syntax: ARM and Thumb state, literal pools, IT blocks, local labels, expressions and automatic 16/32-bit encoding selection
+- Macros, `.rept`, `.irp` and `.if` as in GNU `as`, on all three architectures
+- Assembler using GNU `as` syntax. For ARM, unified syntax: ARM and Thumb state, literal pools, IT blocks, local labels, expressions, `.req` and automatic 16/32-bit encoding selection
 - Executes the encoded machine code, not the source text
 - Run at several speeds, step, step over, **step back** (up to 20,000 instructions), breakpoints, and watches that pause when a register or a place in memory changes
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks

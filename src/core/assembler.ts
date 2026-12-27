@@ -1,6 +1,6 @@
 import { COND_NAMES } from './bits'
 import { dspByName } from './dsp'
-import { emitData, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from './source'
+import { emitData, errorAt, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from './source'
 import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './encoder'
 import { regNumber, type EncodeEnv } from './operands'
 import { encodeArm } from './encoder-arm'
@@ -52,7 +52,7 @@ function chooseFpu(statements: Statement[], profile: Profile, errors: Diagnostic
     else if (/^(neon|crypto)/.test(name)) kind = 'neon'
     else if (/^(fpv5-d16|vfp|fp-armv8)/.test(name)) kind = 'dp'
     else if (/^soft/.test(name)) kind = 'none'
-    else errors.push({ line: st.line, message: `Unknown FPU "${st.args}" (for example fpv4-sp-d16 or neon-vfpv4)` })
+    else errors.push(errorAt(st, `Unknown FPU "${st.args}" (for example fpv4-sp-d16 or neon-vfpv4)`))
   }
   if (kind === 'neon' && profile === 'm') return 'dp'
   if (kind) return kind
@@ -86,16 +86,16 @@ function chooseProfile(statements: Statement[], errors: Diagnostic[]): Profile {
     const name = st.args.toLowerCase()
     if (/^(cortex-m|armv[678]e?s?-?m)/.test(name)) named = 'm'
     else if (/^(cortex-a|cortex-r|arm\d|armv\d)/.test(name)) named = 'a'
-    else errors.push({ line: st.line, message: `Unknown ${st.op.slice(1)} "${st.args}" (for example cortex-m4 or cortex-a15)` })
+    else errors.push(errorAt(st, `Unknown ${st.op.slice(1)} "${st.args}" (for example cortex-m4 or cortex-a15)`))
   }
   const armCode = statements.find((st) => stateAfter(st, false))
-  if (named === 'm' && armCode) errors.push({ line: armCode.line, message: 'Cortex-M cores only run Thumb code; use .cpu cortex-a15 for ARM instructions' })
+  if (named === 'm' && armCode) errors.push(errorAt(armCode, 'Cortex-M cores only run Thumb code; use .cpu cortex-a15 for ARM instructions'))
   return named ?? (armCode ? 'a' : 'm')
 }
 
 export function assemble(source: string): AssembleResult {
   const errors: Diagnostic[] = []
-  const statements: Statement[] = parseSource(source, errors, startsComment).map((st) => ({ ...st, size: 0, arm: false }))
+  const statements: Statement[] = parseSource(source, errors, startsComment, { isRegister: (t) => regNumber(t) >= 0 || /^([sd]([12]?\d|3[01])|q(\d|1[0-5]))$/i.test(t), braces: true }).map((st) => ({ ...st, size: 0, arm: false }))
   const equs = new Map<string, { expr: string; st: Statement }>()
   const functions = new Set<string>()
   const defined = new Map<string, number>()
@@ -116,9 +116,9 @@ export function assemble(source: string): AssembleResult {
     for (const l of st.labels) {
       if (/^\d+$/.test(l)) continue
       armLabels.set(l, arm)
-      if (defined.has(l)) errors.push({ line: st.line, message: `Label "${l}" is already defined on line ${defined.get(l)}` })
+      if (defined.has(l)) errors.push(errorAt(st, `Label "${l}" is already defined on line ${defined.get(l)}`))
       else defined.set(l, st.line)
-      if (regNumber(l) >= 0) errors.push({ line: st.line, message: `"${l}" is a register name and cannot be a label` })
+      if (regNumber(l) >= 0) errors.push(errorAt(st, `"${l}" is a register name and cannot be a label`))
       if (pendingFunc) { functions.add(l); pendingFunc = false }
     }
     if (st.op === '.thumb_func') pendingFunc = true
@@ -128,12 +128,12 @@ export function assemble(source: string): AssembleResult {
     }
     if (st.op === '.equ' || st.op === '.set' || st.op === '.equiv') {
       const [name, ...expr] = splitOperands(st.args)
-      if (!name || !expr.length) errors.push({ line: st.line, message: `${st.op} needs a name and a value` })
+      if (!name || !expr.length) errors.push(errorAt(st, `${st.op} needs a name and a value`))
       else equs.set(name, { expr: expr.join(','), st })
     }
     if (st.op && st.op[0] !== '.' && !/^it[te]{0,3}$/.test(st.op)) {
       const m = parseMnemonic(st.op)
-      if (!m) errors.push({ line: st.line, message: unknownInstruction(st.op, ALL_BASES) })
+      if (!m) errors.push(errorAt(st, unknownInstruction(st.op, ALL_BASES)))
       else { st.mnemonic = m; st.operands = splitOperands(st.args) }
     }
   }
@@ -347,7 +347,7 @@ export function assemble(source: string): AssembleResult {
         }
       } catch (e) {
         if (!(e instanceof AsmError)) throw e
-        if (final) errors.push({ line: st.line, message: e.message })
+        if (final) errors.push(errorAt(st, e.message))
         // Keep later addresses sensible while layout is still settling.
         if (isCode && section === 'text') { st.size ||= st.arm ? 4 : 2; for (let k = 0; k < st.size; k++) emit(0, 1) }
       }

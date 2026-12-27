@@ -1,4 +1,5 @@
 import { AsmError, evaluate, parseString, splitOperands, type ExprEnv } from './expr'
+import { expand, type Dialect, type Part } from './macros'
 import { doubleBits, singleBits } from './vfp'
 
 /** The parts of an assembler that do not depend on the architecture. */
@@ -10,7 +11,11 @@ export interface SourceStatement {
   labels: string[]
   op: string
   args: string
+  /** Added to errors: where in a macro the statement is written. */
+  note?: string
 }
+
+export const errorAt = (st: SourceStatement, message: string): Diagnostic => ({ line: st.line, message: message + (st.note ?? '') })
 
 /** A point in the program: its address, and the numeric labels before it. */
 export interface Place { at: number; before: Map<string, number[]> }
@@ -22,9 +27,9 @@ export interface SourceListing {
   kind: 'code' | 'data'
 }
 
-/** Removes comments while keeping line structure, and splits on `;`. */
-export function parseSource(source: string, errors: Diagnostic[], startsComment: (line: string, at: number) => boolean): SourceStatement[] {
-  const out: SourceStatement[] = []
+/** Removes comments while keeping line structure, splits on `;`, and expands macros. */
+export function parseSource(source: string, errors: Diagnostic[], startsComment: (line: string, at: number) => boolean, dialect: Dialect): SourceStatement[] {
+  const out: Part[] = []
   let block = false
   source.split(/\r?\n/).forEach((raw, idx) => {
     const line = idx + 1
@@ -37,6 +42,8 @@ export function parseSource(source: string, errors: Diagnostic[], startsComment:
       }
       const ch = raw[i]
       if (raw.startsWith('/*', i)) { block = true; i++; text += ' '; continue }
+      // The number of a macro call, not a comment.
+      if (raw.startsWith('\\@', i)) { text += '\\@'; i++; continue }
       if (startsComment(raw, i)) break
       if (ch === ';') { parts.push(text); text = ''; continue }
       if (ch === '"') {
@@ -55,19 +62,10 @@ export function parseSource(source: string, errors: Diagnostic[], startsComment:
       text += ch
     }
     parts.push(text)
-    for (const part of parts) {
-      let rest = part.trim()
-      const labels: string[] = []
-      for (let m; (m = /^([A-Za-z_.$][\w.$]*|\d+)\s*:\s*/.exec(rest)); rest = rest.slice(m[0].length)) labels.push(m[1])
-      const eq = /^([A-Za-z_.$][\w.$]*)\s*=\s*(.+)$/.exec(rest)
-      if (eq) rest = `.set ${eq[1]}, ${eq[2]}`
-      const om = /^(\S+)\s*(.*)$/s.exec(rest)
-      if (!labels.length && !om) continue
-      out.push({ line, labels, op: om ? om[1].toLowerCase() : '', args: om ? om[2].trim() : '' })
-    }
+    for (const part of parts) if (part.trim()) out.push({ line, text: part.trim() })
   })
   if (block) errors.push({ line: source.split('\n').length, message: 'Unterminated /* comment' })
-  return out
+  return expand(out, errors, dialect)
 }
 
 export function unknownInstruction(name: string, known: Iterable<string>): string {

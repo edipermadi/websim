@@ -1,6 +1,6 @@
 import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, splitOperands, type ExprEnv } from '../core/expr'
-import { emitData, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
+import { emitData, errorAt, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
 import { ISA, encode, regNumber } from './isa'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
@@ -39,23 +39,23 @@ const signed = (v: number) => (v > 0x7fffffff && v <= 0xffffffff ? v - 2 ** 32 :
 
 export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
-  const statements: Statement[] = parseSource(source, errors, (line, at) => line[at] === '#').map((st) => ({ ...st, size: 0 }))
+  const statements: Statement[] = parseSource(source, errors, (line, at) => line[at] === '#', {}).map((st) => ({ ...st, size: 0 }))
   const equs = new Map<string, { expr: string; st: Statement }>()
   const defined = new Map<string, number>()
 
   for (const st of statements) {
     for (const l of st.labels) {
       if (/^\d+$/.test(l)) continue
-      if (defined.has(l)) errors.push({ line: st.line, message: `Label "${l}" is already defined on line ${defined.get(l)}` })
+      if (defined.has(l)) errors.push(errorAt(st, `Label "${l}" is already defined on line ${defined.get(l)}`))
       else defined.set(l, st.line)
-      if (regNumber(l) >= 0) errors.push({ line: st.line, message: `"${l}" is a register name and cannot be a label` })
+      if (regNumber(l) >= 0) errors.push(errorAt(st, `"${l}" is a register name and cannot be a label`))
     }
     if (st.op === '.equ' || st.op === '.set' || st.op === '.equiv') {
       const [name, ...expr] = splitOperands(st.args)
-      if (!name || !expr.length) errors.push({ line: st.line, message: `${st.op} needs a name and a value` })
+      if (!name || !expr.length) errors.push(errorAt(st, `${st.op} needs a name and a value`))
       else equs.set(name, { expr: expr.join(','), st })
     }
-    if (st.op && st.op[0] !== '.' && !MNEMONICS.has(st.op)) errors.push({ line: st.line, message: st.op === '//' ? 'Comments start with #' : unknownInstruction(st.op, MNEMONICS) })
+    if (st.op && st.op[0] !== '.' && !MNEMONICS.has(st.op)) errors.push(errorAt(st, st.op === '//' ? 'Comments start with #' : unknownInstruction(st.op, MNEMONICS)))
   }
   if (errors.length) return { program: null, errors }
 
@@ -321,7 +321,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         } else directive(st)
       } catch (e) {
         if (!(e instanceof AsmError)) throw e
-        if (final) errors.push({ line: st.line, message: e.message })
+        if (final) errors.push(errorAt(st, e.message))
         // Keep later addresses sensible while layout is still settling.
         if (isCode && section === 'text') { st.size ||= 4; emit(0, st.size) }
       }

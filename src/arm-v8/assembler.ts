@@ -1,6 +1,6 @@
 import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, evaluate64, splitOperands, type ExprEnv } from '../core/expr'
-import { emitData, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
+import { emitData, errorAt, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
 import { BARRIERS, CONDS, EXTENDS, HINTS, PREFETCHES, SHIFTS, SYSTEM_REGISTERS, encodeBitmask, movable } from './isa'
 import { BY_NAME, encodeSimd, isVectorOperand, scalarRegister } from './simd'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
@@ -467,23 +467,23 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
 
 export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
-  const statements: SourceStatement[] = parseSource(source, errors, (line, at) => line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim()))
+  const statements: SourceStatement[] = parseSource(source, errors, (line, at) => line.startsWith('//', at) || (line[at] === '#' && !line.slice(0, at).trim()), { isRegister: (t) => !!register(t) || !!scalarRegister(t) || /^v([12]?\d|3[01])$/i.test(t) })
   /** Names defined by .equ and .set, with their expressions. */
   const equs = new Map<string, string[]>()
   const defined = new Map<string, number>()
   for (const st of statements) {
     for (const l of st.labels) {
       if (/^\d+$/.test(l)) continue
-      if (defined.has(l)) errors.push({ line: st.line, message: `Label "${l}" is already defined on line ${defined.get(l)}` })
+      if (defined.has(l)) errors.push(errorAt(st, `Label "${l}" is already defined on line ${defined.get(l)}`))
       else defined.set(l, st.line)
-      if (register(l)) errors.push({ line: st.line, message: `"${l}" is a register name and cannot be a label` })
+      if (register(l)) errors.push(errorAt(st, `"${l}" is a register name and cannot be a label`))
     }
     if (st.op === '.equ' || st.op === '.set' || st.op === '.equiv') {
       const [name, ...expr] = splitOperands(st.args)
-      if (!name || !expr.length) errors.push({ line: st.line, message: `${st.op} needs a name and a value` })
+      if (!name || !expr.length) errors.push(errorAt(st, `${st.op} needs a name and a value`))
       else equs.set(name, [...(equs.get(name) ?? []), expr.join(',').replace(/^#/, '')])
     }
-    if (st.op && st.op[0] !== '.' && !MNEMONICS.has(st.op)) errors.push({ line: st.line, message: st.op[0] === '@' ? 'Comments start with //' : unknownInstruction(st.op, MNEMONICS) })
+    if (st.op && st.op[0] !== '.' && !MNEMONICS.has(st.op)) errors.push(errorAt(st, st.op[0] === '@' ? 'Comments start with //' : unknownInstruction(st.op, MNEMONICS)))
   }
   /** Whether a constant depends on itself. One that is defined again may use its earlier value. */
   const circular = (name: string, seen: string[]): boolean => {
@@ -492,7 +492,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
   }
   for (const st of statements) {
     const name = ['.equ', '.set', '.equiv'].includes(st.op) ? splitOperands(st.args)[0] : ''
-    if (name && circular(name, [])) errors.push({ line: st.line, message: `"${name}" is defined in terms of itself` })
+    if (name && circular(name, [])) errors.push(errorAt(st, `"${name}" is defined in terms of itself`))
   }
   if (errors.length) return { program: null, errors }
 
@@ -625,7 +625,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         } else directive(st)
       } catch (e) {
         if (!(e instanceof AsmError)) throw e
-        if (final) errors.push({ line: st.line, message: e.message })
+        if (final) errors.push(errorAt(st, e.message))
         if (isCode && section === 'text') emit(0, 4)
       }
       if (!isCode && before === 'text' && section === 'text' && listing.length === listed && here() > start) listing.push({ address: start, size: here() - start, line: st.line, kind: 'data' })

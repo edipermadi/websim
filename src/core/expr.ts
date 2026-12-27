@@ -8,10 +8,10 @@ export interface ExprEnv {
 }
 
 const ESCAPES: Record<string, number> = { n: 10, t: 9, r: 13, b: 8, f: 12, '0': 0, '\\': 92, "'": 39, '"': 34 }
-const TOKEN = /\s*(0[xX][0-9a-fA-F]+|0[bB][01]+(?![\w])|\d+[bf](?![\w])|\d+|'(?:\\.|[^\\])'?|[A-Za-z_.$][\w.$]*|<<|>>|[-+*/%&|^~()])/y
+const TOKEN = /\s*(0[xX][0-9a-fA-F]+|0[bB][01]+(?![\w])|\d+[bf](?![\w])|\d+|'(?:\\.|[^\\])'?|[A-Za-z_.$][\w.$]*|<<|>>|&&|\|\||[=!<>]=|<>|[-+*/%&|^~()!<>])/y
 
 /** Lowest precedence first. This is the order of GNU as, which differs from C. */
-const LEVELS: string[][] = [['+', '-'], ['|', '^', '&'], ['*', '/', '%', '<<', '>>']]
+const LEVELS: string[][] = [['||'], ['&&'], ['==', '!=', '<>', '<', '<=', '>', '>='], ['+', '-'], ['|', '^', '&'], ['*', '/', '%', '<<', '>>']]
 
 /** Evaluates an integer expression for a 32-bit CPU. Unknown symbols are reported as errors. */
 export function evaluate(text: string, env: ExprEnv): number {
@@ -45,6 +45,7 @@ function calculate(text: string, env: ExprEnv): { value: bigint; wraps: boolean 
     if (t === undefined) throw new AsmError(`Expression "${text.trim()}" ends too early`)
     if (t === '-') return int(-primary())
     if (t === '+') return primary()
+    if (t === '!') return primary() ? 0n : 1n
     if (t === '~') { wraps = true; return ~primary() }
     if (t === '(') {
       const v = binary(0)
@@ -78,6 +79,15 @@ function calculate(text: string, env: ExprEnv): { value: bigint; wraps: boolean 
       const op = tokens[p++]
       const b = binary(level + 1)
       switch (op) {
+        case '||': a = a || b ? 1n : 0n; break
+        case '&&': a = a && b ? 1n : 0n; break
+        // A comparison that is true gives -1, with all bits set.
+        case '==': a = a === b ? -1n : 0n; break
+        case '!=': case '<>': a = a !== b ? -1n : 0n; break
+        case '<': a = a < b ? -1n : 0n; break
+        case '<=': a = a <= b ? -1n : 0n; break
+        case '>': a = a > b ? -1n : 0n; break
+        case '>=': a = a >= b ? -1n : 0n; break
         case '|': a = a | b; break
         case '^': a = a ^ b; break
         case '&': a = a & b; break

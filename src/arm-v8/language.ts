@@ -14,6 +14,8 @@ const language = StreamLanguage.define<{ block: boolean }>({
     if (s.eatSpace()) return null
     if (s.match('/*')) { state.block = true; return 'comment' }
     // A # starts a comment only at the start of a line. Elsewhere it marks a constant.
+    // A parameter of a macro.
+    if (s.match(/^\\([A-Za-z_.$][\w.$]*|@|\(\))/)) return 'variableName'
     if (s.match('//') || (first && s.peek() === '#')) { s.skipToEnd(); return 'comment' }
     if (s.match(/^"(\\.|[^"\\])*"?/) || s.match(/^#?'(\\.|[^\\])'?/)) return 'string'
     if (s.match(/^[\w.$]+:(?!\w+:)/)) return 'labelName'

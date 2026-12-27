@@ -125,7 +125,7 @@ describe('ARM reference', () => {
       expect(r.output.replaceAll('second entry: ', ''), c.id).toBe(want)
       ran++
     }
-    expect(ran).toBe(8)
+    expect(ran).toBe(11)
   })
   it('tables of encodings are right', () => {
     let rows = 0

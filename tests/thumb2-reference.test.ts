@@ -65,7 +65,7 @@ describe('Thumb-2 reference', () => {
     for (const s of ['.cpu cortex-m4\n.fpu fpv4-sp-d16\nvldr s0, =0x3f8ccccd', 'ldr r0, =0x12345678\nbx lr\n.ltorg\nnop', 'yield.w\nwfe.w\nwfi.w\nsev.w', 'mrs r0, basepri_max\nmrs r1, control', '.cpu cortex-a15\n.thumb\nmrs r0, cpsr', '.cpu cortex-m7\n.fpu fpv5-d16\nvcvt.f64.f32 d0, s1\nvcvt.f32.f64 s0, d1\nvadd.f64 d0, d1, d2', '.cpu cortex-m4\nmsr apsr_g, r0\nmsr apsr_nzcvqg, r0', 'add pc, r0', 'sbc r0, r0, r0']) expect(assemble(`${s}\n`).errors, s).toEqual([])
     for (const s of ['.cpu cortex-m3\nmsr apsr_g, r0', 'it eq\ncbz r0, 1f\n1:', 'it eq\ncpsid i', 'cmp r0, r1, lsl r2', 'push {sp}', 'push {pc}', 'pop {sp}', 'push {r0, sp}', 'pop {r0, sp}', 'pop {lr, pc}', 'mlas r0, r1, r2, r3']) expect(assemble(`${s}\n`).errors.length, s).toBeGreaterThan(0)
   })
-  it.each([['directives', ['second entry: 200']], ['calls', ['120', '21', '42']], ['neon', ['204']], ['exceptions', ['']], ['interrupts', ['3', '0x00010000']]])('programs in %s print what they say', (id, want) => {
+  it.each([['directives', ['second entry: 200', '10', '27', '9']], ['calls', ['120', '21', '42']], ['neon', ['204']], ['exceptions', ['']], ['interrupts', ['3', '0x00010000']]])('programs in %s print what they say', (id, want) => {
     const page = CHAPTERS.find((c) => c.id === id)!
     const results = page.blocks.flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [runExample(`${b.code}\n`)] : []))
     expect(results.map((r) => r.output.trim())).toEqual(want)
@@ -75,14 +75,14 @@ describe('Thumb-2 reference', () => {
     const cells = CHAPTERS.find((c) => c.id === 'directives')!.blocks.flatMap((b) => (typeof b === 'object' && 'table' in b ? b.table.slice(1).map((r) => r[0]) : []))
     const named = [...new Set(cells.join(' ').match(/\.[a-z_0-9]+/g))]
     expect(named.length).toBeGreaterThan(40)
-    const args: Record<string, string> = { '.section': '.rodata', '.fill': '2, 4, 7', '.ascii': '"a"', '.asciz': '"a"', '.string': '"a"', '.equ': 'a, 1', '.set': 'a, 1', '.equiv': 'a, 1', '.type': 'f, %function', '.global': 'f', '.globl': 'f', '.cpu': 'cortex-m4', '.arch': 'armv7-m', '.fpu': 'fpv4-sp-d16', '.code': '16', '.syntax': 'unified' }
+    const args: Record<string, string> = { '.section': '.rodata', '.fill': '2, 4, 7', '.ascii': '"a"', '.asciz': '"a"', '.string': '"a"', '.equ': 'a, 1', '.set': 'a, 1', '.equiv': 'a, 1', '.type': 'f, %function', '.global': 'f', '.globl': 'f', '.cpu': 'cortex-m4', '.arch': 'armv7-m', '.fpu': 'fpv4-sp-d16', '.code': '16', '.syntax': 'unified', '.macro': 'm\n.endm', '.irp': 'x, 1\n.endr', '.irpc': 'x, 1\n.endr', '.rept': '1\n.endr', '.if': '1\n.endif', '.ifdef': 'x\n.endif', '.ifndef': 'x\n.endif', '.ifb': '\n.endif', '.ifnb': 'x\n.endif', '.ifc': 'x, y\n.endif', '.ifnc': 'x, y\n.endif' }
     const bare = ['.text', '.data', '.bss', '.even', '.thumb_func', '.thumb', '.arm', '.ltorg', '.pool', '.end']
     for (const d of named) expect(assemble(`nop\n${d} ${args[d] ?? (bare.includes(d) ? '' : '1')}\n`).errors, d).toEqual([])
-    for (const d of ['.macro m', '.rept 2', '.if 1', '.include "a"', '.org 4', '.quad 1', 'a .req r0', '.cpu cortex-m4\n.arm']) expect(assemble(`nop\n${d}\n`).errors.length, d).toBeGreaterThan(0)
+    for (const d of ['.macro m', '.rept 2', '.if 1', '.include "a"', '.org 4', '.quad 1', '.cpu cortex-m4\n.arm']) expect(assemble(`nop\n${d}\n`).errors.length, d).toBeGreaterThan(0)
     const same = (a: string, b: string) => expect(assemble(`${a}\n`).program?.code, a).toEqual(assemble(`${b}\n`).program?.code)
     same('ldr r0, =f\nbx r0\n.thumb_func\nf: nop', 'ldr r0, =f+1\nbx r0\nf: nop')
     same('ldr r0, =f\nbx r0\n.type f, %function\nf: nop', 'ldr r0, =f+1\nbx r0\nf: nop')
-    same('.equ a, 1\nmovs r0, #a\n.equ a, 2', 'movs r0, #2')
+    same('.equ a, 1\nmovs r0, #a\n.equ a, 2\nmovs r1, #a', 'movs r0, #1\nmovs r1, #2')
     same('nop\n.align 2\nnop', 'nop\nnop\nnop')
     expect(assemble('.byte 1\n.word 2\n').program?.code.length).toBe(5)
     expect(assemble('.cpu cortex-a15\nnop\n').program?.code.length).toBe(4)

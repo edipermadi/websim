@@ -105,10 +105,12 @@ function setBreakpoints(lines: number[]): void {
 function syncBreakpoints(): void {
   breakAddresses = new Set()
   if (!program.value) return
-  const code = [...program.value.lineOf].sort((a, b) => a[1] - b[1] || a[0] - b[0])
+  const order = [...program.value.lineOf].sort((a, b) => a[0] - b[0])
+  const code = [...order].sort((a, b) => a[1] - b[1])
   for (const line of breakpointLines.value) {
     const hit = code.find(([, l]) => l >= line)
-    if (hit) breakAddresses.add(hit[0])
+    // Lines in .rept are there several times. Pause where each copy begins, but not at every instruction of a macro.
+    if (hit) order.forEach(([address, l], k) => { if (l === hit[1] && order[k - 1]?.[1] !== l) breakAddresses.add(address) })
   }
 }
 
