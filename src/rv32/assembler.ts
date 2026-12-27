@@ -1,12 +1,14 @@
 import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, splitOperands, type ExprEnv } from '../core/expr'
-import { emitData, errorAt, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
+import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
 import { ISA, encode, regNumber } from './isa'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
 
-type Section = 'text' | 'data' | 'bss'
+type Section = 'text' | 'rodata' | 'data' | 'bss'
+/** Where .rodata starts after the code: at a multiple of this. */
+const ROM_ALIGN = 8
 interface Statement extends SourceStatement {
   /** Size only grows between passes, which guarantees that layout converges. */
   size: number
@@ -72,14 +74,14 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     const newLocals = new Map<string, number[]>()
     const newPlaces = new Map<string, Place>()
     const newAnchors = new Map<number, number>()
-    const bytes: Record<Section, number[]> = { text: [], data: [], bss: [] }
-    // .bss follows .data, so its base comes from the previous pass.
-    const bssBase = symbols.get('\0bss') ?? RAM_BASE
+    const bytes: Record<Section, number[]> = { text: [], rodata: [], data: [], bss: [] }
+    // .rodata follows the code and .bss follows .data, so their bases come from the previous pass.
+    const bases: Record<Section, number> = { text: CODE_BASE, rodata: symbols.get('\0rodata') ?? CODE_BASE, data: RAM_BASE, bss: symbols.get('\0bss') ?? RAM_BASE }
     const listing: SourceListing[] = []
     const lineOf = new Map<number, number>()
     let section: Section = 'text'
 
-    const here = () => (section === 'text' ? CODE_BASE : section === 'data' ? RAM_BASE : bssBase) + bytes[section].length
+    const here = () => bases[section] + bytes[section].length
     const place = (): Place => ({ at: here(), before: newLocals })
     const resolve = (name: string, seen: Set<string>, from: Place): number | undefined => {
       const lm = /^(\d+)([bf])$/.exec(name)
@@ -117,12 +119,13 @@ export function assemble(source: string): { program: Program | null; errors: Dia
       if (emitData(st.op, st.args, emit, env, CODE_SIZE)) return
       switch (st.op) {
         case '.text': section = 'text'; return
-        case '.rodata': section = 'text'; return
+        case '.rodata': section = 'rodata'; return
         case '.data': section = 'data'; return
         case '.bss': section = 'bss'; return
         case '.section': {
           const name = args[0]?.replace(/"/g, '') ?? ''
-          if (/^\.(text|rodata|init)/.test(name)) section = 'text'
+          if (/^\.(text|init)/.test(name)) section = 'text'
+          else if (/^\.rodata/.test(name)) section = 'rodata'
           else if (/^\.s?data/.test(name)) section = 'data'
           else if (/^\.s?bss/.test(name)) section = 'bss'
           else throw new AsmError(`Unknown section "${name}" (use .text, .rodata, .data or .bss)`)
@@ -325,8 +328,9 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         // Keep later addresses sensible while layout is still settling.
         if (isCode && section === 'text') { st.size ||= 4; emit(0, st.size) }
       }
-      if (!isCode && before === 'text' && section === 'text' && listing.length === listed && here() > start) listing.push({ address: start, size: here() - start, line: st.line, kind: 'data' })
+      if (!isCode && before === section && (section === 'text' || section === 'rodata') && listing.length === listed && here() > start) listing.push({ address: start, size: here() - start, line: st.line, kind: 'data' })
     }
+    newSymbols.set('\0rodata', CODE_BASE + alignUp(bytes.text.length, ROM_ALIGN))
     newSymbols.set('\0bss', RAM_BASE + ((bytes.data.length + 7) & ~7))
     const same = (a: Map<unknown, unknown>, b: Map<unknown, unknown>) => a.size === b.size && [...a].every(([k, v]) => String(b.get(k)) === String(v))
     if (!same(symbols, newSymbols) || !same(locals, newLocals) || !same(anchors, newAnchors) || [...newPlaces].some(([k, p]) => places.get(k)?.at !== p.at)) changed = true
@@ -338,13 +342,15 @@ export function assemble(source: string): { program: Program | null; errors: Dia
   }
 
   for (let pass = 0; pass < 50 && run(false).changed; pass++);
-  const { sections: { text, data, bss }, listing, lineOf } = run(true)
+  const { sections: { text, rodata, data, bss }, listing, lineOf } = run(true)
   if (!text.length && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
-  if (text.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
+  const code = joinCode(text, rodata, ROM_ALIGN)
+  if (code.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
   if (((data.length + 7) & ~7) + bss.length > RAM_SIZE) errors.push({ line: 1, message: 'Data does not fit in 64 KB of RAM' })
   if (errors.length) return { program: null, errors: errors.sort((a, b) => a.line - b.line) }
 
+  symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
-  return { program: { code: Uint8Array.from(text), data: Uint8Array.from(data), entry, symbols, listing, lineOf }, errors: [] }
+  return { program: { code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols, listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
 }

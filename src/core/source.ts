@@ -68,6 +68,10 @@ export function parseSource(source: string, errors: Diagnostic[], startsComment:
   return expand(out, errors, dialect)
 }
 
+export const alignUp = (n: number, to: number) => Math.ceil(n / to) * to
+/** The contents of code memory: the instructions, then .rodata. */
+export const joinCode = (text: number[], rodata: number[], align: number): number[] => (rodata.length ? [...text, ...new Array<number>(alignUp(text.length, align) - text.length).fill(0), ...rodata] : text)
+
 export function unknownInstruction(name: string, known: Iterable<string>): string {
   const near = [...known].find((b) => Math.abs(b.length - name.length) <= 1 && distance(b, name) === 1)
   return `Unknown instruction "${name}"${near ? `. Did you mean "${near}"?` : ''}`

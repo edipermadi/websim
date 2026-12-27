@@ -1,6 +1,6 @@
 import { COND_NAMES } from './bits'
 import { dspByName } from './dsp'
-import { emitData, errorAt, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from './source'
+import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from './source'
 import { ALL_BASES, condIndex, encode, parseMnemonic, type Mnemonic } from './encoder'
 import { regNumber, type EncodeEnv } from './operands'
 import { encodeArm } from './encoder-arm'
@@ -27,7 +27,9 @@ export interface AssembleResult {
   errors: Diagnostic[]
 }
 
-type Section = 'text' | 'data' | 'bss'
+type Section = 'text' | 'rodata' | 'data' | 'bss'
+/** Where .rodata starts after the code: at a multiple of this. */
+const ROM_ALIGN = 8
 
 interface Statement extends SourceStatement {
   /** Size only grows between passes, which guarantees that layout converges. */
@@ -151,9 +153,9 @@ export function assemble(source: string): AssembleResult {
     const newLocals = new Map<string, number[]>()
     const newSlots = new Map<string, number>()
     const newPlaces = new Map<string, Place>()
-    const bytes: Record<Section, number[]> = { text: [], data: [], bss: [] }
-    // .bss follows .data, so its base comes from the previous pass.
-    const bssBase = symbols.get('\0bss') ?? RAM_BASE
+    const bytes: Record<Section, number[]> = { text: [], rodata: [], data: [], bss: [] }
+    // .rodata follows the code and .bss follows .data, so their bases come from the previous pass.
+    const bases: Record<Section, number> = { text: CODE_BASE, rodata: symbols.get('\0rodata') ?? CODE_BASE, data: RAM_BASE, bss: symbols.get('\0bss') ?? RAM_BASE }
     const listing: ListingEntry[] = []
     const lineOf = new Map<number, number>()
     let section: Section = 'text'
@@ -163,8 +165,7 @@ export function assemble(source: string): AssembleResult {
     /** Constants that wait for the next pool, with the place of the instruction that needs them. */
     let pool = new Map<string, { expr: string; from: Place }>()
 
-    const base = (s: Section) => (s === 'text' ? CODE_BASE : s === 'data' ? RAM_BASE : bssBase)
-    const here = () => base(section) + bytes[section].length
+    const here = () => bases[section] + bytes[section].length
 
     const place = (): Place => ({ at: here(), before: newLocals })
     const resolve = (name: string, thumbBit: boolean, seen: Set<string>, from: Place): number | undefined => {
@@ -238,7 +239,8 @@ export function assemble(source: string): AssembleResult {
         case '.bss': section = 'bss'; return
         case '.section': {
           const name = args[0]?.replace(/"/g, '') ?? ''
-          if (/^\.(text|rodata|init)/.test(name)) section = 'text'
+          if (/^\.(text|init)/.test(name)) section = 'text'
+          else if (/^\.rodata/.test(name)) section = 'rodata'
           else if (/^\.data/.test(name)) section = 'data'
           else if (/^\.bss/.test(name)) section = 'bss'
           else throw new AsmError(`Unknown section "${name}" (use .text, .rodata, .data or .bss)`)
@@ -249,7 +251,7 @@ export function assemble(source: string): AssembleResult {
         case '.align': case '.p2align': align(2 ** num(0, 2), args[1] ? num(1) : undefined); return
         case '.balign': align(num(0), args[1] ? num(1) : undefined); return
         case '.even': align(2); return
-        case '.ltorg': case '.pool': flushPool(); return
+        case '.ltorg': case '.pool': if (section === 'text') flushPool(); return
         case '.arm': if (section === 'text') while (here() % 4) emit(0, 1); return
         case '.thumb': return
         case '.code': if (args[0] === '32' && section === 'text') while (here() % 4) emit(0, 1); return
@@ -351,13 +353,14 @@ export function assemble(source: string): AssembleResult {
         // Keep later addresses sensible while layout is still settling.
         if (isCode && section === 'text') { st.size ||= st.arm ? 4 : 2; for (let k = 0; k < st.size; k++) emit(0, 1) }
       }
-      if (!isCode && before === 'text' && section === 'text' && listing.length === listed && here() > start) {
+      if (!isCode && before === section && (section === 'text' || section === 'rodata') && listing.length === listed && here() > start) {
         listing.push({ address: start, size: here() - start, line: st.line, kind: 'data', arm: false })
       }
     }
     if (final && itConds.length) errors.push({ line: statements.at(-1)?.line ?? 1, message: 'IT block is not complete at the end of the program' })
     section = 'text'
     flushPool()
+    newSymbols.set('\0rodata', CODE_BASE + alignUp(bytes.text.length, ROM_ALIGN))
     newSymbols.set('\0bss', RAM_BASE + ((bytes.data.length + 7) & ~7))
 
     const same = (a: Map<string, unknown>, b: Map<string, unknown>) => a.size === b.size && [...a].every(([k, v]) => String(b.get(k)) === String(v))
@@ -371,19 +374,21 @@ export function assemble(source: string): AssembleResult {
 
   for (let pass = 0; pass < 50 && run(false).changed; pass++);
   const result = run(true)
-  const { text, data, bss } = result.sections
+  const { text, rodata, data, bss } = result.sections
   if (!text.length && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
-  if (text.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
+  const code = joinCode(text, rodata, ROM_ALIGN)
+  if (code.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
   const ramUsed = ((data.length + 7) & ~7) + bss.length
   if (ramUsed > RAM_SIZE) errors.push({ line: 1, message: 'Data does not fit in 64 KB of RAM' })
   if (errors.length) return { program: null, errors: errors.sort((a, b) => a.line - b.line) }
 
+  symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entryName = ['_start', 'main'].find((n) => symbols.has(n))
   const entry = entryName ? symbols.get(entryName)! : CODE_BASE
   const entryThumb = !(entryName ? armLabels.get(entryName) : statements.find((st) => st.mnemonic)?.arm)
   return {
-    program: { code: Uint8Array.from(text), data: Uint8Array.from([...data]), entry, profile, fpu, dsp, fpv5, entryThumb, symbols, listing: result.listing, lineOf: result.lineOf },
+    program: { code: Uint8Array.from(code), data: Uint8Array.from([...data]), entry, profile, fpu, dsp, fpv5, entryThumb, symbols, listing: result.listing.sort((a, b) => a.address - b.address), lineOf: result.lineOf },
     errors: [],
   }
 }
