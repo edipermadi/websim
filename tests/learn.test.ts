@@ -208,12 +208,11 @@ describe('course', () => {
     expect(failed(altered('smaller', 'ble', '_start:\n bge')).program).toBeUndefined()
     expect(failed(altered('times-ten', /lsls +r0, r0, #1/, 'movs r1, #2\n mul r0, r0, r1')).program).toBeUndefined()
   })
-  it('code comes back from the simulator as the learner wrote it', () => {
-    for (const x of EXERCISES) {
-      expect(restore(x.solution, x)).toBe(x.solution)
-      for (const r of check(x, x.starter).results) if (r.program) expect(restore(r.program, x), x.id).toBe(x.starter)
-    }
-    // Changes made in the simulator are kept.
+  it.each(EXERCISES.map((x) => [x.id, x] as const))('%s: code comes back from the simulator as the learner wrote it', (_id, x) => {
+    expect(restore(x.solution, x)).toBe(x.solution)
+    for (const r of check(x, x.starter).results) if (r.program) expect(restore(r.program, x)).toBe(x.starter)
+  })
+  it('changes made in the simulator are kept', () => {
     const x = exercise('smaller')
     const failed = check(x, x.solution.replace('ble', 'bge')).results.find((r) => r.program)!.program!
     expect(restore(failed.replace('bge', 'ble'), x)).toBe(x.solution)

@@ -4,6 +4,7 @@ import { examples } from '../src/rv32/examples'
 import { ISA } from '../src/rv32/isa'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/rv32/machine'
 import { GROUPS, SERVICES } from '../src/rv32/reference'
+import { speedOf } from './speed'
 
 function load(source: string): Machine {
   const { program, errors } = assemble(source)
@@ -95,9 +96,7 @@ describe('RV32 machine', () => {
   })
   it('runs fast enough for interactive use', () => {
     const m = load('li a0, 300000\n1: addi a0, a0, -1\nmul a1, a0, a0\nbnez a0, 1b\nret')
-    const t = performance.now()
-    while (m.step());
-    const mips = m.executed / (performance.now() - t) / 1000
+    const mips = speedOf(m)
     console.log(`${mips.toFixed(1)} million instructions per second`)
     expect(mips).toBeGreaterThan(0.5)
   })

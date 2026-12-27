@@ -4,6 +4,7 @@ import { examples } from '../src/arm-v8/examples'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/arm-v8/machine'
 import { BY_NAME } from '../src/arm-v8/simd'
 import { VECTOR_GROUPS, describeOp } from '../src/arm-v8/reference'
+import { speedOf } from './speed'
 
 function load(source: string): Machine {
   const { program, errors } = assemble(source)
@@ -147,15 +148,11 @@ describe('A64 machine', () => {
   })
   it('runs floating-point loops fast enough', () => {
     const m = load('ldr x0, =50000\nfmov d1, #1.0\n1: fmul d2, d1, d1\nfadd d3, d3, d2\nfmadd d4, d1, d2, d4\nfadd v5.4s, v5.4s, v5.4s\nsubs x0, x0, #1\nb.ne 1b\nret')
-    const t = performance.now()
-    while (m.step());
-    expect(m.executed / (performance.now() - t) / 1000).toBeGreaterThan(0.1)
+    expect(speedOf(m)).toBeGreaterThan(0.1)
   })
   it('runs fast enough for interactive use', () => {
     const m = load('ldr x0, =300000\n1: sub x0, x0, #1\nmul x1, x0, x0\ncbnz x0, 1b\nret')
-    const t = performance.now()
-    while (m.step());
-    const mips = m.executed / (performance.now() - t) / 1000
+    const mips = speedOf(m)
     console.log(`${mips.toFixed(1)} million instructions per second`)
     expect(mips).toBeGreaterThan(0.5)
   })

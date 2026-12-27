@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/core/assembler'
 import { CODE_BASE, Machine, RAM_BASE, STACK_TOP } from '../src/core/machine'
 import { examples } from '../src/examples'
+import { speedOf } from './speed'
 
 const load = (src: string) => {
   const { program, errors } = assemble(src)
@@ -432,9 +433,7 @@ describe('diagnostics', () => {
 
 it('runs fast enough for interactive use', () => {
   const m = load('ldr r0, =1000000\nl: subs r0, #1\nbne l\nbx lr')
-  const t = performance.now()
-  while (m.step());
-  const mips = m.executed / (performance.now() - t) / 1000
+  const mips = speedOf(m)
   console.log(`${mips.toFixed(1)} million instructions per second`)
   expect(mips).toBeGreaterThan(0.5)
 })
