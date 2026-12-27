@@ -49,9 +49,11 @@ function randomWord(f: Form, next: () => number): number {
 const MEMORY = ['ldr q0, [x6, #16]', 'ldr d1, [x6, #8]!', 'ldr s2, [x6], #-4', 'ldr h3, [x6, #2]', 'ldr b0, [x6, #5]', 'str q1, [x6], #16', 'str d2, [x6, x7, lsl #3]', 'str s3, [x6, w7, sxtw #2]', 'str h4, [x6, #6]', 'str b5, [x6, x7]', 'ldr q3, [x6, xzr, lsl #4]',
   'ldp q0, q1, [x6, #32]', 'ldp d1, d2, [x6], #24', 'ldp s2, s3, [x6, #-8]!', 'stp q4, q5, [x6, #16]', 'stp d6, d7, [x6, #-16]!', 'stp s6, s7, [x6], #8', 'ldnp d0, d3, [x6]', 'stnp q1, q2, [x6]', 'ldur q0, [x6, #-16]', 'stur d1, [x6, #-8]', 'ldr q2, =0x0123456789abcdeffedcba9876543210', 'ldr d2, =0x7ff0000000000001', 'ldr s1, =0x80000001']
 
-function randomInstruction(next: () => number): { source: string; text: string } {
-  if (next() % 25 === 0) { const text = MEMORY[next() % MEMORY.length]; return { source: text, text } }
-  const forms = BY_NAME.get(NAMES[next() % NAMES.length])!
+const CRYPTO = NAMES.filter((n) => /^(aes|sha\d|pmull)/.test(n))
+
+function randomInstruction(next: () => number, names = NAMES): { source: string; text: string } {
+  if (names === NAMES && next() % 25 === 0) { const text = MEMORY[next() % MEMORY.length]; return { source: text, text } }
+  const forms = BY_NAME.get(names[next() % names.length])!
   const raw = randomWord(forms[next() % forms.length], next)
   const t = disassemble(decode(raw), 0, () => undefined)
   return { source: `.word 0x${raw.toString(16)}`, text: `${t.mnemonic} ${t.operands}` }
@@ -80,12 +82,12 @@ function value(next: () => number): bigint {
   return v
 }
 
-function buildSource(seed: number): { source: string; blocks: string[] } {
+function buildSource(seed: number, names = NAMES): { source: string; blocks: string[] } {
   const next = rng(seed)
   const lines = ['_start: ldr x20, =0x20000200', 'ldr x9, =0x2000fff0', 'mov sp, x9', 'b 9f', '.ltorg', '9:']
   const blocks: string[] = []
   for (let b = 0; b < BLOCKS; b++) {
-    const { source, text } = randomInstruction(next)
+    const { source, text } = randomInstruction(next, names)
     const control = next() % 3 ? 0 : ((next() % 32) << 22) >>> 0
     blocks.push(`${text}  (fpcr ${control.toString(16)})`)
     const data = Array.from({ length: 24 }, () => value(next))
@@ -104,8 +106,10 @@ function buildSource(seed: number): { source: string; blocks: string[] } {
 
 const SEEDS = process.env.SEEDS ? Number(process.env.SEEDS) : 16
 describe.skipIf(!hasQemu)('A64 floating point and NEON match QEMU', () => {
-  it.concurrent.each(Array.from({ length: SEEDS }, (_, k) => k + 1 + Number(process.env.FIRST ?? 0)))('random program %i', async (seed) => {
-    const { source, blocks } = buildSource(seed)
+  const programs = Array.from({ length: SEEDS }, (_, k) => [k + 1 + Number(process.env.FIRST ?? 0), 'all', NAMES] as const)
+  const crypto = [101, 102, 103].map((seed) => [seed, 'AES and SHA', CRYPTO] as const)
+  it.concurrent.each([...programs, ...crypto])('random program %i: %s', async (seed, _what, which) => {
+    const { source, blocks } = buildSource(seed, which)
     const { program, errors } = assemble(source)
     expect(errors.map((e) => `${source.split('\n')[e.line - 1]}: ${e.message}`)).toEqual([])
     const dir = mkdtempSync(join(tmpdir(), 'websim-simd-'))

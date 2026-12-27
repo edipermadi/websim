@@ -123,6 +123,7 @@ export const NEON: Unit = { title: 'Vectors with NEON', level: 'Advanced', lesso
       ['largest and smallest of neighbours', '[[smaxp]], [[fmaxp]], and [[fmaxv]] across a vector'],
       ['counting ones and zeros', '[[cnt]]'],
       ['products without carries, for checksums and encryption', '[[pmul]]'],
+      ['encryption and secure hashes', '[[aese]], [[sha256h]]'],
       ['comparing sizes without the sign', '[[facgt]]'],
       ['between half, single and double precision', '[[fcvtl]], [[fcvtxn]]'],
       ['rare forms for estimates', '[[urecpe]], [[fmulx]]'],

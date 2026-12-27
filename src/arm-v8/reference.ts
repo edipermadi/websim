@@ -102,7 +102,7 @@ export const VECTOR_GROUPS: typeof GROUPS = [
   } },
   { title: 'Vectors: wider and narrower results', entries: {
     'saddl, uaddl': 'Add lanes to a result of twice the size', 'ssubl, usubl': 'Subtract lanes to a result of twice the size', 'saddw, uaddw': 'Add narrow lanes to wide ones', 'ssubw, usubw': 'Subtract narrow lanes from wide ones', 'smull, umull': 'Multiply lanes to a result of twice the size', 'smlal, umlal': 'Multiply lanes and add to lanes of twice the size', 'smlsl, umlsl': 'Multiply lanes and subtract from lanes of twice the size', 'sabdl, uabdl': 'Absolute difference, in lanes of twice the size', 'sabal, uabal': 'Absolute difference, added to lanes of twice the size',
-    sqdmull: 'Twice the product, in lanes of twice the size', sqdmlal: 'Twice the product, added to lanes of twice the size', sqdmlsl: 'Twice the product, subtracted from lanes of twice the size', pmull: 'Multiply bytes as polynomials to 16 bits', 'sxtl, uxtl': 'Extend lanes to twice the size', 'sshll, ushll': 'Extend lanes to twice the size and shift left', shll: 'Shift left by the size of a lane, into lanes of twice the size',
+    sqdmull: 'Twice the product, in lanes of twice the size', sqdmlal: 'Twice the product, added to lanes of twice the size', sqdmlsl: 'Twice the product, subtracted from lanes of twice the size', pmull: 'Multiply lanes as polynomials, to lanes of twice the size', 'sxtl, uxtl': 'Extend lanes to twice the size', 'sshll, ushll': 'Extend lanes to twice the size and shift left', shll: 'Shift left by the size of a lane, into lanes of twice the size',
     'addhn, raddhn': 'Upper halves of the sums; raddhn rounds', 'subhn, rsubhn': 'Upper halves of the differences; rsubhn rounds', xtn: 'Keep the lower half of each lane', 'sqxtn, uqxtn': 'Halve the size of lanes, stopping at the limits', sqxtun: 'Halve the size of signed lanes to unsigned ones, stopping at the limits',
   } },
   { title: 'Vector shifts', entries: {
@@ -123,6 +123,11 @@ export const VECTOR_GROUPS: typeof GROUPS = [
   { title: 'Loading and storing vectors', entries: {
     'ld1, st1': 'Load or store 1 to 4 registers, or one lane', 'ld2, st2, ld3, st3, ld4, st4': 'Load or store structures of 2 to 4 elements, with one register for each element', 'ld1r, ld2r, ld3r, ld4r': 'Load one structure and repeat it in every lane',
     'ldr, ldur, ldp, ldnp': 'Load one or two registers and clear the rest of them', 'str, stur, stp, stnp': 'Store one or two registers',
+  } },
+  { title: 'AES and SHA', entries: {
+    aese: 'Combine a block with a round key, then the replacement of bytes and shift of rows of AES', aesd: 'The same for decryption', aesmc: 'Mix the columns of an AES block', aesimc: 'Undo the mixing of columns of an AES block',
+    'sha1c, sha1p, sha1m': 'Four rounds of SHA-1, with the function choose, parity or majority', sha1h: 'Rotate a word left by 30 bits, for SHA-1', 'sha1su0, sha1su1': 'First and second step to the next four message words of SHA-1',
+    sha256h: 'Four rounds of SHA-256: the first half of the state', sha256h2: 'Four rounds of SHA-256: the second half of the state', 'sha256su0, sha256su1': 'First and second step to the next four message words of SHA-256',
   } },
 ]
 const names = (groups: typeof GROUPS) => new Map(groups.flatMap((g) => Object.entries(g.entries).flatMap(([list, text]) => list.split(', ').map((n) => [n, text] as const))))

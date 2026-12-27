@@ -1,3 +1,4 @@
+import { createCipheriv, createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { INTEGER_MNEMONICS, assemble } from '../src/arm-v8/assembler'
 import { examples } from '../src/arm-v8/examples'
@@ -28,6 +29,22 @@ describe('A64 machine', () => {
     expect(m.output).toBe(e.output)
     // The library ends the program from inside exit.
     if (!m.libc) expect(m.sp).toBe(STACK_TOP)
+  })
+  it('encrypts and hashes like other programs do', () => {
+    const source = (id: string) => examples.find((e) => e.id === id)!.source
+    // Lengths around the end of a block decide how many blocks the padding needs.
+    for (const n of [0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 128, 200]) {
+      const text = Array.from({ length: n }, (_, k) => 'abcdefghijklmnopqrstuvwxyz'[(k * 7 + n) % 26]).join('')
+      const m = run(source('sha256').replace('.ascii  "The quick brown fox jumps over the lazy dog"', `.ascii  "${text}"`))
+      expect(m.output, `${n} bytes`).toBe(`${text}\n${createHash('sha256').update(text).digest('hex')}\n`)
+    }
+    for (let n = 0; n < 8; n++) {
+      const [key, block] = [1, 2].map((k) => Buffer.from(createHash('sha256').update(`${n} ${k}`).digest().subarray(0, 16)))
+      const list = (b: Buffer) => [...b].join(', ')
+      const m = run(source('aes').replace(/^key: .*\n.*$/m, `key: .byte ${list(key)}`).replace(/^block: .*\n.*$/m, `block: .byte ${list(block)}`))
+      const cipher = createCipheriv('aes-128-ecb', key, null).update(block).toString('hex')
+      expect(m.output).toBe(`plain  ${block.toString('hex')}\ncipher ${cipher}\nplain  ${block.toString('hex')}\n`)
+    }
   })
   it('steps back to exactly where it was', () => {
     const more = 'ldr x1, =d\nldxr x0, [x1]\nmsr tpidr_el0, x1\nstxr w2, x1, [x1]\nstxr w2, x1, [x1]\nmsr nzcv, x1\nmrs x3, tpidr_el0\nclrex\nldr q0, =0x112233445566778899\nmsr fpcr, x1\nld1 {v1.2s}, [x1]\nfadd v2.4s, v0.4s, v1.4s\nfdiv d3, d2, d9\nsqadd v4.8h, v0.8h, v0.8h\nst2 {v0.b, v1.b}[3], [x1], #2\nstr q0, [sp, #-16]!\nadd sp, sp, #16\nret\n.data\n.align 3\nd: .xword 5'

@@ -9,7 +9,7 @@ main.elf: $(OBJS) link.ld
 	$(CROSS)ld --no-warn-rwx-segments -T link.ld -o $@ $(OBJS)
 
 %.o: %.s
-	$(CROSS)as -march=armv8.1-a -g -o $@ $<
+	$(CROSS)as -march=armv8.1-a+crypto -g -o $@ $<
 
 library.o: library.s library-code.bin library-data.bin
 

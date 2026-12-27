@@ -17,7 +17,7 @@ The ARM course is at `arm-v7/learn/`: 86 lessons in three levels, from beginner 
 
 The RV32 course at `rv32/learn/` has 50 lessons in the same three levels and 103 exercises, and covers all of RV32IM, floating point (F and D), bit manipulation and compressed instructions. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
 
-The A64 course at `arm-v8/learn/` has 54 lessons and 105 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
+The A64 course at `arm-v8/learn/` has 55 lessons and 108 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
@@ -156,7 +156,7 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 
 Constants that do not fit are errors, also where GNU `as` cuts them off, and so are register choices that the architecture calls unpredictable, such as `ldr x0, [x0], #8`. Not modelled: privileged modes, the MMU, caches and timing.
 
-Floating point and NEON are complete for ARMv8.0: single and double precision, conversions from and to half precision, and all vector instructions, including `ld1`-`ld4` and `st1`-`st4`. `fpcr` sets the rounding mode, flushing of denormals, default NaNs and the alternative half-precision format; `fpsr` collects the exception flags and saturation. The registers are shown under **Floating point and vectors**. Half-precision arithmetic, dot products and the AES and SHA instructions are later or optional extensions, and are errors here.
+Floating point and NEON are complete for ARMv8.0: single and double precision, conversions from and to half precision, and all vector instructions, including `ld1`-`ld4` and `st1`-`st4`. `fpcr` sets the rounding mode, flushing of denormals, default NaNs and the alternative half-precision format; `fpsr` collects the exception flags and saturation. The registers are shown under **Floating point and vectors**. The optional instructions for AES, SHA-1 and SHA-256 are there too, with `pmull` for doublewords. Half-precision arithmetic and dot products are later extensions, and are errors here.
 
 ### C library and QEMU for ARM v8
 

@@ -21,7 +21,7 @@ const language = StreamLanguage.define<{ block: boolean }>({
     if (s.match(/^[\w.$]+:(?!\w+:)/)) return 'labelName'
     if (s.match(/^#?:lo12:/)) return 'meta'
     if (s.match(/^#?-?(0[xX][\da-fA-F]+|0[bB][01]+|\d*\.\d+([eE][-+]?\d+)?|\d+([eE][-+]?\d+)?)\b/)) return 'number'
-    if (s.match(/^v(\d|[12]\d|3[01])\s*\.\s*\d*[bhsd]\b/i)) return 'variableName'
+    if (s.match(/^v(\d|[12]\d|3[01])\s*\.\s*\d*[bhsdq]\b/i)) return 'variableName'
     const w = s.match(/^\.?[A-Za-z_$][\w.$]*/) as RegExpMatchArray | null
     if (w) {
       if (w[0][0] === '.') return 'meta'

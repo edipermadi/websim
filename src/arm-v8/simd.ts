@@ -1,5 +1,5 @@
 /**
- * Floating-point and Advanced SIMD (NEON) instructions of ARMv8.0-A, as a table of forms. A form is
+ * Floating-point and Advanced SIMD (NEON) instructions of ARMv8.0-A, with those for AES and SHA, as a table of forms. A form is
  * one name with one choice of operand types, such as `fadd v0.4s, v1.4s, v2.4s`. The same table
  * drives the assembler, the decoder and the disassembler.
  */
@@ -23,7 +23,7 @@ export interface Operand {
 export type Shape =
   | 'same' | 'pair' | 'long' | 'wide' | 'narrow' | 'one' | 'onelong' | 'onenarrow' | 'addlp' | 'across' | 'reduce' | 'elem' | 'elemlong'
   | 'shift' | 'shiftlong' | 'shiftnarrow' | 'fixed' | 'fma' | 'fcmp' | 'fccmp' | 'fcsel' | 'fcvt' | 'fimm' | 'togp' | 'fromgp' | 'elemgp' | 'dupelem' | 'dupgp' | 'inselem' | 'insgp'
-  | 'rev' | 'permute' | 'ext' | 'table' | 'imm' | 'multi' | 'single' | 'replicate'
+  | 'rev' | 'permute' | 'ext' | 'table' | 'imm' | 'multi' | 'single' | 'replicate' | 'crypto'
 
 export interface Form {
   name: string
@@ -57,6 +57,9 @@ export const LAYOUTS = {
   diff: '0 Q:1 U:1 scalar:1 1110 size:2 1 Rm:5 opcode:4 00 Rn:5 Rd:5',
   misc: '0 Q:1 U:1 scalar:1 1110 size:2 10000 opcode:5 10 Rn:5 Rd:5',
   across: '0 Q:1 U:1 scalar:1 1110 size:2 11000 opcode:5 10 Rn:5 Rd:5',
+  aes: '01001110 size:2 10100 opcode:5 10 Rn:5 Rd:5',
+  sha3: '01011110 size:2 0 Rm:5 0 opcode:3 00 Rn:5 Rd:5',
+  sha2: '01011110 size:2 10100 opcode:5 10 Rn:5 Rd:5',
   copy: '0 Q:1 op:1 scalar:1 1110000 imm5:5 0 imm4:4 1 Rn:5 Rd:5',
   permute: '0 Q:1 001110 size:2 0 Rm:5 0 opcode:3 10 Rn:5 Rd:5',
   ext: '0 Q:1 101110000 Rm:5 0 imm4:4 0 Rn:5 Rd:5',
@@ -363,6 +366,16 @@ const LONG: [number, string, string, 'long' | 'wide' | 'narrow'][] = [
 for (const [opcode, a, b, shape] of LONG) [a, b].forEach((n, u) => different(n, u, opcode, 'bhs', shape));
 ['sqdmlal', 'sqdmlsl', 'sqdmull'].forEach((n, k) => different(n, 0, 9 + 2 * k, 'hs', 'long', 'hs'))
 different('pmull', 0, 14, 'b', 'long')
+// The product of two doublewords belongs to the AES instructions.
+for (const q of [false, true]) form(second('pmull', q), 'long', 'diff', 0x0ee0e000 | (q ? 0x40000000 : 0), [V(0, '1q'), ...[5, 16].map((l) => V(l, T(64, q)))], { op: 'pmull', bits: 64, q });
+
+// AES and SHA.
+['aese', 'aesd', 'aesmc', 'aesimc'].forEach((n, k) => form(n, 'crypto', 'aes', 0x4e284800 | (k << 12), [V(0, '16b'), V(5, '16b')], { bits: 8, q: true }));
+['sha1c', 'sha1p', 'sha1m'].forEach((n, k) => form(n, 'crypto', 'sha3', 0x5e000000 | (k << 12), [S(0, 128), S(5, 32), V(16, '4s')], { bits: 32, q: true }));
+['sha256h', 'sha256h2'].forEach((n, k) => form(n, 'crypto', 'sha3', 0x5e004000 | (k << 12), [S(0, 128), S(5, 128), V(16, '4s')], { bits: 32, q: true }));
+([['sha1su0', 3], ['sha256su1', 6]] as const).forEach(([n, opcode]) => form(n, 'crypto', 'sha3', 0x5e000000 | (opcode << 12), [0, 5, 16].map((l) => V(l, '4s')), { bits: 32, q: true }))
+form('sha1h', 'crypto', 'sha2', 0x5e280800, [S(0, 32), S(5, 32)], { bits: 32, scalar: true });
+['sha1su1', 'sha256su0'].forEach((n, k) => form(n, 'crypto', 'sha2', 0x5e280800 | ((k + 1) << 12), [V(0, '4s'), V(5, '4s')], { bits: 32, q: true }))
 
 // Two registers.
 function misc(name: string, u: number, opcode: number, sizes: string, single = '', last: Operand[] = [], shape: Shape = 'one', op = name): void {

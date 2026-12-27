@@ -4,6 +4,7 @@ import {
   type Env, type Format,
 } from '../core/softfloat'
 import { doubleBits, expandFpImm, singleBits } from '../core/vfp'
+import { executeCrypto } from './crypto'
 import { expandBytes, imm8Of, indexOf, type Form } from './simd'
 
 /** Bits that can be set: AHP, DN, FZ and the rounding mode; and QC with the exception flags. */
@@ -103,11 +104,13 @@ export class VectorUnit {
 
   /** Element k of a register. */
   lane(n: number, k: number, bits: number, signed = false): bigint {
+    if (bits === 128) return this.read(n, 128)
     const v = bits === 64 ? this.d[2 * n + k] : BigInt(this.views[bits][(128 / bits) * n + k])
     return signed ? BigInt.asIntN(bits, v) : v
   }
   setLane(n: number, k: number, bits: number, v: bigint): void {
-    if (bits === 64) this.d[2 * n + k] = v
+    if (bits === 128) this.write(n, v)
+    else if (bits === 64) this.d[2 * n + k] = v
     else this.views[bits][(128 / bits) * n + k] = Number(BigInt.asUintN(bits, v))
   }
   /** The low bits of a register, up to all 128. */
@@ -179,7 +182,7 @@ export class VectorUnit {
     const half = q ? 64 / bits : 0
     const wideCount = scalar ? 1 : 64 / bits
     const integer = (): [LaneOp, boolean, Lane] => {
-      if (op === 'pmul' || op === 'pmull') return [(a, b) => polynomial(a, b), false, lane(false)]
+      if (op === 'pmul' || op === 'pmull') return [(a, b) => polynomial(a, b, bits), false, lane(false)]
       const [name, signed] = LANES[op]
       return [INTEGER[name], signed, lane(signed)]
     }
@@ -317,6 +320,7 @@ export class VectorUnit {
         fill(lanes, 8, (k) => { const i = Number(this.lane(rm, k, 8)); return i < 16 * form.count ? this.lane((rn + (i >> 4)) & 31, i & 15, 8) : op === 'tbx' ? this.lane(rd, k, 8) : 0n })
         break
       case 'imm': this.constant(form, raw, rd); break
+      case 'crypto': executeCrypto(this, op, rd, rn, rm); break
       default: throw new Error(`${op} is not a data instruction`)
     }
     this.fpsr = (this.fpsr | env.flags | (saturated ? QC : 0)) >>> 0

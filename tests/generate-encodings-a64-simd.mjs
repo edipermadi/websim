@@ -1,7 +1,7 @@
 // Regenerates tests/fixtures/encodings-a64-simd.json with GNU as and objdump.
 // Usage: node tests/generate-encodings-a64-simd.mjs   (needs aarch64-linux-gnu binutils)
 // `texts` holds [source, machine code or error]. `words` holds [machine code, disassembly], or null
-// in place of the disassembly for words that are no instruction of ARMv8.0-A or its atomics (ARMv8.1).
+// in place of the disassembly for words that are no instruction of ARMv8.0-A, its atomics (ARMv8.1), or AES and SHA.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,7 @@ const [S, O, B] = ['a.s', 'a.o', 'a.bin'].map((f) => join(dir, f))
 
 /** Assembles one instruction per line, and gives the word or the error of each. */
 function assemble(lines) {
-  const args = ['-march=armv8-a+crc+lse', '-o', O, S]
+  const args = ['-march=armv8-a+crc+lse+crypto', '-o', O, S]
   const word = (list) => {
     writeFileSync(S, list.join('\n') + '\n')
     return spawnSync('aarch64-linux-gnu-as', args, { encoding: 'utf8', maxBuffer: 1e9 })
@@ -84,6 +84,11 @@ for (const op of ['ldp', 'stp', 'ldnp', 'stnp', 'ldpsw']) add(...all([op], [' b0
 add(...all(['fmadd', 'fnmsub'], [' d0, d1, d2, d3', ' s0, s1, s2, s3', ' s0, s1, s2, d3', ' h0, h1, h2, h3', ' d0, d1, d2']), ...all(['fcmp', 'fcmpe'], [' s0, s1', ' d0, d1', ' s0, d1', ' s0, #0.0', ' d0, #0', ' d0, 0.0', ' d0, #1.0', ' h0, h1', ' v0.4s, v1.4s', ' s0']), ...all(['fccmp', 'fccmpe'], [' s0, s1, #0, eq', ' d0, d1, #15, hs', ' d0, d1, #16, lt', ' d0, d1, 3, al']), ...all(['fcsel'], [' s0, s1, s2, eq', ' d0, d1, d2, lo', ' d0, d1, s2, ne', ' d0, d1, d2']))
 add(...all(['fcvt'], [' b0', ' h0', ' s0', ' d0', ' q0'], [', h1', ', s1', ', d1']), ...all(['fcvtzs', 'fcvtns', 'fcvtpu', 'scvtf', 'ucvtf', 'fmov', 'fcvtmu', 'fcvtas'], [' w0', ' x0', ' s0', ' d0', ' h0', ' sp', ' xzr'], [', w1', ', x1', ', s1', ', d1', ', wzr', ', xzr', ', sp']))
 add('mrs x0, fpcr', 'mrs x0, fpsr', 'msr fpcr, x1', 'msr fpsr, xzr', 'msr fpcr, #0', 'FADD V0.4S, V1.4S, V2.4S', 'Mov V3.16B, V4.16b', 'add v32.4s, v1.4s, v2.4s', 'add v0.3s, v1.4s, v2.4s', 'fadd d32, d1, d2', 'aese v0.16b, v1.16b', 'sha1h s0, s1', 'sdot v0.4s, v1.16b, v2.16b', 'fadd v0.4h, v1.4h, v2.4h', 'sqrdmlah v0.4s, v1.4s, v2.4s', 'fcmla v0.4s, v1.4s, v2.4s, #90', 'bfdot v0.4s, v1.8h, v2.8h', 'faddp h0, v1.2h', 'faddp d0, v1.2d', 'faddp s0, v1.2s', 'addp d0, v1.2d', 'addp d0, v1.4s', 'fmaxp s0, v1.2s', 'mov v0.8b, v1.8b', 'add d0, d1, d2', 'add x0, x1, d2', 'and v0.16b, v1.16b, #1', 'ldrb b0, [x1]', 'prfm pldl1keep, [x0]')
+add(...all(['aese', 'aesd', 'aesmc', 'aesimc'], [' v0.16b', ' v31.16b', ' v0.8b', ' v0.4s', ' q0'], [', v1.16b', ', v31.16b', ', v1.8b', ', v1.16b, v2.16b', '']))
+add(...all(['sha1c', 'sha1p', 'sha1m', 'sha1su0', 'sha256h', 'sha256h2', 'sha256su1'], [' q0', ' q31', ' s0', ' v0.4s', ' v31.4s'], [', s1', ', q1', ', v1.4s', ', q31'], [', v2.4s', ', v31.4s', ', v2.16b', ', q2', '']))
+add(...all(['sha1h', 'sha1su1', 'sha256su0'], [' s0', ' s31', ' v0.4s', ' v31.4s', ' q0'], [', s1', ', v1.4s', ', v31.4s', ', q1', ', v1.16b', ', v1.4s, v2.4s']))
+add(...all(['pmull', 'pmull2'], [' v0.1q', ' v31.1q', ' v0.2d', ' v0.8h'], [', v1.1d', ', v1.2d', ', v1.8b', ', v1.16b'], [', v2.1d', ', v31.2d', ', v2.8b', ', v2.16b']))
+add('sha512h q0, q1, v2.2d', 'eor3 v0.16b, v1.16b, v2.16b, v3.16b', 'sm4e v0.4s, v1.4s')
 const todo = [...new Set(cases)]
 const codes = assemble(todo)
 const result = {

@@ -19,9 +19,9 @@ function shiftBy(v: bigint, amount: number, rounding: boolean): bigint {
 /** Register shifts take a signed amount from the low byte of the element. */
 const amountOf = (b: bigint) => Number(BigInt.asIntN(8, b))
 
-export function polynomial(a: bigint, b: bigint): bigint {
+export function polynomial(a: bigint, b: bigint, bits = 8): bigint {
   let r = 0n
-  for (let k = 0n; k < 8n; k++) if ((b >> k) & 1n) r ^= BigInt.asUintN(8, a) << k
+  for (let k = 0n; k < BigInt(bits); k++) if ((b >> k) & 1n) r ^= BigInt.asUintN(bits, a) << k
   return r
 }
 

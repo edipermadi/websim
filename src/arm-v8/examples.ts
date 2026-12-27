@@ -782,4 +782,284 @@ pixels: .byte   255, 0, 0,   0, 255, 0,   0, 0, 255,   255, 255, 255
         .byte   0, 0, 0,   128, 128, 128,   200, 150, 100,   10, 0, 0
 `,
   },
+  {
+    id: 'aes', title: 'AES: encrypt and decrypt', output: 'plain  00112233445566778899aabbccddeeff\ncipher 69c4e0d86a7b0430d8cdb78070b4c55a\nplain  00112233445566778899aabbccddeeff\n',
+    source: `// Encrypts 16 bytes with AES and a key of 128 bits, and decrypts them again.
+// Block and key are the example of the standard, FIPS 197, appendix C.1.
+// GNU as needs the next line for the AES instructions, which not every CPU has.
+        .arch   armv8-a+crypto
+
+        .text
+        .global _start
+_start:
+        bl      expand_key
+        ldr     x0, =plain
+        bl      show
+        bl      encrypt
+        ldr     x0, =cipher
+        bl      show
+        bl      decrypt
+        ldr     x0, =plain
+        bl      show
+
+        mov     x0, #0
+        mov     x8, #93                 // exit
+        svc     #0
+
+// Makes 11 round keys from the key.
+expand_key:
+        ldr     q0, key
+        ldr     x1, =round_keys
+        str     q0, [x1], #16
+        movi    v3.2d, #0
+        mov     w2, #1                  // the constant of the round
+        mov     w3, #0x1b
+        mov     x4, #10
+1:
+        // Take the last word, look up its bytes in the table of AES, and rotate it.
+        // With four equal columns and a key of 0, that is all that aese does.
+        dup     v1.4s, v0.s[3]
+        aese    v1.16b, v3.16b
+        fmov    w5, s1
+        eor     w5, w2, w5, ror #8
+        dup     v1.4s, w5
+        // Each new word is the old one combined with all words before it.
+        ext     v2.16b, v3.16b, v0.16b, #12
+        eor     v0.16b, v0.16b, v2.16b
+        ext     v2.16b, v3.16b, v0.16b, #8
+        eor     v0.16b, v0.16b, v2.16b
+        eor     v0.16b, v0.16b, v1.16b
+        str     q0, [x1], #16
+        lsl     w2, w2, #1              // 1, 2, 4 to 0x80, then 0x1b and 0x36
+        tst     w2, #0x100
+        csel    w2, w3, w2, ne
+        subs    x4, x4, #1
+        b.ne    1b
+        ret
+
+encrypt:
+        ldr     x0, =block
+        ldr     q0, [x0]
+        ldr     x1, =round_keys
+        mov     x2, #9
+1:
+        ldr     q1, [x1], #16
+        aese    v0.16b, v1.16b          // key, table and shift of rows
+        aesmc   v0.16b, v0.16b          // mix the columns
+        subs    x2, x2, #1
+        b.ne    1b
+        ldp     q1, q2, [x1]
+        aese    v0.16b, v1.16b          // the last round does not mix
+        eor     v0.16b, v0.16b, v2.16b
+        str     q0, [x0]
+        ret
+
+decrypt:
+        ldr     x0, =block
+        ldr     q0, [x0]
+        ldr     x1, =round_keys + 160   // backwards, from the last key
+        ldr     q1, [x1], #-16
+        aesd    v0.16b, v1.16b
+        mov     x2, #9
+1:
+        aesimc  v0.16b, v0.16b
+        ldr     q1, [x1], #-16
+        aesimc  v1.16b, v1.16b          // the keys in between need this too
+        aesd    v0.16b, v1.16b
+        subs    x2, x2, #1
+        b.ne    1b
+        ldr     q1, [x1]
+        eor     v0.16b, v0.16b, v1.16b
+        str     q0, [x0]
+        ret
+
+// Prints the text at x0 and the 16 bytes of the block.
+show:
+        svc     #3
+        ldr     x1, =block
+        mov     x2, #16
+1:
+        ldrb    w3, [x1], #1
+        ubfx    x4, x3, #4, #4
+        and     x3, x3, #15
+        ldr     x5, =digits
+        ldrb    w0, [x5, x4]
+        svc     #1
+        ldrb    w0, [x5, x3]
+        svc     #1
+        subs    x2, x2, #1
+        b.ne    1b
+        mov     x0, #'\\n'
+        svc     #1
+        ret
+
+        .balign 16
+key:    .byte   0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07
+        .byte   0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+
+        .section .rodata
+plain:  .asciz  "plain  "
+cipher: .asciz  "cipher "
+digits: .ascii  "0123456789abcdef"
+
+        .data
+        .balign 16
+block:  .byte   0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77
+        .byte   0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
+
+        .bss
+        .balign 16
+round_keys: .space 176
+`,
+  },
+  {
+    id: 'sha256', title: 'SHA-256 of a text', output: 'The quick brown fox jumps over the lazy dog\nd7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592\n',
+    source: `// Calculates the SHA-256 hash of a text. Compare it with the command
+//   printf 'The quick brown fox jumps over the lazy dog' | sha256sum
+// GNU as needs the next line for the SHA instructions, which not every CPU has.
+        .arch   armv8-a+crypto
+
+        .text
+        .global _start
+_start:
+        ldr     x0, =text
+        svc     #3
+        mov     x0, #'\\n'
+        svc     #1
+
+        ldr     x0, =state
+        ldr     x1, =text
+        mov     x2, #length
+        bl      sha256
+
+        // Print the 8 words of the state in hexadecimal
+        ldr     x1, =state
+        mov     x2, #8
+1:
+        ldr     w3, [x1], #4
+        mov     x4, #8
+2:
+        ror     w3, w3, #28             // the next 4 bits, from the top
+        and     w0, w3, #15
+        add     w5, w0, #'a' - 10
+        cmp     w0, #10
+        add     w0, w0, #'0'
+        csel    w0, w0, w5, lo
+        svc     #1
+        subs    x4, x4, #1
+        b.ne    2b
+        subs    x2, x2, #1
+        b.ne    1b
+        mov     x0, #'\\n'
+        svc     #1
+
+        mov     x0, #0
+        mov     x8, #93                 // exit
+        svc     #0
+
+// Hash the x2 bytes at x1 into the state at x0.
+sha256:
+        stp     x29, x30, [sp, #-16]!
+        mov     x7, x2                  // the length goes to the end of the message
+1:
+        cmp     x2, #64
+        b.lo    2f
+        bl      one_block               // moves x1 on by 64
+        sub     x2, x2, #64
+        b       1b
+2:
+        // Copy the rest to a buffer of zeros, and add the byte 0x80
+        ldr     x3, =buffer
+        mov     x4, x3
+3:
+        cbz     x2, 4f
+        ldrb    w5, [x1], #1
+        strb    w5, [x4], #1
+        sub     x2, x2, #1
+        b       3b
+4:
+        mov     w5, #0x80
+        strb    w5, [x4], #1
+        // The length in bits fills the last 8 bytes of a block. If there is no room, take another block.
+        sub     x4, x4, x3
+        mov     x1, x3
+        lsl     x7, x7, #3
+        rev     x7, x7
+        cmp     x4, #56
+        b.hi    5f
+        str     x7, [x3, #56]
+        b       6f
+5:
+        str     x7, [x3, #120]
+        bl      one_block
+6:
+        bl      one_block
+        ldp     x29, x30, [sp], #16
+        ret
+
+// Stir the 64 bytes at x1 into the state at x0. x1 moves on.
+one_block:
+        ldp     q0, q1, [x0]            // a b c d and e f g h
+        ld1     {v16.16b-v19.16b}, [x1], #64
+        rev32   v16.16b, v16.16b        // words have their first byte at the top
+        rev32   v17.16b, v17.16b
+        rev32   v18.16b, v18.16b
+        rev32   v19.16b, v19.16b
+        ldr     x5, =constants
+        mov     x6, #16
+1:
+        ldr     q4, [x5], #16
+        add     v4.4s, v4.4s, v16.4s
+        mov     v5.16b, v0.16b          // sha256h2 needs the old value
+        sha256h q0, q1, v4.4s           // four rounds
+        sha256h2 q1, q5, v4.4s
+        sha256su0 v16.4s, v17.4s        // the next four words of the message
+        sha256su1 v16.4s, v18.4s, v19.4s
+        mov     v6.16b, v16.16b
+        mov     v16.16b, v17.16b
+        mov     v17.16b, v18.16b
+        mov     v18.16b, v19.16b
+        mov     v19.16b, v6.16b
+        subs    x6, x6, #1
+        b.ne    1b
+        ldp     q2, q3, [x0]
+        add     v0.4s, v0.4s, v2.4s
+        add     v1.4s, v1.4s, v3.4s
+        stp     q0, q1, [x0]
+        ret
+
+        .section .rodata
+text:   .ascii  "The quick brown fox jumps over the lazy dog"
+        .equ    length, . - text
+        .byte   0
+        .balign 16
+constants:
+        .word   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5
+        .word   0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5
+        .word   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3
+        .word   0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
+        .word   0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc
+        .word   0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da
+        .word   0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7
+        .word   0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967
+        .word   0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13
+        .word   0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85
+        .word   0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3
+        .word   0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070
+        .word   0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5
+        .word   0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3
+        .word   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208
+        .word   0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+
+        .data
+        .balign 16
+state:
+        .word   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a
+        .word   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+
+        .bss
+        .balign 16
+buffer: .space  128
+`,
+  },
 ]
