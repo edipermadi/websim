@@ -29,7 +29,7 @@ const number = (v: number) => (v > 9 ? `${v} (0x${v.toString(16)})` : String(v))
 <template>
   <p>Enter {{ name }} machine code in hex to see which instructions it is, and what each bit is for.</p>
   <textarea v-model="text" rows="3" aria-label="Machine code in hex" :aria-invalid="problem !== ''" :placeholder="samples[0].code" spellcheck="false" autocapitalize="off" autocomplete="off" />
-  <p class="hint">{{ unit === 2 ? 'Numbers of 4 or 8 digits are halfwords, the first one first, as in a listing.' : 'Numbers of 8 digits are instructions, as in a listing.' }} Pairs of digits separated by spaces are bytes in the order they have in memory. <template v-if="note">{{ note }} </template><template v-if="other">For {{ other.name }} code, use <a :href="`${other.href}#decode`">its own decoder</a>.</template></p>
+  <p class="hint">{{ unit === 2 ? 'Numbers of 4 or 8 digits are halfwords, the first one first, as in a listing.' : unit === 'mixed' ? 'Numbers of 4 or 8 digits are instructions, as in a listing.' : 'Numbers of 8 digits are instructions, as in a listing.' }} Pairs of digits separated by spaces are bytes in the order they have in memory. <template v-if="note">{{ note }} </template><template v-if="other">For {{ other.name }} code, use <a :href="`${other.href}#decode`">its own decoder</a>.</template></p>
   <p>Examples: <template v-for="(s, k) in samples" :key="s.code"><template v-if="k">, </template><a :href="link(s.code)" @click.prevent="text = s.code">{{ s.label }}</a></template></p>
   <div role="status">
     <p v-if="problem" class="problem">{{ problem }}</p>

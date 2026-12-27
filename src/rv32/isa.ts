@@ -1,6 +1,7 @@
 import { signExtend } from '../core/bits'
 
-/** RV32I and the extensions M, Zba, Zbb, Zbs and Zicond: names, encodings and bit layouts. */
+/** RV32I and the extensions M, C, Zba, Zbb, Zbs and Zicond: names, encodings and bit layouts. */
+import { SHORT, packBits, shortFields, unpack } from './compressed'
 
 export type Format = 'R' | 'I' | 'shift' | 'load' | 'S' | 'B' | 'U' | 'J' | 'fence' | 'system' | 'unary'
 export type Extension = 'M' | 'Zba' | 'Zbb' | 'Zbs' | 'Zicond'
@@ -58,6 +59,10 @@ export interface Instr {
   /** Sign-extended. For lui and auipc, the value with its low 12 bits clear; for shifts, the distance. */
   imm: number
   raw: number
+  /** In bytes. */
+  size: 2 | 4
+  /** The name of a compressed instruction. The other fields are those of the long form. */
+  short?: string
 }
 
 export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number; imm?: number }): number {
@@ -84,11 +89,50 @@ const byBits = new Map<number, [string, Format]>()
 const unaryByBits = new Map<number, string>()
 for (const [op, d] of ISA) if (d.format === 'unary') unaryByBits.set(key(d.opcode, d.f3!, d.f12!), op); else if (d.format !== 'system') byBits.set(key(d.opcode, d.f3 ?? 0, d.f7 ?? 0), [op, d.format])
 
+/** Machine code that is no instruction. */
+const illegal = (raw: number, size: 2 | 4): Instr => ({ op: 'illegal', format: 'illegal', rd: (raw >>> 7) & 31, rs1: 0, rs2: 0, imm: 0, raw: raw >>> 0, size })
+export const isShort = (raw: number) => (raw & 3) !== 3
+
+/** Of a compressed instruction, only the lower 16 bits count. */
 export function decode(raw: number): Instr {
+  if (!isShort(raw)) return decodeLong(raw)
+  const half = raw & 0xffff
+  const found = unpack(half)
+  if (!found) return illegal(half, 2)
+  return { ...decodeLong(encode(found.op, found)), raw: half, size: 2, short: found.name }
+}
+
+/** The compressed form of an instruction under a name, or null if it does not fit. */
+export function pack(name: string, word: number): number | null {
+  const raw = packBits(name, decodeLong(word))
+  const back = unpack(raw)
+  return back && encode(back.op, back) === word ? raw : null
+}
+
+/** The names that each operation may have, the preferred one first. */
+const SHORTER: Record<string, string[]> = {
+  addi: ['c.addi', 'c.addi16sp', 'c.addi4spn', 'c.li'], add: ['c.mv', 'c.add'], sub: ['c.sub'], and: ['c.and'], or: ['c.or'], xor: ['c.xor'], andi: ['c.andi'], lui: ['c.lui'],
+  slli: ['c.slli'], srli: ['c.srli'], srai: ['c.srai'], lw: ['c.lwsp', 'c.lw'], sw: ['c.swsp', 'c.sw'], jal: ['c.j', 'c.jal'], jalr: ['c.jr', 'c.jalr'], beq: ['c.beqz'], bne: ['c.bnez'], ebreak: ['c.ebreak'],
+}
+/** The compressed form of an instruction where GNU as would use one, or null. */
+export function compress(word: number): number | null {
+  const { op, format, rd, rs1, rs2, imm } = decodeLong(word)
+  if (word === 0x13) return pack('c.nop', word)
+  const writes = ['I', 'R', 'U', 'shift', 'load'].includes(format) && op !== 'jalr'
+  if ((writes && !rd) || (format === 'shift' && !imm)) return null
+  // Copying a register is an addition in the short form.
+  if (op === 'addi' && !imm && rs1) return pack('c.mv', encode('add', { rd, rs2: rs1 }))
+  const forms = [word]
+  if (['add', 'and', 'or', 'xor'].includes(op) && rs1 && rs2) forms.push(encode(op, { rd, rs1: rs2, rs2: rs1 }))
+  for (const w of forms) for (const name of SHORTER[op] ?? []) { const raw = pack(name, w); if (raw !== null) return raw }
+  return null
+}
+
+function decodeLong(raw: number): Instr {
   const opcode = raw & 0x7f
   const f3 = (raw >>> 12) & 7
   const f7 = raw >>> 25
-  const i: Instr = { op: 'illegal', format: 'illegal', rd: (raw >>> 7) & 31, rs1: (raw >>> 15) & 31, rs2: (raw >>> 20) & 31, imm: 0, raw: raw >>> 0 }
+  const i: Instr = { op: 'illegal', format: 'illegal', rd: (raw >>> 7) & 31, rs1: (raw >>> 15) & 31, rs2: (raw >>> 20) & 31, imm: 0, raw: raw >>> 0, size: 4 }
   if (opcode === 0x73) {
     if (raw === 0x73 || raw === 0x00100073) { i.op = raw === 0x73 ? 'ecall' : 'ebreak'; i.format = 'system' }
     return i
@@ -136,6 +180,14 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
       default: return ''
     }
   }
+  if (i.short) {
+    const { syntax } = SHORT[i.short]
+    // Without a constant, c.nop has no operand. With one it still does nothing.
+    if (i.short === 'c.nop') return { mnemonic: i.short, operands: i.imm ? String(i.imm) : '' }
+    const values: Record<string, () => string> = { rd: () => d, rs1: () => a, rs2: () => b, shamt: () => String(i.imm), imm: () => (i.op === 'lui' ? `0x${(i.imm >>> 12).toString(16)}` : String(i.imm)), label: target }
+    return { mnemonic: i.short, operands: syntax.replace(/\b(rd|rs1|rs2|shamt|imm|label)\b/g, (_, n) => values[n]()) }
+  }
+  if (i.format === 'illegal' && i.size === 2) return { mnemonic: '.half', operands: `0x${i.raw.toString(16).padStart(4, '0')}` }
   if (i.format === 'illegal') return { mnemonic: '.word', operands: `0x${i.raw.toString(16).padStart(8, '0')}` }
   return { mnemonic: i.op, operands: operands() }
 }
@@ -157,11 +209,21 @@ const LAYOUTS: Record<Format, [name: string, width: number][]> = {
 
 /** Splits an instruction into its named bit fields, highest first. */
 export function fieldsOf(i: Instr): Field[] {
-  const bits = i.raw.toString(2).padStart(32, '0')
+  if (i.short) return shortFields(i.short, i.raw).map(({ name, bits }) => ({ name, bits, kind: /^r/.test(name) ? 'reg' : /^(imm|shamt)/.test(name) ? 'imm' : 'ctl' }))
+  const bits = i.raw.toString(2).padStart(8 * i.size, '0')
   if (i.format === 'illegal') return [{ name: '', bits, kind: 'fixed' }]
   let at = 0
   return LAYOUTS[i.format].map(([name, width]) => {
     const kind = /^r/.test(name) ? 'reg' : /^(imm|shamt)/.test(name) ? 'imm' : 'ctl'
     return { name, bits: bits.slice(at, (at += width)), kind }
   })
+}
+
+/** The name to look an instruction up by. */
+export const nameOf = (i: Instr) => i.short ?? i.op
+/** The name of its layout in the manual. */
+export function typeOf(i: Instr): string {
+  if (i.format === 'illegal') return 'unknown'
+  if (i.short) return `${SHORT[i.short].type}-type`
+  return `${i.op === 'zext.h' ? 'R' : ['load', 'shift', 'fence', 'system', 'unary'].includes(i.format) ? 'I' : i.format}-type`
 }

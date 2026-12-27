@@ -49,6 +49,15 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     bset: 'Set the bit that rs2 gives', bseti: 'Set one bit', bclr: 'Clear the bit that rs2 gives', bclri: 'Clear one bit', binv: 'Invert the bit that rs2 gives', binvi: 'Invert one bit', bext: 'Get the bit that rs2 gives, as 0 or 1', bexti: 'Get one bit, as 0 or 1',
   } },
   { title: 'Conditional zero (Zicond)', entries: { 'czero.eqz': 'Set rd to 0 if rs2 is 0, otherwise to rs1', 'czero.nez': 'Set rd to 0 if rs2 is not 0, otherwise to rs1' } },
+  { title: 'Compressed (C)', entries: {
+    'c.li': 'Load a constant from -32 to 31', 'c.lui': 'Put a constant in bits 12 to 17 and extend its sign', 'c.mv': 'Copy a register',
+    'c.addi': 'Add a constant, -32 to 31', 'c.nop': 'Do nothing', 'c.addi16sp': 'Move the stack pointer by a multiple of 16', 'c.addi4spn': 'Calculate an address on the stack',
+    'c.add': 'Add rs2 to rd', 'c.sub': 'Subtract rs2 from rd', 'c.and': 'Bitwise AND of rd and rs2', 'c.or': 'Bitwise OR of rd and rs2', 'c.xor': 'Bitwise exclusive OR of rd and rs2',
+    'c.andi': 'Bitwise AND with a constant, -32 to 31', 'c.slli': 'Shift rd left by a constant', 'c.srli': 'Shift rd right by a constant, filling with zeros', 'c.srai': 'Shift rd right by a constant, copying the sign',
+    'c.lw': 'Load a word', 'c.sw': 'Store a word', 'c.lwsp': 'Load a word from the stack', 'c.swsp': 'Store a word on the stack',
+    'c.j': 'Jump', 'c.jal': 'Jump, and put the address of the next instruction in ra', 'c.jr': 'Jump to the address in a register', 'c.jalr': 'Jump to the address in a register, and put the address of the next instruction in ra',
+    'c.beqz': 'Branch if a register is 0', 'c.bnez': 'Branch if a register is not 0', 'c.ebreak': 'Stop at a breakpoint',
+  } },
   { title: 'System', entries: {
     ecall: 'Ask the system for a service, chosen by a7', ebreak: 'Stop at a breakpoint', fence: 'Order memory accesses; no effect here',
   } },

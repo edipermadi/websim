@@ -1,4 +1,5 @@
 import type { Article, Form, Section } from '../../thumb2/types'
+import { SHORT } from '../compressed'
 import { ISA, type Format } from '../isa'
 
 /** The real instructions behind a syntax, for pseudo-instructions and other short forms. Operands written as a register or number are fixed. */
@@ -147,7 +148,7 @@ const JUMPS: Article[] = [
   }),
   real('jalr', 'Jump and link register', 'Jumps to an address in a register plus a constant, and puts the address of the next instruction in `rd`. It returns from functions, and calls through pointers.', 't = pc + 4\npc = (rs1 + sext(imm)) & ~1\nrd = t', 'li   a0, 5\nla   t1, double\njalr ra, 0(t1)\nmv   a1, a0             # a1 = 10\nli   a7, 10\necall\n\ndouble:\nadd  a0, a0, a0\nret', {
     forms: [short('jalr rs1', 'jalr t1', ['jalr ra, 0(rs1)']), short('jalr rd, rs1, imm', 'jalr a0, a1, 8', ['jalr rd, imm(rs1)'], IMM)],
-    notes: ['`rd` and `rs1` may be the same register: the address is read first.', 'Bit 0 of the sum is cleared. If bit 1 is set, the jump faults, unless the CPU has compressed instructions.', 'After an [[auipc]] it reaches any address, which [[jal]] cannot.', 'The offset is **not** relative to this instruction, unlike in `jal`.'], see: ['jal', 'jr', 'ret', 'call'],
+    notes: ['`rd` and `rs1` may be the same register: the address is read first.', 'Bit 0 of the sum is cleared. If bit 1 is set, the jump faults, unless the program uses [[compressed|compressed instructions]].', 'After an [[auipc]] it reaches any address, which [[jal]] cannot.', 'The offset is **not** relative to this instruction, unlike in `jal`.'], see: ['jal', 'jr', 'ret', 'call'],
   }),
 ]
 const MULTIPLY: Article[] = [
@@ -172,7 +173,7 @@ const SYSTEM: Article[] = [
   real('fence', 'Memory ordering fence', 'Makes memory accesses before it visible to other cores and devices before those that come after it.', 'accesses in pred, before  ->  accesses in succ, after', '# hand over data to another core\nla   a1, x\nli   a0, 42\nsw   a0, 0(a1)          # first the data\nfence rw, w\nli   a2, 1\nsw   a2, 4(a1)          # then the flag\nret\n.data\nx: .word 0, 0', {
     forms: [short('fence', 'fence', ['fence iorw, iorw'])], notes: ['`pred` and `succ` are sets of letters in this order: `i` device input, `o` device output, `r` memory reads, `w` memory writes.', '`fence rw, w` before a store releases data to others, and `fence r, rw` after a load acquires it.', 'A single core always sees its own accesses in order, so ordinary code needs no fence. In this simulator it has no effect.', '`fence.i`, for programs that change their own code, belongs to the Zifencei extension and is not supported here.'], see: ['sw', 'lw'],
   }),
-  pseudo('unimp', 'Unimplemented', 'Stops the program with an illegal instruction. It marks places that must never be reached.', [short('unimp', 'unimp', ['csrrw zero, cycle, zero'])], 'raise an illegal instruction exception', '', { notes: ['The machine code is `0xc0001073`, an attempt to write a counter that is read-only. So it is illegal on every RISC-V CPU.', 'Compilers place it after calls that do not return.'], see: ['ebreak'] }),
+  pseudo('unimp', 'Unimplemented', 'Stops the program with an illegal instruction. It marks places that must never be reached.', [short('unimp', 'unimp', ['csrrw zero, cycle, zero'])], 'raise an illegal instruction exception', '', { notes: ['The machine code is `0xc0001073`, an attempt to write a counter that is read-only. So it is illegal on every RISC-V CPU.', 'After `.option rvc`, it is `0x0000`, which takes 2 bytes and is illegal too.', 'Compilers place it after calls that do not return.'], see: ['ebreak'] }),
 ]
 const VALUES: Article[] = [
   pseudo('li', 'Load immediate', 'Puts any 32-bit constant in a register, with one or two instructions.', [
@@ -260,10 +261,45 @@ const CONDITIONAL: Article[] = [
     notes: ['The name says when the result is zero: `czero.eqz` gives 0 if the condition is equal to zero.', 'Two of them and an [[or]] choose between two values, as in the example.', 'With one, you can add only if a condition holds: `czero.eqz t0, a1, a3` and `add a0, a0, t0`.', 'Make the condition with [[slt]], [[sltu]], or [[xor]] for "not equal".'], see: ['slt', 'min', 'seqz'] }),
 ]
 
+/** Compressed instructions that belong together. */
+function short16(samples: Record<string, string>, title: string, about: string, operation: string, example: string, extra: Extra = {}): Article {
+  const names = Object.keys(samples)
+  return entry(names.join(' '), title, about, names.map((op): Form => [`${op} ${SHORT[op].syntax}`.trim(), `${SHORT[op].syntax.includes('label') ? '1: ' : ''}${op} ${samples[op]}`.trim(), SHORT[op].limits || undefined]), operation, example, 'C extension', extra)
+}
+const SHORT_VALUES: Article[] = [
+  short16({ 'c.li': 'a0, 5', 'c.lui': 'a0, 5', 'c.mv': 'a0, a1' }, 'Load a small constant or copy, compressed', 'Gives a register a small constant, a constant for bits 12 to 17, or the value of another register.', 'rd = sext(imm)              c.li\nrd = sext(imm << 12)        c.lui\nrd = rs2                    c.mv', 'c.li  a0, -7            # a0 = -7\nc.lui a1, 3             # a1 = 0x3000\nc.mv  a2, a0            # a2 = -7', {
+    notes: ['The long forms are [[addi]] with `zero`, [[lui]], and [[add]] with `zero`.', 'Together, `c.lui` and [[c.addi]] load some constants of more than 6 bits in 4 bytes.', 'To set a register to 0, use `c.li rd, 0`.'], see: ['li', 'mv', 'lui'] }),
+]
+const SHORT_ARITHMETIC: Article[] = [
+  short16({ 'c.addi': 'a0, 5', 'c.nop': '', 'c.addi16sp': 'sp, -32', 'c.addi4spn': 'a0, sp, 8' }, 'Add a constant, compressed', 'Adds a small constant to a register. Two special forms move the stack pointer and calculate addresses of variables on the stack.', 'rd = rd + sext(imm)         c.addi, c.addi16sp\nrd = sp + imm               c.addi4spn\nnothing                     c.nop', 'li   a0, 40\nc.addi a0, 2            # a0 = 42\nc.addi16sp sp, -32\nc.addi4spn a1, sp, 8\nsub  a1, a1, sp         # a1 = 8\nc.addi16sp sp, 32', {
+    notes: ['The long form is [[addi]].', 'Functions keep `sp` at a multiple of 16, so `c.addi16sp` can leave out the lower bits of its constant and reaches further.', '`c.nop` is `c.addi` with `zero`. It fills gaps of 2 bytes.'], see: ['addi', 'c.add', 'c.lwsp'] }),
+  short16({ 'c.add': 'a0, a1', 'c.sub': 'a0, a1', 'c.and': 'a0, a1', 'c.or': 'a0, a1', 'c.xor': 'a0, a1' }, 'Calculate with two registers, compressed', 'Combines two registers. The result replaces the first one.', 'rd = rd + rs2               c.add\nrd = rd - rs2               c.sub\nrd = rd & rs2               c.and\nrd = rd | rs2               c.or\nrd = rd ^ rs2               c.xor', 'li   a0, 12\nli   a1, 10\nc.add a0, a1            # a0 = 22\nc.sub a0, a1            # a0 = 12\nc.and a0, a1            # a0 = 8\nc.or  a0, a1            # a0 = 10\nc.xor a0, a1            # a0 = 0', {
+    notes: ['Only `c.add` takes all registers.', 'The assembler also shortens `add a0, a1, a0`, since the order does not matter. This does not work for `sub`.'], see: ['add', 'sub', 'and', 'or', 'xor'] }),
+  short16({ 'c.andi': 'a0, 15', 'c.slli': 'a0, 4', 'c.srli': 'a0, 4', 'c.srai': 'a0, 4' }, 'Mask and shift by a constant, compressed', 'Combines a register with a small constant, or shifts it.', 'rd = rd & sext(imm)         c.andi\nrd = rd << shamt            c.slli\nrd = rd >> shamt            c.srli\nrd = signed(rd) >> shamt    c.srai', 'li   a0, -100\nc.srai a0, 2            # a0 = -25\nc.andi a0, 15           # a0 = 7\nc.slli a0, 4            # a0 = 112\nc.srli a0, 5            # a0 = 3', {
+    notes: ['There is no `c.ori` and no `c.xori`.', 'Only `c.slli` takes all registers.'], see: ['andi', 'slli', 'srli', 'srai'] }),
+]
+const SHORT_MEMORY: Article[] = [
+  short16({ 'c.lw': 'a0, 4(a1)', 'c.sw': 'a0, 4(a1)' }, 'Load or store a word, compressed', 'Copies a word between a register and memory.', 'rd = mem32[rs1 + imm]       c.lw\nmem32[rs1 + imm] = rs2      c.sw', 'la   a1, x\nc.lw a0, 4(a1)          # a0 = 7\nc.addi a0, 1\nc.sw a0, 0(a1)\nlw   a2, x              # a2 = 8\nret\n.data\nx: .word 0, 7', {
+    notes: ['The offset is never negative, and always a multiple of 4. Its lowest two bits are 0, so they are not stored.', 'Halfwords and bytes have short forms only in the later extension Zcb, which the simulator does not have.', WORD], see: ['lw', 'sw', 'c.lwsp'] }),
+  short16({ 'c.lwsp': 'ra, 12(sp)', 'c.swsp': 'ra, 12(sp)' }, 'Load or store on the stack, compressed', 'Copies a word between a register and the stack. Functions use these to save and restore registers.', 'rd = mem32[sp + imm]        c.lwsp\nmem32[sp + imm] = rs2       c.swsp', 'c.addi16sp sp, -32\nli   s0, 9\nc.swsp s0, 12(sp)\nli   s0, 0\nc.lwsp s0, 12(sp)       # s0 = 9\nc.addi16sp sp, 32', {
+    notes: ['Every register can be used, unlike with [[c.lw]], since `sp` is fixed and needs no bits.', WORD], see: ['c.lw', 'lw', 'sw'] }),
+]
+const SHORT_FLOW: Article[] = [
+  short16({ 'c.j': '1b', 'c.jal': '1b' }, 'Jump to a label, compressed', 'Jumps to a label. `c.jal` also keeps the address of the next instruction in `ra`, so it calls a function.', 'pc = address of label       c.j, c.jal\nra = pc + 2                 c.jal', 'li   a0, 6\nc.jal square\nmv   a1, a0             # a1 = 36\nc.j  1f\nli   a1, 0              # skipped\n1:\nli   a7, 10\necall\n\nsquare:\nmul  a0, a0, a0\nret', {
+    notes: ['The return address is 2 bytes on, not 4.', 'If the label is too far away, the assembler uses [[jal]].', '`c.jal` exists only in RV32. RV64 uses its code for `c.addiw`.'], see: ['j', 'jal', 'call', 'c.jr'] }),
+  short16({ 'c.jr': 'ra', 'c.jalr': 'a0' }, 'Jump to a register, compressed', 'Jumps to the address in a register. `c.jalr` also keeps the address of the next instruction in `ra`.', 'pc = rs1 & ~1               c.jr, c.jalr\nra = pc + 2                 c.jalr', 'la   t0, three\nc.jalr t0\nmv   a1, a0             # a1 = 3\nli   a7, 10\necall\n\nthree:\nli   a0, 3\nc.jr ra', {
+    notes: ['`c.jr ra` is the short form of [[ret]].', 'There is no offset. With one, use [[jalr]].'], see: ['ret', 'jr', 'jalr'] }),
+  short16({ 'c.beqz': 'a0, 1b', 'c.bnez': 'a0, 1b' }, 'Compare with zero and branch, compressed', 'Jumps to a label if a register is 0, or if it is not.', 'if (rs1 == 0) goto label        c.beqz\nif (rs1 != 0) goto label        c.bnez', '# 4 + 3 + 2 + 1\nli   a0, 0\nli   a1, 4\n1:\nc.add a0, a1\nc.addi a1, -1\nc.bnez a1, 1b\nmv   a2, a0             # a2 = 10', {
+    notes: ['If the label is too far away, the assembler uses [[beq]] or [[bne]].', 'Other comparisons have no short form. Counting down to 0 makes a loop smaller.'], see: ['beqz', 'beq', 'bne', 'c.j'] }),
+  short16({ 'c.ebreak': '' }, 'Breakpoint, compressed', 'Stops the program and calls the debugger.', 'raise a breakpoint exception', '', {
+    notes: ['A debugger needs it to replace an instruction of 2 bytes without touching the next one.', 'It does not start a semihosting call. That needs the long [[ebreak]].'], see: ['ebreak'] }),
+]
+
 export const SECTIONS: Section[] = [
   { title: 'Arithmetic', articles: ARITHMETIC }, { title: 'Comparisons', articles: COMPARE }, { title: 'Logic', articles: LOGIC }, { title: 'Shifts', articles: SHIFTS },
   { title: 'Loads', articles: LOADS }, { title: 'Stores', articles: STORES }, { title: 'Branches', articles: BRANCHES }, { title: 'Jumps', articles: JUMPS },
   { title: 'Multiplication (M)', articles: MULTIPLY }, { title: 'Division (M)', articles: DIVIDE }, { title: 'System', articles: SYSTEM },
   { title: 'Address calculation (Zba)', articles: ADDRESSES }, { title: 'Bit manipulation (Zbb)', articles: BITS }, { title: 'Single bits (Zbs)', articles: SINGLE }, { title: 'Conditional zero (Zicond)', articles: CONDITIONAL },
+  { title: 'Compressed: constants (C)', articles: SHORT_VALUES }, { title: 'Compressed: arithmetic (C)', articles: SHORT_ARITHMETIC }, { title: 'Compressed: memory (C)', articles: SHORT_MEMORY }, { title: 'Compressed: jumps (C)', articles: SHORT_FLOW },
   { title: 'Pseudo: constants and registers', articles: VALUES }, { title: 'Pseudo: comparisons', articles: SETS }, { title: 'Pseudo: branches and calls', articles: FLOW },
 ]

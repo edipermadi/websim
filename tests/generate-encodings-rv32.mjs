@@ -1,8 +1,8 @@
-// Regenerates fixtures/encodings-rv32.json and encodings-rv32-bits.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Regenerates fixtures/encodings-rv32.json, encodings-rv32-bits.json and encodings-rv32-c.json: [source, hex bytes from GNU as + ld], or the error from as.
 // Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -49,7 +49,7 @@ async function generate(file, list, march) {
   const todo = [...new Set(list)]
   const out = new Array(todo.length)
   let next = 0
-  await Promise.all(Array.from({ length: 6 }, async () => { while (next < todo.length) { const k = next++; out[k] = [todo[k], await assembleOne(todo[k], k, march)] } }))
+  await Promise.all(Array.from({ length: Math.max(2, availableParallelism() - 2) }, async () => { while (next < todo.length) { const k = next++; out[k] = [todo[k], await assembleOne(todo[k], k, march)] } }))
   writeFileSync(new URL(`./fixtures/${file}`, import.meta.url), `[\n${out.map((x) => JSON.stringify(x)).join(',\n')}\n]\n`)
   console.log(`${file}: ${out.length} cases, ${out.filter(([, h]) => h.startsWith('error')).length} rejected by as`)
 }
@@ -62,4 +62,30 @@ for (const m of ['rori', 'bseti', 'bclri', 'binvi', 'bexti']) bits.push(`${m} a0
 for (const m of ['clz', 'ctz', 'cpop', 'sext.b', 'sext.h', 'zext.h', 'orc.b', 'rev8', 'zext.b']) bits.push(`${m} a0, a1`, `${m} t6, s0`, `${m} a0, a1, a2`, `${m} a0, 5`)
 bits.push('.option arch, -zbb; sext.b a0, a1; .option arch, +zbb; sext.b a0, a1', '.option push; .option arch, -zbb; zext.h a0, a1; .option pop; zext.h a0, a1', '.option arch, rv32im; sext.h a0, a1', '.option arch, rv32im_zbb; sext.h a0, a1', '.option pop; nop')
 await generate('encodings-rv32-bits.json', bits, 'rv32im_zba_zbb_zbs_zicond')
+
+// With compressed instructions: those written as such, and those that as chooses itself.
+const short = ['nop', 'ret', 'ebreak', 'ecall', 'fence', 'jr a0', 'jr 0(a0)', 'jr 4(a0)', 'jalr a0', 'jalr ra', 'jalr ra, a0', 'jalr ra, 0(a0)', 'jalr zero, 0(ra)', 'jalr 0(a0)', 'c.nop', 'c.nop 5', 'c.nop -32', 'c.nop 0', 'c.nop 32', 'c.ebreak', 'c.jr ra', 'c.jr zero', 'c.jalr t0', 'c.jalr zero', 'c.jr a0, a1', 'c.not a0']
+const few = ['a0, a1', 'a0, a0', 'a0, zero', 'zero, a0', 't0, a1', 'a0, t0', 's0, a5', 'sp, sp', 'a0, 3']
+for (const m of ['c.mv', 'c.add', 'c.sub', 'c.and', 'c.or', 'c.xor', 'mv', 'not', 'neg', 'seqz', 'sext.b', 'zext.h', 'zext.b']) short.push(...few.map((x) => `${m} ${x}`))
+for (const m of ['add', 'sub', 'and', 'or', 'xor', 'sll', 'slt', 'mul']) short.push(...['a0, a0, a1', 'a0, a1, a0', 'a0, a1, a2', 'a0, zero, a1', 'a0, a1, zero', 'a0, a0, zero', 'a0, zero, a0', 'a0, zero, zero', 'zero, a0, a1', 'zero, zero, a0', 't0, t0, a0', 't0, a0, t0', 'a0, a0, t0', 'a0, a0, a0', 'a0, a0, 5'].filter((x) => m !== 'mul' || !/5/.test(x)).map((x) => `${m} ${x}`))
+const sizes = [0, 1, 4, 8, 16, 18, 31, 32, 48, 63, 64, 124, 128, 252, 256, 496, 512, 1020, 1024, -1, -16, -32, -33, -48, -496, -512, -528]
+for (const m of ['addi', 'andi', 'ori']) for (const r of ['a0, a0', 'a0, a1', 'a0, zero', 'zero, zero', 'zero, a0', 'sp, sp', 'a0, sp', 't0, sp', 't0, t0', 'sp, a0']) short.push(...sizes.map((n) => `${m} ${r}, ${n}`))
+for (const m of ['c.addi', 'c.li', 'c.andi', 'c.addi16sp', 'li']) for (const r of ['a0', 't0', 'sp', 'zero']) short.push(...sizes.map((n) => `${m} ${r}, ${n}`))
+for (const r of ['a0, sp', 't0, sp', 'a0, a1']) short.push(...sizes.map((n) => `c.addi4spn ${r}, ${n}`))
+for (const m of ['slli', 'srli', 'srai']) short.push(...['a0, a0', 't0, t0', 'a0, a1', 'zero, zero'].flatMap((r) => [0, 1, 7, 31].map((n) => `${m} ${r}, ${n}`)), ...['a0', 't0', 'zero'].flatMap((r) => [0, 1, 31, 32].map((n) => `c.${m} ${r}, ${n}`)))
+for (const m of ['lui', 'c.lui']) for (const r of ['a0', 't0', 'sp', 'zero']) short.push(...['0', '1', '31', '32', '0xfffff', '0xfffe0', '0xfffdf', '-1'].map((n) => `${m} ${r}, ${n}`))
+for (const m of ['lw', 'sw', 'c.lw', 'c.sw', 'c.lwsp', 'c.swsp', 'lb', 'sh']) for (const r of ['a0', 't0', 'zero']) for (const b of ['a1', 'sp', 't1']) short.push(...[0, 2, 4, 64, 124, 128, 252, 256, -4].map((n) => `${m} ${r}, ${n}(${b})`))
+short.push('lw a0, (sp)', 'c.lw a0, (a1)', 'c.lwsp a0, 0', 'c.lw a0, a1')
+for (const v of ['0x1000', '0x1001', '0x1f000', '0x20000', '0x10fff', '-4096', '0x12345678', '0xfffe0000', '0xfffff800', '0x1f7ff', '0x1f800']) short.push(`li a0, ${v}`, `li sp, ${v}`)
+for (const m of ['beqz a0,', 'bnez a5,', 'beqz t0,', 'beq a0, zero,', 'beq zero, a0,', 'bne a0, a1,', 'blez a0,', 'c.beqz a0,', 'c.bnez s0,', 'c.beqz t0,', 'j', 'jal', 'jal ra,', 'jal zero,', 'jal t0,', 'call', 'tail', 'c.j', 'c.jal']) {
+  // The linker shortens call and tail, and is careful close to the limit.
+  for (const n of [0, 2, 250, 252, 254, 2042, 2044, 2046, 4090, 4096, 5000]) if (n < 2000 || !/call|tail/.test(m)) short.push(`${m} x; .space ${n}; x: nop`)
+  for (const n of [0, 254, 256, 258, 2046, 2048, 2050, 4096, 4098]) if (n < 2047 || !/call|tail/.test(m)) short.push(`x: .space ${n}; ${m} x`)
+}
+short.push('beqz a0, y; .space 250; j x; y: nop; .space 2040; x: nop', 'x: beqz a0, y; .space 252; y: j x; nop; beqz a1, x', 'x: nop; add a0, a1, a2; bnez a0, x; j x', '1: addi a0, a0, -1; bnez a0, 1b; ret',
+  'la a0, x; nop; x: nop', 'nop; la a0, x; x: nop', 'lw a0, d; .data; d: .word 1', 'sw a0, d, t0; .data; d: .word 1', 'lui a0, %hi(d); addi a0, a0, %lo(d); lw a1, %lo(d)(a0); .data; d: .word 1', 'nop; h: auipc a0, %pcrel_hi(d); addi a0, a0, %pcrel_lo(h); .data; d: .word 1',
+  'nop; .align 3; add a0, a1, a2', 'nop; .align 2; ecall', 'nop; .word 7; ecall', '.byte 1, 2; ecall', 'nop; m: .half 1; .equ n, . - m; li a0, n; ecall', 'j . + 2; ecall', 'j . + 1', 'nop; li a0, 5; .word x; x: ecall',
+  '.option norvc; nop; .option rvc; nop; ecall', '.option push; .option norvc; nop; .option pop; nop; ecall', '.option arch, -c; nop; ecall', '.option arch, rv32im; nop; ecall', '.option arch, rv32imc_zbb; nop; sext.b a0, a0; ecall', '.option norvc; nop; .option rvc; nop; .option norvc; .align 3; ecall', '.option arch, rv32im_zicond; nop; ecall', '.option norvc; nop; unimp', 'unimp; ecall',
+  'call f; call f; li a7, 10; ecall; f: addi sp, sp, -16; sw ra, 12(sp); lw ra, 12(sp); addi sp, sp, 16; ret')
+await generate('encodings-rv32-c.json', short, 'rv32imc')
 rmSync(dir, { recursive: true })

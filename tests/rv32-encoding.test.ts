@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/rv32/assembler'
-import { decode, disassemble, encode, fieldsOf } from '../src/rv32/isa'
+import { decode, disassemble, encode, fieldsOf, pack } from '../src/rv32/isa'
+import { SHORT } from '../src/rv32/compressed'
 import bits from './fixtures/encodings-rv32-bits.json'
+import compressed from './fixtures/encodings-rv32-c.json'
 import cases from './fixtures/encodings-rv32.json'
 
 const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('').replace(/(00){64,}/g, (z) => `<${z.length / 2}>`)
@@ -26,6 +28,42 @@ describe('RV32IM', () => {
     const { mnemonic, operands } = disassemble(decode(word(expected)), 0x10000, () => undefined)
     expect(build(`.option arch, +zbb; ${mnemonic} ${operands}`)).toBe(expected)
     expect(fieldsOf(decode(word(expected))).map((f) => f.bits).join('')).toBe(word(expected).toString(2).padStart(32, '0'))
+  })
+  it('compresses what GNU as compresses', () => {
+    // GNU as also fills the end with nops.
+    const end = (b: string) => b.replace(/(0100|13000000)+$/, '')
+    const bad: string[] = []
+    for (const [source, expected] of compressed as [string, string][]) {
+      const got = build(`.option rvc; ${source}`)
+      if (expected.startsWith('error') ? !got.startsWith('error') : end(got) !== end(expected)) bad.push(`${source}: ${got}, not ${expected}`)
+    }
+    expect(bad).toEqual([])
+  })
+  it('gives each compressed instruction one long form, and finds the way back', () => {
+    const seen = new Set<string>()
+    for (let raw = 0; raw < 0x10000; raw++) {
+      if ((raw & 3) === 3) continue
+      const i = decode(raw)
+      expect(i.size).toBe(2)
+      if (!i.short) continue
+      seen.add(i.short)
+      const word = encode(i.op, i.op === 'ebreak' ? {} : i)
+      if (pack(i.short, word) !== raw || fieldsOf(i).map((f) => f.bits).join('') !== raw.toString(2).padStart(16, '0')) expect.fail(raw.toString(16))
+    }
+    expect([...seen].sort()).toEqual(Object.keys(SHORT).sort())
+  })
+  it('disassembles compressed instructions to text that assembles to the same code', () => {
+    let checked = 0
+    for (const [source, bytes] of compressed as [string, string][]) {
+      if (bytes.length !== 4 || /unimp|[.%]\w+ /.test(source.replace(/^c\./, ''))) continue
+      const { mnemonic, operands } = disassemble(decode(word(bytes)), 0x10000, () => undefined)
+      expect(mnemonic).toMatch(/^c\./)
+      expect(build(`${mnemonic} ${operands}`), source).toBe(bytes)
+      // Without the extension, the long form does the same.
+      expect(assemble(`${mnemonic} ${operands}`, false).program!.code.length).toBe(4)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(300)
   })
   it('disassembles to text that assembles to the same code', () => {
     for (const [source, bytes] of cases as [string, string][]) {

@@ -1,4 +1,5 @@
 import type { Block, Chapter } from '../../thumb2/types'
+import { SHORT } from '../compressed'
 import { ISA, REGISTERS, type Format } from '../isa'
 import { SERVICES } from '../reference'
 
@@ -23,7 +24,7 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Part', 'Meaning'], ['`RV32`', 'registers and addresses have 32 bits; `RV64` has 64'], ['`I`', 'the base: integer arithmetic, memory access and jumps'], ['`M`', 'multiplication and division']] },
     'The base has only 40 instructions, and `M` adds 8. This reference has an article for each, and for the [[pseudo-instructions|pseudo-instructions]] that make them pleasant to write.',
     'Some ideas run through the whole design:',
-    { list: ['Only loads and stores touch memory. Everything else works on registers.', 'There are no flags. Comparisons write to a register or branch at once. See [[comparing]].', 'Every instruction here is 32 bits long, and the registers are always in the same place in it. See [[formats]].', 'One register is always 0, which makes many special instructions unnecessary.', 'Calculations never fault, not even a division by zero.'] },
+    { list: ['Only loads and stores touch memory. Everything else works on registers.', 'There are no flags. Comparisons write to a register or branch at once. See [[comparing]].', 'Every instruction of the base is 32 bits long, and the registers are always in the same place in it. See [[formats]].', 'One register is always 0, which makes many special instructions unnecessary.', 'Calculations never fault, not even a division by zero.'] },
     'It leaves out what belongs to other [[extensions|extensions]] and to operating systems, such as floating point, atomic operations and control registers. The simulator does not have them.',
   ] },
   { id: 'reading', title: 'How to read an article', blocks: [
@@ -32,7 +33,7 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Notation', 'Meaning'], ['`sext(x)`', 'x extended to 32 bits with copies of its sign bit'], ['`signed(x)`', 'x read as a signed number; without it, registers are unsigned'], ['`x[7:0]`', 'bits 7 to 0 of x'], ['`mem32[a]`', 'the 32 bits in memory at address a'], ['`c ? a : b`', 'a if c is true, otherwise b'], ['`pc`', 'the address of this instruction']] },
     '**Encodings** show the machine code, with bit 31 on the left and the number of each bit above it. Digits are fixed, and named fields vary. Point at a field to see its name and place. For a pseudo-instruction, each real instruction it stands for is shown, with the operands filled in.',
     '**Examples** run in the simulator, and the results below them come from the same code. They end with [[ret]], which ends the program when nothing has changed `ra`.',
-    'The label next to the title says whether an instruction belongs to the base set or to the M extension, or is a pseudo-instruction.',
+    'The label next to the title says whether an instruction belongs to the base set or to an extension, or is a pseudo-instruction.',
   ] },
   { id: 'registers', title: 'Registers', blocks: [
     'There are 32 registers of 32 bits, `x0` to `x31`, and the program counter `pc`. Each also has a name that says how it is used. Both are allowed, but nearly everyone writes the names.',
@@ -152,6 +153,25 @@ export const CHAPTERS: Chapter[] = [
     '**A set of small numbers** fits into one register, with one bit for each. [[bset]] adds a number, [[bclr]] removes it, [[bext]] asks for it, [[cpop]] counts them and [[ctz]] finds the smallest:',
     program('li   a1, 0\nbseti a1, a1, 7\nbseti a1, a1, 20\nbexti a0, a1, 20        # a0 = 1\ncpop a2, a1             # a2 = 2\nctz  a3, a1             # a3 = 7\nret'),
   ] },
+  { id: 'compressed', title: 'Compressed instructions', blocks: [
+    'The **C** extension gives the most common instructions a second form of 16 bits. Programs get about a quarter smaller, so they need less memory and fewer fetches. Nearly all RISC-V microcontrollers have it.',
+    'Every compressed instruction does the same as one long instruction. `c.addi a0, 5` is `addi a0, a0, 5`. There is nothing new to learn before you can use them, because the assembler picks the short forms by itself:',
+    program('.option rvc\nli   a1, 40             # 4 bytes, since 40 is too large\nli   a2, 2              # 2 bytes\nadd  a1, a1, a2         # 2 bytes\nadd  a0, a1, a2         # a0 = 44\nret'),
+    '**Turning it on.** By default, the simulator assembles for a CPU without C. These lines change that, as in GNU `as`:',
+    { table: [['Line', 'Effect'], ['`.option rvc`, `.option norvc`', 'compress from here on, or stop'], ['`.option arch, +c`, `.option arch, -c`', 'the same'], ['`.option push`, `.option pop`', 'remember the setting, and return to it']] },
+    'For a whole file, GNU `as` has the option `-march=rv32imc`. The names that start with `c.` always work here, but GNU `as` needs one of these first. They fail if an operand does not fit, which is useful when you must know the size.',
+    'The **Compare** tab of the simulator shows your program both ways, side by side, with the size of each.',
+    '**What makes an instruction fit:**',
+    { list: ['The result goes to the first source: `add a0, a0, a1`, but not `add a0, a1, a2`.', 'The registers are `s0`, `s1` or `a0` to `a5`. With only 3 bits for each, most formats reach just these eight. Loads from the stack, copies and additions take all.', 'Constants are small, mostly from -32 to 31.', 'Offsets of loads and stores are not negative, and multiples of 4.', 'Branches compare with 0, and their label is near.'] },
+    'So put what you use most into `a0` to `a5`, `s0` and `s1`. Compilers do this too.',
+    '**Two sizes in a row.** Short and long instructions can be mixed freely. The lowest two bits tell them apart: they are `11` in long instructions only. An instruction may then start at any even address, even a long one, and a jump may go to any of them. A program without C stops with an error if it jumps to an address that is not a multiple of 4.',
+    '**Measure it.** Labels give the size of a piece of code:',
+    program('.option rvc\nla   t0, start\nla   t1, end\nsub  a0, t1, t0         # a0 = 8\nret\nstart:\nlw   a1, 0(a2)          # 2 bytes\naddi a1, a1, 1          # 2 bytes\nsw   a1, 0(a2)          # 2 bytes\nret                     # 2 bytes\nend:'),
+    'Jump by labels, not by numbers of bytes: `j . + 8` goes somewhere else once the code is compressed. Tables of jumps in the code need `.option norvc` if each entry must have 4 bytes.',
+    '**Layouts.** The names are those of the manual. A register with a prime, such as `rd\'`, has 3 bits, and 0 stands for `s0`:',
+    { table: [['Instruction', 'Layout', 'Long form'], ...Object.entries(SHORT).map(([name, { type, syntax, long }]) => { const list = syntax.split(', '); return [`[[${name}]]`, type, `\`${long.replace(/\$(\d)/g, (_, k) => list[k])}\``] })] },
+    'The bits of constants are in an odd order, for the same reason as in the long [[formats|formats]]: each stays in one place as often as possible.',
+  ] },
   { id: 'pseudo-instructions', title: 'Pseudo-instructions', blocks: [
     'The CPU does not know instructions such as [[li]] or [[ret]]. The assembler translates them to real ones, which is what you see in the machine code view and in a debugger.',
     { table: [['Pseudo-instruction', 'Stands for'], ['[[nop]]', '`addi zero, zero, 0`'], ['`li rd, constant`', '[[addi]], [[lui]] or both'], ['`la rd, label`', '[[auipc]] and [[addi]]'], ['`mv rd, rs`', '`addi rd, rs, 0`'], ['`not rd, rs`', '`xori rd, rs, -1`'], ['`neg rd, rs`', '`sub rd, zero, rs`'], ['`seqz rd, rs`', '`sltiu rd, rs, 1`'], ['`snez rd, rs`', '`sltu rd, zero, rs`'], ['`sltz rd, rs`', '`slt rd, rs, zero`'], ['`sgtz rd, rs`', '`slt rd, zero, rs`'], ['`zext.b rd, rs`', '`andi rd, rs, 255`'], ['`beqz rs, label`', '`beq rs, zero, label`'], ['`bgt rs1, rs2, label`', '`blt rs2, rs1, label`'], ['`j label`', '`jal zero, label`'], ['`jr rs`', '`jalr zero, 0(rs)`'], ['`call label`', '`jal ra, label`'], ['`ret`', '`jalr zero, 0(ra)`']] },
@@ -176,7 +196,7 @@ export const CHAPTERS: Chapter[] = [
     'It is also why the constants of B and J look shuffled. Each of their bits stays where another layout has it, wherever possible, so the circuit that collects them stays small. Bit 0 is missing because targets are always even.',
     '**An example by hand.** `addi a0, a1, 5` is I-type. The constant 5 is `000000000101`, `a1` is x11 or `01011`, funct3 is `000`, `a0` is x10 or `01010`, and the opcode is `0010011`. Joined together, that is `0x00558513`. In memory, the lowest byte comes first: `13 85 55 00`.',
     { table: [['Instruction', 'Machine code'], ['`addi a0, a1, 5`', '`0x00558513`'], ['`add a0, a1, a2`', '`0x00c58533`'], ['`sub a0, a1, a2`', '`0x40c58533`'], ['`lw a0, 8(sp)`', '`0x00812503`'], ['`sw a0, 8(sp)`', '`0x00a12423`'], ['`lui a0, 0x12345`', '`0x12345537`'], ['`nop`', '`0x00000013`'], ['`ret`', '`0x00008067`'], ['`ecall`', '`0x00000073`']] },
-    'The lowest two bits of a 32-bit instruction are always `11`. All other values mark the 16-bit instructions of the C extension. Words of only zeros or only ones are illegal on purpose: running into empty memory should stop a program.',
+    'The lowest two bits of a 32-bit instruction are always `11`. All other values mark the 16-bit instructions of the [[compressed|C extension]]. Words of only zeros or only ones are illegal on purpose: running into empty memory should stop a program.',
   ] },
   { id: 'encoding-table', title: 'Table of encodings', blocks: [
     'The fixed bits of every instruction. This is RV32I with the M extension. [[formats]] shows where they go.',
@@ -210,16 +230,15 @@ export const CHAPTERS: Chapter[] = [
   ] },
   { id: 'faults', title: 'What stops a program', blocks: [
     'On a real CPU, these raise an **exception**: the CPU jumps to a handler of the operating system, which usually ends the program. The simulator stops and shows the reason. The instruction at fault has changed nothing, and you can step back from it.',
-    { table: [['Message', 'Usual cause'], ['Load or store access fault', 'nothing is mapped at the address, or it is in the read-only program; often a register that was never set'], ['Load or store address misaligned', 'a word at an address that is not a multiple of 4, or a halfword at an odd one'], ['Instruction address misaligned', 'a jump to an address that is not a multiple of 4'], ['Instruction access fault', 'a jump to where there is no memory; often `ra` or a pointer was overwritten'], ['Illegal instruction', '[[unimp]], or data that was run as code'], ['Ran past the end of the program', 'the exit at the end is missing']] },
+    { table: [['Message', 'Usual cause'], ['Load or store access fault', 'nothing is mapped at the address, or it is in the read-only program; often a register that was never set'], ['Load or store address misaligned', 'a word at an address that is not a multiple of 4, or a halfword at an odd one'], ['Instruction address misaligned', 'a jump to an address that is not a multiple of 4, in a program without [[compressed|compressed instructions]]'], ['Instruction access fault', 'a jump to where there is no memory; often `ra` or a pointer was overwritten'], ['Illegal instruction', '[[unimp]], or data that was run as code'], ['Ran past the end of the program', 'the exit at the end is missing']] },
     '**What does not fault:** overflow, and division by zero. RISC-V leaves these for the program to check. See [[comparing]] and [[multiply-divide]].',
     'A jump to itself, `j .`, also stops the simulator, since nothing could ever change again.',
     '**When a return goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
-    'The simulator has the base and M, and Zba, Zbb, Zbs and Zicond from [[bit-manipulation]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
-    { table: [['Extension', 'Adds', 'For example'], ['A', 'atomic operations for several cores', '`lr.w`, `sc.w`, `amoadd.w`'], ['F, D', 'floating point, single and double, with registers `f0` to `f31`', '`fadd.s`, `flw`, `fcvt.w.s`'], ['C', '16-bit forms of common instructions, which make code about a quarter smaller', '`c.addi`, `c.lw`'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zicsr', 'access to control and status registers', '`csrrw`, `csrr`'], ['Zifencei', 'for programs that change their own code', '`fence.i`']] },
+    'The simulator has the base and M, and Zba, Zbb, Zbs and Zicond from [[bit-manipulation]], and C from [[compressed]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
+    { table: [['Extension', 'Adds', 'For example'], ['A', 'atomic operations for several cores', '`lr.w`, `sc.w`, `amoadd.w`'], ['F, D', 'floating point, single and double, with registers `f0` to `f31`', '`fadd.s`, `flw`, `fcvt.w.s`'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zicsr', 'access to control and status registers', '`csrrw`, `csrr`'], ['Zifencei', 'for programs that change their own code', '`fence.i`']] },
     '**G** is short for I, M, A, F, D, Zicsr and Zifencei together. A name such as `rv32imac` lists the extensions of many microcontrollers.',
-    'With C, instructions can start at any even address, and [[call]] or [[ret]] may take 2 bytes. The assembler picks the short forms by itself.',
     '**Privileged instructions** such as `mret` and `wfi` are for operating systems and for programs that handle interrupts. They have a manual of their own.',
     '**RV64** has the same instructions with 64-bit registers, and more with a `w` at the end, such as `addw`, for 32-bit calculations. Machine code for RV32 does not run on it unchanged.',
     '**RV32E** is the base for very small CPUs, with 16 registers instead of 32.',

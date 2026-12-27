@@ -47,7 +47,7 @@ describe('RV32 reference', () => {
       if (!extension || extension === 'M') expect(x.id).toBe(op)
       expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : extension ? `${extension} extension` : 'RV32I base')
     }
-    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe('Pseudo-instruction')
+    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? 'C extension' : 'Pseudo-instruction')
   })
   it('has working links and unique names', () => {
     const ids = [...chapters, ...articles].map((x) => x.id)
@@ -69,16 +69,17 @@ describe('RV32 reference', () => {
       const { parts } = drawings[k]
       expect(words.length, sample).toBe(parts.length)
       parts.forEach(({ rows }, n) => {
-        const bits = words[n].toString(2).padStart(32, '0')
+        const size = (words[n] & 3) === 3 ? 32 : 16
+        const bits = words[n].toString(2).padStart(size, '0')
         let at = 0
         for (const f of rows[0]) { if (f.fixed) expect(f.text, syntax).toBe(bits.slice(at, at + f.width)); at += f.width }
-        expect(at).toBe(32)
+        expect(at).toBe(size)
       })
       // Every register of the syntax is in a diagram.
       const drawn = parts.flatMap((p) => p.rows[0].map((f) => f.name))
       for (const [r] of syntax.replace(/^\S+/, '').matchAll(/\br(d|s[12]?|t)\b/g)) expect(drawn, syntax).toContain(r)
     })
-    if (!x.example) { expect(['ebreak', 'unimp', 'nop']).toContain(x.id); return }
+    if (!x.example) { expect(['ebreak', 'unimp', 'nop', 'c.ebreak']).toContain(x.id); return }
     const source = exampleSource(x)
     const r = runExample(source)
     expect(r.ok, r.message).toBe(true)

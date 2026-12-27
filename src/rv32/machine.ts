@@ -1,6 +1,6 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
-import { decode, type Instr } from './isa'
+import { decode, isShort, type Instr } from './isa'
 
 export const CODE_BASE = 0x00010000
 export const CODE_SIZE = 0x00020000
@@ -17,7 +17,7 @@ const SEMIHOST_BEFORE = 0x01f01013, SEMIHOST_AFTER = 0x40705013
 
 class Fault extends Error {}
 
-export interface Image { code: Uint8Array; data: Uint8Array; entry: number }
+export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
 interface Undo { pc: number; rd: number; old: number; writes: MemWrite[]; outLen: number }
 const NONE: MemWrite[] = []
@@ -30,7 +30,7 @@ function mulhu(a: number, b: number): number {
   return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) >>> 0
 }
 
-/** An RV32IM hart with Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
+/** An RV32IM hart with C, Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
 export class Machine implements CoreMachine {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
@@ -38,6 +38,8 @@ export class Machine implements CoreMachine {
   readonly code = new Uint8Array(CODE_SIZE)
   readonly ram = new Uint8Array(RAM_SIZE)
   codeLength = 0
+  /** Whether it has the C extension. */
+  compressed = false
   output = ''
   executed = 0
   stopped: StopReason | null = null
@@ -56,6 +58,7 @@ export class Machine implements CoreMachine {
     this.code.fill(0)
     this.code.set(image.code)
     this.codeLength = image.code.length
+    this.compressed = image.compressed
     this.ram.fill(0)
     this.ram.set(image.data)
     this.cache = []
@@ -82,7 +85,7 @@ export class Machine implements CoreMachine {
     this.writes = NONE
     try {
       const i = this.fetch(pc)
-      this.next = (pc + 4) >>> 0
+      this.next = (pc + i.size) >>> 0
       const undo = { pc, rd: i.rd, old: this.r[i.rd], writes: NONE, outLen: this.output.length }
       this.execute(i, pc)
       this.r[0] = 0
@@ -154,18 +157,20 @@ export class Machine implements CoreMachine {
 
   private fetch(pc: number): Instr {
     const o = pc - CODE_BASE
-    const cached = this.cache[o >>> 2]
+    const cached = this.cache[o >>> 1]
     if (cached && o >= 0 && o < CODE_SIZE) return cached
     if (o >= this.codeLength && o < CODE_SIZE) throw new Fault('Execution ran past the end of the program. End with an exit ecall (a7 = 10), or return with ret')
     // Data can be executed, but it can also change, so only code is cached.
     let raw = 0
-    for (let k = 3; k >= 0; k--) {
+    // The lowest two bits tell whether two more bytes belong to it.
+    const size = this.compressed && isShort(this.peek(pc) ?? 3) ? 2 : 4
+    for (let k = size - 1; k >= 0; k--) {
       const b = this.peek(pc + k)
       if (b === null) throw new Fault(`Instruction access fault: nothing is mapped at 0x${hex(pc)}`)
       raw = (raw << 8) | b
     }
-    const i = decode(raw)
-    if (o >= 0 && o < CODE_SIZE) this.cache[o >>> 2] = i
+    const i: Instr = size === 4 && isShort(raw) ? { op: 'illegal', format: 'illegal', rd: 0, rs1: 0, rs2: 0, imm: 0, raw: raw >>> 0, size } : decode(raw)
+    if (o >= 0 && o < CODE_SIZE) this.cache[o >>> 1] = i
     return i
   }
 
@@ -185,7 +190,7 @@ export class Machine implements CoreMachine {
   }
 
   private jump(target: number): void {
-    if (target & 3) throw new Fault(`Instruction address misaligned: 0x${hex(target)} is not a multiple of 4`)
+    if (target & 3 && !this.compressed) throw new Fault(`Instruction address misaligned: 0x${hex(target)} is not a multiple of 4, and the program does not use the C extension`)
     this.next = target >>> 0
   }
 
@@ -196,8 +201,8 @@ export class Machine implements CoreMachine {
     switch (i.op) {
       case 'lui': r[rd] = imm; return
       case 'auipc': r[rd] = pc + imm; return
-      case 'jal': this.jump(pc + imm); r[rd] = pc + 4; return
-      case 'jalr': this.jump((a + imm) & ~1); r[rd] = pc + 4; return
+      case 'jal': this.jump(pc + imm); r[rd] = pc + i.size; return
+      case 'jalr': this.jump((a + imm) & ~1); r[rd] = pc + i.size; return
       case 'beq': case 'bne': case 'blt': case 'bge': case 'bltu': case 'bgeu': if (this.taken(i)) this.jump(pc + imm); return
       case 'lb': r[rd] = (this.read((a + imm) >>> 0, 1) << 24) >> 24; return
       case 'lh': r[rd] = (this.read((a + imm) >>> 0, 2) << 16) >> 16; return
@@ -270,10 +275,10 @@ export class Machine implements CoreMachine {
       case 'fence': return
       case 'ecall': this.service(); return
       case 'ebreak':
-        if (this.word(pc - 4) === SEMIHOST_BEFORE && this.word(pc + 4) === SEMIHOST_AFTER) this.semihost()
+        if (i.size === 4 && this.word(pc - 4) === SEMIHOST_BEFORE && this.word(pc + 4) === SEMIHOST_AFTER) this.semihost()
         else this.stopped = { kind: 'breakpoint', message: 'Hit ebreak.' }
         return
-      default: throw new Fault(`Illegal instruction 0x${hex(i.raw)}`)
+      default: throw new Fault(`Illegal instruction 0x${hex(i.raw, 2 * i.size)}`)
     }
   }
 

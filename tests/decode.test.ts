@@ -18,6 +18,7 @@ import thumb from './fixtures/encodings.json'
 import thumbDsp from './fixtures/encodings-dsp-thumb.json'
 import thumbFp from './fixtures/encodings-fp-thumb.json'
 import thumbNeon from './fixtures/encodings-neon-thumb.json'
+import rv32c from './fixtures/encodings-rv32-c.json'
 import rv32 from './fixtures/encodings-rv32.json'
 
 const ARM_KIT = armKit(ARM), THUMB_KIT = armKit(THUMB)
@@ -28,7 +29,7 @@ const SETS: [string, Book, Kit, string[][]][] = [
   ['ARM', ARM, ARM_KIT, only([...arm, ...armDsp, ...armFp, ...armNeon])],
   ['Thumb', THUMB, THUMB_KIT, only([...thumb, ...thumbDsp, ...thumbFp, ...thumbNeon])],
   ['A64', A64_BOOK, A64_KIT, [...only(a64), ...(simd as { texts: string[][] }).texts.filter(([, h]) => /^[\da-f]{8}$/.test(h))]],
-  ['RV32', RV32_BOOK, RV32_KIT, only(rv32)],
+  ['RV32', RV32_BOOK, RV32_KIT, only([...rv32, ...rv32c.filter(([s]) => !/unimp/.test(s))])],
 ]
 const texts = (kit: Kit, code: string) => { const u = parseCode(code, kit.decoder.unit); if (typeof u === 'string') throw new Error(u); return kit.decoder.decode(u).map((d) => d.text) }
 
@@ -59,10 +60,13 @@ describe('decoder', () => {
     expect(texts(THUMB_KIT, 'bfc8 4608 4770')).toEqual(['it gt', 'movgt r0, r1', 'bx lr'])
     expect(texts(A64_KIT, '8b020020')).toEqual(['add x0, x1, x2'])
     expect(texts(RV32_KIT, '00c58533')).toEqual(['add a0, a1, a2'])
+    for (const t of ['4505 00c58533 8082', '05 45 33 85 c5 00 82 80']) expect(texts(RV32_KIT, t)).toEqual(['c.li a0, 1', 'add a0, a1, a2', 'c.jr ra'])
+    expect(codeText([0x4505, 0x00c58533], 'mixed')).toBe('4505 00c58533')
+    for (const t of ['33 85', '450', '45058', '05 45 33 85']) expect(typeof parseCode(t, 'mixed'), t).toBe('string')
   })
   it('says what is not an instruction', () => {
     expect(THUMB_KIT.decoder.decode([0x1888, 0xf240]).map((d) => [d.text, d.known])).toEqual([['adds r0, r1, r2', true], ['incomplete', false]])
-    expect(RV32_KIT.decoder.decode([0x00000001])[0].about).toMatch(/compressed/)
+    expect(RV32_KIT.decoder.decode([0x00010001])[0].about).toMatch(/compressed/)
     for (const kit of [A64_KIT, RV32_KIT]) expect(kit.decoder.decode([0xffffffff])[0]).toMatchObject({ known: false, article: null })
   })
   it('notices bytes in the other order', () => {

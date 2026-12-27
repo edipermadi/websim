@@ -1,4 +1,4 @@
-// Differential test: random instructions of RV32IM, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
+// Differential test: random instructions of RV32IMC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
 // Skipped when qemu-system-riscv32 is not installed.
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -30,7 +30,7 @@ function randomInstruction(next: () => number): string {
   const d = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a5', 'zero'])
   const r = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'zero'])
   const imm = () => pick([0, 1, -1, 2047, -2048, n(4096) - 2048])
-  switch (n(17)) {
+  switch (n(19)) {
     case 0: case 1: return `${pick(['add', 'sub', 'sll', 'slt', 'sltu', 'xor', 'srl', 'sra', 'or', 'and'])} ${d()}, ${r()}, ${r()}`
     case 2: case 3: case 4: return `${pick(['mul', 'mulh', 'mulhsu', 'mulhu', 'div', 'divu', 'rem', 'remu'])} ${d()}, ${r()}, ${r()}`
     case 5: case 6: return `${pick(['addi', 'slti', 'sltiu', 'xori', 'ori', 'andi'])} ${d()}, ${r()}, ${imm()}`
@@ -42,18 +42,21 @@ function randomInstruction(next: () => number): string {
     case 14: return `${pick(['clz', 'ctz', 'cpop', 'orc.b', 'rev8'])} ${d()}, ${r()}`
     case 15: return pick([`${pick(['bset', 'bclr', 'binv', 'bext', 'czero.eqz', 'czero.nez'])} ${d()}, ${r()}, ${r()}`, `${pick(['rori', 'bseti', 'bclri', 'binvi', 'bexti'])} ${d()}, ${r()}, ${n(32)}`])
     case 16: return `.option arch, +zbb\n${pick(['sext.b', 'sext.h', 'zext.h'])} ${d()}, ${r()}\n.option arch, -zbb`
+    // Registers and offsets for which loads and stores can be compressed.
+    case 17: return `mv a5, a6\n${pick(['lw', 'sw'])} ${d()}, ${4 * n(2)}(a5)`
+    case 18: return `addi sp, a6, -64\n${pick([`addi sp, sp, ${pick([32, -48, 16, -16, 64])}\nmv ${d()}, sp`, `addi ${d()}, sp, ${4 * n(200)}`, `lw ${d()}, ${64 + 4 * n(2)}(sp)`, `sw ${r()}, ${64 + 4 * n(2)}(sp)`])}`
     default: return pick([`lui ${d()}, ${n(0x100000)}`, `auipc ${d()}, ${n(0x100000)}`, `jal ${d()}, 1f\naddi a0, a0, 1\n1:`, `la a5, 1f\njalr ${d()}, 4(a5)\n1: addi a0, a0, 1\naddi a1, a1, 1`, `${pick(['seqz', 'snez', 'sltz', 'sgtz', 'neg', 'not', 'mv', 'sext.b', 'sext.h', 'zext.b', 'zext.h'])} ${d()}, ${r()}`,
       'fence', `sw a0, 0(a6)\nlbu a1, ${n(4)}(a6)`, `li ${d()}, ${next()}`])
   }
 }
 
-function buildSource(seed: number): { source: string; blocks: string[] } {
+function buildSource(seed: number, short: boolean): { source: string; blocks: string[] } {
   const next = rng(seed)
   const special = [0, 1, 2, 31, 32, 33, 0x7fffffff, 0x80000000, 0xffffffff, 0xfffffffe, 0xff, 0x8000]
   const value = () => (next() % 3 === 0 ? special[next() % special.length] : next() >>> next() % 28)
   // QEMU recognises these three only within one page of memory.
-  const host = ['.balign 16', 'slli zero, zero, 31', 'ebreak', 'srai zero, zero, 7']
-  const lines = ['_start: li s2, 0x20000100', 'li a6, 0x20000040']
+  const host = ['.option push', '.option norvc', '.balign 16', 'slli zero, zero, 31', 'ebreak', 'srai zero, zero, 7', '.option pop']
+  const lines = [short ? '.option rvc' : '', '_start: li s2, 0x20000100', 'li a6, 0x20000040']
   const blocks: string[] = []
   for (let b = 0; b < BLOCKS; b++) {
     const ins = randomInstruction(next)
@@ -72,8 +75,8 @@ function buildSource(seed: number): { source: string; blocks: string[] } {
 }
 
 describe.skipIf(!hasQemu)('RV32 execution matches QEMU', () => {
-  it.concurrent.each([1, 2, 3, 4, 5, 6])('random program %i', async (seed) => {
-    const { source, blocks } = buildSource(seed)
+  it.concurrent.each([1, 2, 3, 4, 5, 6, 7, 8, 9].map((seed) => [seed, seed > 5 ? 'with' : 'without'] as const))('random program %i, %s compressed instructions', async (seed, how) => {
+    const { source, blocks } = buildSource(seed, how === 'with')
     const { program, errors } = assemble(source)
     expect(errors).toEqual([])
     const dir = mkdtempSync(join(tmpdir(), 'websim-rv32-'))

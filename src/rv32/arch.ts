@@ -1,6 +1,7 @@
 import type { Arch, Row } from '../arch'
 import { hex } from '../core/bits'
 import { assemble, startsComment, type Program } from './assembler'
+import { IM_AND_IMC } from './compare'
 import { examples } from './examples'
 import { RV32_HELP } from './help'
 import InstructionInspector from './InstructionInspector.vue'
@@ -19,8 +20,8 @@ function rows(p: Program): Row[] {
   return p.listing.map((e) => {
     const bytes = p.code.subarray(e.address - CODE_BASE, e.address - CODE_BASE + e.size)
     const row = { address: e.address, line: e.line, label: names.get(e.address), data: e.kind === 'data' }
-    const word = e.size === 4 ? (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0 : 0
-    if (e.kind === 'code') return { ...row, bytes: hex(word), ...disassemble(decode(word), e.address, (a) => names.get(a)) }
+    const word = e.size === 4 || e.kind === 'code' ? (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0 : 0
+    if (e.kind === 'code') return { ...row, bytes: hex(word, 2 * e.size), ...disassemble(decode(word), e.address, (a) => names.get(a)) }
     const shown = [...bytes.subarray(0, 8)].map((b) => hex(b, 2))
     return {
       ...row, bytes: shown.slice(0, 4).join(' ') + (e.size > 4 ? ' …' : ''), mnemonic: e.size === 4 ? '.word' : '.byte',
@@ -31,10 +32,11 @@ function rows(p: Program): Row[] {
 
 export const RV32: Arch<Machine, Program> = {
   title: 'RV32 simulator',
-  subtitle: 'RV32IM, Zb, Zicond',
+  subtitle: 'RV32IMC, Zb, Zicond',
   storageKey: 'websim.rv32.source',
   course: RV32_KEY,
   examples,
+  compare: IM_AND_IMC,
   language: riscv,
   startsComment,
   help: RV32_HELP,
@@ -50,7 +52,7 @@ export const RV32: Arch<Machine, Program> = {
   callReturn() {
     const i = machine.instructionAt(machine.pc)
     // A jump that saves the return address in ra is a call.
-    return i && (i.op === 'jal' || i.op === 'jalr') && i.rd === 1 ? machine.pc + 4 : null
+    return i && (i.op === 'jal' || i.op === 'jalr') && i.rd === 1 ? machine.pc + i.size : null
   },
   register(name) {
     const n = regNumber(name)

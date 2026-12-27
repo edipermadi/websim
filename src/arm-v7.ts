@@ -1,12 +1,12 @@
 import type { Arch, Row } from './arch'
 import { ARM_HELP } from './arm-help'
 import { assembly } from './assembly-language'
-import CompareView from './components/CompareView.vue'
 import InstructionInspector from './components/InstructionInspector.vue'
 import ReferenceView from './components/ReferenceView.vue'
 import RegisterPanel from './components/RegisterPanel.vue'
 import { assemble, startsComment, type Program } from './core/assembler'
 import { hex } from './core/bits'
+import { ARM_AND_THUMB } from './core/compare'
 import { decode } from './core/decoder'
 import { decodeArm } from './core/decoder-arm'
 import { disassemble } from './core/disasm'
@@ -73,7 +73,7 @@ export const ARM_V7: Arch<Machine, Program> = {
   },
   inLibrary: (address) => machine.inLibrary(address),
   project: { label: 'QEMU', title: 'Downloads your program as a project for QEMU: unpack it and type make run', name: 'qemu-program', files: qemuProject },
-  compare: CompareView,
+  compare: ARM_AND_THUMB,
   libraryCaller: () => machine.libraryCall.from,
   register(name) {
     const n = regNumber(name)

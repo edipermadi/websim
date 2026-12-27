@@ -1,5 +1,6 @@
 import type { Extension } from '@codemirror/state'
 import type { Component } from 'vue'
+import type { Comparison } from './core/compare'
 import type { Diagnostic, SourceListing } from './core/source'
 import type { Help } from './editor-help'
 import type { Example } from './examples'
@@ -92,7 +93,7 @@ export interface Arch<M extends CoreMachine = CoreMachine, P extends CoreProgram
   /** The instruction that called the library. */
   libraryCaller?(): number
   /** Compares the program in two instruction sets. */
-  compare?: Component
+  compare?: Comparison<P>
   /** The program as a project that runs outside this page. */
   project?: { label: string; title: string; name: string; files(source: string, program: P): Record<string, string> }
   /** A register to watch or edit, by any of its names; null if there is none. */

@@ -3,7 +3,7 @@
 > [!NOTE]
 > This project is 100% vibe coded using [Claude Code](https://claude.com/claude-code).
 
-Instruction set simulators for 32-bit ARM (ARM and Thumb-2), 64-bit ARM (A64) and RISC-V (RV32IM with bit manipulation) that run entirely in the browser. Write assembly, step through it, and inspect every register, flag, memory byte and encoded bit.
+Instruction set simulators for 32-bit ARM (ARM and Thumb-2), 64-bit ARM (A64) and RISC-V (RV32IMC with bit manipulation) that run entirely in the browser. Write assembly, step through it, and inspect every register, flag, memory byte and encoded bit.
 
 **Try it online: <https://edipermadi.github.io/websim/>**
 
@@ -21,7 +21,7 @@ The A64 course at `arm-v8/learn/` has 53 lessons and 102 exercises, from the fir
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
-The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions Zba, Zbb, Zbs and Zicond, and chapters on topics such as the calling convention, instruction formats and working without flags. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
+The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions C, Zba, Zbb, Zbs and Zicond, and chapters on topics such as the calling convention, instruction formats and working without flags. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
 
 The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/book/`. It has articles for every instruction and alias that the assembler knows, floating point and NEON included, with chapters on topics such as constants, addressing, vectors, rounding and sharing memory between cores. Its syntax lines are filled in and assembled to draw the encodings, so a line that the assembler does not accept fails the tests. The syntax of vector instructions is made from the assembler's own table by `vector-forms.ts`.
 
@@ -159,6 +159,8 @@ The base integer instruction set (RV32I) with multiplication and division (M), a
 
 The extensions Zba, Zbb, Zbs (bit manipulation) and Zicond (conditional zero) are always available, while GNU `as` needs `-march` or `.option arch, +zbb`. As there, `sext.b`, `sext.h` and `zext.h` are two shifts unless the program turns on Zbb with `.option arch` or `.attribute arch`.
 
+Compressed instructions (C) are used after `.option rvc` or `.option arch, +c`, with the same choices as GNU `as`. Names such as `c.addi` always work. The Compare tab shows a program as RV32IM and as RV32IMC side by side, with the size of each.
+
 | Address | Contents |
 | --- | --- |
 | `0x00010000` | `.text` and `.rodata`, 128 KB, read-only |
@@ -178,7 +180,7 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 
 `ebreak` pauses the program. Between `slli zero, zero, 0x1f` and `srai zero, zero, 7` it is a semihosting call instead, so the same program can run in QEMU.
 
-Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: compressed instructions, floating point, atomics, control and status registers, traps, privileged modes and timing.
+Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: floating point, atomics, control and status registers, traps, privileged modes and timing.
 
 ## Development
 

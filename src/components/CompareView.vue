@@ -2,19 +2,19 @@
 import { computed, shallowRef, watch } from 'vue'
 import type { Row } from '../arch'
 import { useSimulator } from '../composables/useSimulator'
-import { pair, sizeOf, versionOf, type Version } from '../core/compare'
-import type { Program } from '../core/assembler'
+import { pair, sizeOf, type Version } from '../core/compare'
 
 const { arch, program, source, currentLine } = useSimulator()
+const { names, versions: both } = arch.compare!
 const versions = shallowRef<[Version, Version] | null>(null)
 // Not when the source changes: the program follows a moment later.
-watch(program, (p) => { versions.value = p && [versionOf(source.value, p as Program, true), versionOf(source.value, p as Program, false)] }, { immediate: true })
+watch(program, (p) => { versions.value = p && both(source.value, p) }, { immediate: true })
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 const summary = computed(() => versions.value?.map((v, k) => {
   const s = v.program && sizeOf(v.program)
   return {
-    name: k ? 'Thumb-2' : 'ARM', written: v.written, bytes: s ? s.bytes + s.constants : 0,
+    name: names[k], written: v.written, bytes: s ? s.bytes + s.constants : 0,
     text: s ? `${count(s.instructions, 'instruction')} in ${s.bytes} bytes${s.constants ? `, and ${s.constants} bytes of constants` : ''}` : 'This program cannot be assembled for it.',
     missing: v.missing.size && v.program ? `without ${count(v.missing.size, 'line')} that it cannot have` : '',
   }
@@ -23,7 +23,7 @@ const verdict = computed(() => {
   const [a, t] = summary.value ?? []
   if (!a?.bytes || !t?.bytes || a.missing || t.missing) return ''
   const percent = Math.round(100 * (1 - t.bytes / a.bytes))
-  return percent === 0 ? 'Both are about the same size.' : `Thumb-2 is ${Math.abs(percent)}% ${percent > 0 ? 'smaller' : 'larger'}.`
+  return percent === 0 ? 'Both are about the same size.' : `${names[1]} is ${Math.abs(percent)}% ${percent > 0 ? 'smaller' : 'larger'}.`
 })
 
 const rows = computed(() => {
@@ -50,7 +50,7 @@ const rows = computed(() => {
       </dl>
       <p v-if="verdict" class="verdict">{{ verdict }}</p>
       <table class="listing compare">
-        <thead><tr><th>Line</th><th colspan="2">ARM</th><th colspan="2">Thumb-2</th></tr></thead>
+        <thead><tr><th>Line</th><th v-for="n in names" :key="n" colspan="2">{{ n }}</th></tr></thead>
         <tbody>
           <tr v-for="(r, k) in rows" :key="k" :class="{ pc: r.line === currentLine }">
             <td>{{ r.first ? r.line : '' }}</td>
@@ -62,6 +62,6 @@ const rows = computed(() => {
         </tbody>
       </table>
     </template>
-    <p v-else class="empty">Fix the errors in the source to compare ARM and Thumb-2 code.</p>
+    <p v-else class="empty">Fix the errors in the source to compare {{ names[0] }} and {{ names[1] }} code.</p>
   </div>
 </template>

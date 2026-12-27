@@ -1,17 +1,24 @@
+import type { CoreProgram } from '../arch'
 import { assemble, type Program } from './assembler'
 
 /** A program for one instruction set. */
-export interface Version {
+export interface Version<P extends CoreProgram = CoreProgram> {
   /** Null if not even part of the program can be assembled. */
-  program: Program | null
+  program: P | null
   /** Whether the program is like this already. */
   written: boolean
   /** Lines that were left out, with the reason. */
   missing: Map<number, string>
 }
 
+/** Two instruction sets to compare a program in. */
+export interface Comparison<P extends CoreProgram = CoreProgram> {
+  names: [string, string]
+  versions(source: string, program: P): [Version<P>, Version<P>]
+}
+
 /** Assembles a program for ARM or Thumb state, whatever it was written for. Lines that cannot be are left out. */
-export function versionOf(source: string, written: Program, arm: boolean): Version {
+export function versionOf(source: string, written: Program, arm: boolean): Version<Program> {
   const missing = new Map<number, string>()
   const code = written.listing.filter((e) => e.kind === 'code')
   if (code.every((e) => e.arm === arm)) return { program: written, written: true, missing }
@@ -27,7 +34,7 @@ export function versionOf(source: string, written: Program, arm: boolean): Versi
 }
 
 /** Instructions and bytes of a version, without data that the source places in the code. */
-export function sizeOf({ listing }: Program): { instructions: number; bytes: number; constants: number } {
+export function sizeOf({ listing }: CoreProgram): { instructions: number; bytes: number; constants: number } {
   const total = { instructions: 0, bytes: 0, constants: 0 }
   for (const e of listing) {
     if (e.kind === 'code' && e.line) { total.instructions++; total.bytes += e.size }
@@ -44,3 +51,5 @@ export function pair<T extends { mnemonic: string }>(arm: T[], thumb: T[]): [T |
   for (; k < arm.length; k++) out.push([arm[k], null])
   return out
 }
+
+export const ARM_AND_THUMB: Comparison<Program> = { names: ['ARM', 'Thumb-2'], versions: (source, p) => [versionOf(source, p, true), versionOf(source, p, false)] }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CodeEditor from './components/CodeEditor.vue'
+import CompareView from './components/CompareView.vue'
 import DisassemblyView from './components/DisassemblyView.vue'
 import MaximizeButton from './components/MaximizeButton.vue'
 import MemoryView from './components/MemoryView.vue'
@@ -193,7 +194,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </div>
         <div role="tabpanel" class="tabpanel">
           <DisassemblyView v-if="tab === 'Machine code'" />
-          <component :is="arch.compare" v-else-if="tab === 'Compare'" />
+          <CompareView v-else-if="tab === 'Compare'" />
           <MemoryView v-else-if="tab === 'Memory'" />
           <StackView v-else-if="tab === 'Stack'" />
           <WatchView v-else-if="tab === 'Watch'" />

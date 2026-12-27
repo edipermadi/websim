@@ -3,6 +3,9 @@ import { ARM_V7 } from '../src/arm-v7'
 import { assemble } from '../src/core/assembler'
 import { pair, sizeOf, versionOf } from '../src/core/compare'
 import { examples } from '../src/examples'
+import { RV32 } from '../src/rv32/arch'
+import { assemble as assembleRv32, type Program as Rv32Program } from '../src/rv32/assembler'
+import { examples as rv32Examples } from '../src/rv32/examples'
 
 const both = (source: string) => {
   const { program, errors } = assemble(source)
@@ -76,5 +79,28 @@ describe('ARM and Thumb-2 versions', () => {
     expect(names(['addgt'], ['it', 'addgt'])).toEqual(['- it', 'addgt addgt'])
     expect(names(['a', 'b'], ['a'])).toEqual(['a a', 'b -'])
     expect(names([], ['cbz'])).toEqual(['- cbz'])
+  })
+})
+
+describe('RV32IM and RV32IMC versions', () => {
+  const run = (p: Rv32Program) => { const m = RV32.machine; RV32.load(p); while (m.step()); return [m.stopped?.kind, m.output] }
+  it('do the same as the original', () => {
+    for (const e of rv32Examples) {
+      const { program } = assembleRv32(e.source)
+      const [im, imc] = RV32.compare!.versions(e.source, program!)
+      expect([im.missing.size, imc.missing.size], e.id).toEqual([0, 0])
+      expect([im.program!.compressed, imc.program!.compressed]).toEqual([false, true])
+      expect(im.program!.listing.filter((x) => x.kind === 'code').every((x) => x.size === 4)).toBe(true)
+      expect(sizeOf(imc.program!).bytes, e.id).toBeLessThan(sizeOf(im.program!).bytes)
+      expect(sizeOf(imc.program!).instructions).toBe(sizeOf(im.program!).instructions)
+      // This one prints its own size.
+      if (e.id !== 'compressed') for (const v of [im, imc]) expect(run(v.program!), e.id).toEqual(run(program!))
+    }
+  })
+  it('know which one was written', () => {
+    const written = (source: string) => RV32.compare!.versions(source, assembleRv32(source).program!).map((v) => v.written)
+    expect(written('li a0, 1\nret')).toEqual([true, false])
+    expect(written('.option rvc\nli a0, 1\nret')).toEqual([false, true])
+    expect(written('c.li a0, 1\nadd a0, a0, a1\nret')).toEqual([false, false])
   })
 })

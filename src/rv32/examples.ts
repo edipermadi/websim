@@ -384,4 +384,65 @@ list:   .word   17, 3, 9, 28, 3
 after:  .asciz  " numbers\\n"
 `,
   },
+  {
+    id: 'compressed', title: 'C: the same code in fewer bytes', output: '15 with 32 bytes\n15 with 16 bytes\n',
+    source: `# The same function twice, first with instructions of 32 bits and then
+# with compressed ones. The Compare tab shows a whole program both ways.
+        .macro  sum_function name
+\\name:                          # a0 = array, a1 = number of words
+        mv      a5, a0
+        li      a0, 0
+1:      lw      a4, 0(a5)
+        add     a0, a0, a4
+        addi    a5, a5, 4
+        addi    a1, a1, -1
+        bnez    a1, 1b
+        ret
+\\name\\()_end:
+        .endm
+
+_start:
+        la      s0, sum_long
+        la      s1, sum_long_end
+        call    show
+        la      s0, sum_short
+        la      s1, sum_short_end
+        call    show
+        li      a7, 10
+        ecall
+
+# s0 = function, s1 = its end
+show:
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        la      a0, list
+        li      a1, 5
+        jalr    s0
+        li      a7, 1
+        ecall
+        la      a0, with
+        li      a7, 4
+        ecall
+        sub     a0, s1, s0
+        li      a7, 1
+        ecall
+        la      a0, bytes
+        li      a7, 4
+        ecall
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+        sum_function sum_long
+
+        .option rvc             # compress from here on
+        sum_function sum_short
+
+        .section .rodata
+        .align  2
+list:   .word   1, 2, 3, 4, 5
+with:   .asciz  " with "
+bytes:  .asciz  " bytes\\n"
+`,
+  },
 ]

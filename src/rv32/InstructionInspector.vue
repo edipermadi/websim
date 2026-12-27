@@ -3,12 +3,11 @@ import { computed } from 'vue'
 import InstructionBits from '../components/InstructionBits.vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
-import { disassemble, fieldsOf } from './isa'
+import { disassemble, fieldsOf, nameOf, typeOf } from './isa'
 import type { Machine } from './machine'
 import { describeOp } from './reference'
 
 const { machine, tick, program } = useSimulator<Machine>()
-const FORMATS: Record<string, string> = { load: 'I-type', shift: 'I-type', fence: 'I-type', system: 'I-type', illegal: 'unknown' }
 
 const info = computed(() => {
   void tick.value
@@ -18,7 +17,7 @@ const info = computed(() => {
   const i = machine.instructionAt(pc)
   if (!i) return null
   return {
-    pc, text: disassemble(i, pc, (a) => [...p.symbols].find(([, v]) => v === a)?.[0]), form: FORMATS[i.format] ?? `${i.format}-type`, about: describeOp(i.op), article: i.format === 'illegal' ? '' : `./reference/#${i.op}`,
+    pc, text: disassemble(i, pc, (a) => [...p.symbols].find(([, v]) => v === a)?.[0]), form: typeOf(i), about: describeOp(nameOf(i)), top: 8 * i.size - 1, article: i.format === 'illegal' ? '' : `./reference/#${nameOf(i)}`,
     fields: fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) })),
     branch: i.format === 'B' ? { taken: machine.taken(i) } : null,
   }
@@ -37,7 +36,7 @@ const info = computed(() => {
         <a v-if="info.article" :href="info.article" target="_blank">Read more</a>
         <span v-if="info.branch" :class="info.branch.taken ? 'pass' : 'skip'">{{ info.branch.taken ? 'The condition is true, so it jumps.' : 'The condition is false, so it goes on.' }}</span>
       </p>
-      <InstructionBits :rows="[info.fields]" :tops="[31]" unnamed="Not an instruction" />
+      <InstructionBits :rows="[info.fields]" :tops="[info.top]" unnamed="Not an instruction" />
     </template>
     <p v-else class="empty">No instruction at the program counter.</p>
   </section>

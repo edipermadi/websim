@@ -59,9 +59,10 @@ export interface Decoded {
   tops: number[]
   fields: { name: string; bits: string; value: number; meaning: string }[]
 }
+export type Unit = 2 | 4 | 'mixed'
 export interface Decoder {
-  /** Bytes in the smallest piece of code. */
-  unit: 2 | 4
+  /** Bytes in the smallest piece of code. `mixed` is for numbers of 2 or 4 bytes that are one instruction each, as in RISC-V. */
+  unit: Unit
   samples: { code: string; label: string }[]
   /** What else to know. */
   note?: string

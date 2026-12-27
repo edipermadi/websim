@@ -1,7 +1,8 @@
 import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, splitOperands, type ExprEnv } from '../core/expr'
 import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type Place, type SourceListing, type SourceStatement } from '../core/source'
-import { ISA, encode, regNumber } from './isa'
+import { SHORT } from './compressed'
+import { ISA, compress, encode, pack, regNumber } from './isa'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
@@ -25,6 +26,8 @@ const ALIASES: Record<string, string> = {
   bgt: 'blt $1, $0, $2', ble: 'bge $1, $0, $2', bgtu: 'bltu $1, $0, $2', bleu: 'bgeu $1, $0, $2',
   j: 'jal zero, $0', tail: 'jal zero, $0',
 }
+/** Compressed instructions are their long form with a smaller encoding. */
+for (const [name, { long }] of Object.entries(SHORT)) ALIASES[name] = long.includes(' ') ? long : `${long} `
 /** Written with a constant, these mean their immediate form. */
 const WITH_CONSTANT: Record<string, string> = { add: 'addi', and: 'andi', or: 'ori', xor: 'xori', slt: 'slti', sltu: 'sltiu', sll: 'slli', srl: 'srli', sra: 'srai', ror: 'rori', bset: 'bseti', bclr: 'bclri', binv: 'binvi', bext: 'bexti' }
 /** Two shifts each, or one instruction if the program turns on Zbb. */
@@ -36,6 +39,8 @@ export const MNEMONICS = new Set([...ISA.keys(), ...Object.keys(ALIASES), ...Obj
 
 const ALIAS_COUNT = new Map(Object.entries(ALIASES).map(([name, to]) => [name, Math.max(-1, ...[...to.matchAll(/\$(\d)/g)].map((m) => +m[1])) + 1]))
 const hasZbb = (arch: string) => /zbb|_b(?![a-z])/i.test(arch)
+/** The letter c among those of the base, or an extension of its own. */
+const hasC = (arch: string) => /^"?rv32[^_]*c|_c(\d|_|"|$)|_zca/i.test(arch)
 const HI = (v: number) => (v + 0x800) & 0xfffff000
 const LOW = (v: number) => (v << 20) >> 20
 /** Constants up to 0xffffffff stand for the negative number with the same bits. */
@@ -43,7 +48,8 @@ const signed = (v: number) => (v > 0x7fffffff && v <= 0xffffffff ? v - 2 ** 32 :
 
 export const startsComment = (line: string, at: number) => line[at] === '#'
 
-export function assemble(source: string): { program: Program | null; errors: Diagnostic[] } {
+/** `short` assembles the program for a CPU with or without the C extension, whatever it says itself. Without it, compressed instructions become their long forms. */
+export function assemble(source: string, short?: boolean): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
   const statements: Statement[] = parseSource(source, errors, startsComment, {}).map((st) => ({ ...st, size: 0 }))
   const equs = new Map<string, { expr: string; st: Statement }>()
@@ -85,7 +91,10 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     const lineOf = new Map<number, number>()
     let section: Section = 'text'
     let zbb = false
-    const archStack: boolean[] = []
+    let rvc = short === true
+    /** Whether instructions may now be at any even address. */
+    let halves = false
+    const archStack: [zbb: boolean, rvc: boolean][] = []
 
     const here = () => bases[section] + bytes[section].length
     const place = (): Place => ({ at: here(), before: newLocals })
@@ -112,7 +121,10 @@ export function assemble(source: string): { program: Program | null; errors: Dia
       if (!Number.isInteger(n) || n < 1 || n > 4096 || n & (n - 1)) throw new AsmError('Alignment must be a power of two up to 4096')
       while (here() % n) {
         // Pad code with nops, as GNU as does, so that falling through is harmless.
-        if (section === 'text' && fill === undefined && here() % 4 === 0) {
+        if (section === 'text' && fill === undefined && halves && here() % 4 === 2) {
+          listing.push({ address: here(), size: 2, line: 0, kind: 'code' })
+          emit(1, 2)
+        } else if (section === 'text' && fill === undefined && here() % 4 === 0) {
           listing.push({ address: here(), size: 4, line: 0, kind: 'code' })
           emit(0x13, 4)
         } else emit(fill ?? 0, 1)
@@ -142,18 +154,55 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         case '.balign': align(num(0, 1), args[1] ? num(1, 0) : undefined); return
         // Every extension is always there. This only decides about names that have another meaning without Zbb, as in GNU as.
         case '.option':
-          if (args[0] === 'push') archStack.push(zbb)
+          if (args[0] === 'push') archStack.push([zbb, rvc])
           else if (args[0] === 'pop') {
             if (!archStack.length) throw new AsmError('.option pop has no .option push before it')
-            zbb = archStack.pop()!
-          } else if (args[0] === 'arch') for (const a of args.slice(1)) zbb = /^\+(zbb|b)$/i.test(a) || (/^rv/i.test(a) ? hasZbb(a) : !/^-(zbb|b)$/i.test(a) && zbb)
+            ;[zbb, rvc] = archStack.pop()!
+          } else if (args[0] === 'rvc' || args[0] === 'norvc') rvc = args[0] === 'rvc'
+          else if (args[0] === 'arch') for (const a of args.slice(1)) {
+            zbb = /^\+(zbb|b)$/i.test(a) || (/^rv/i.test(a) ? hasZbb(a) : !/^-(zbb|b)$/i.test(a) && zbb)
+            rvc = /^\+(c|zca)$/i.test(a) || (/^rv/i.test(a) ? hasC(a) : !/^-(c|zca)$/i.test(a) && rvc)
+          }
           return
-        case '.attribute': if (/^(arch|5)$/i.test(args[0] ?? '')) zbb = hasZbb(args[1] ?? ''); return
+        case '.attribute': if (/^(arch|5)$/i.test(args[0] ?? '')) { zbb = hasZbb(args[1] ?? ''); rvc = hasC(args[1] ?? '') } return
         default: if (!IGNORED.has(st.op)) throw new AsmError(`Unknown directive "${st.op}"`)
       }
     }
 
-    /** The machine code of a statement: one instruction, or two for some pseudo-instructions. */
+    /** Whether the instruction now being assembled may be compressed. Addresses cannot be: the linker fills them in later. */
+    let shrink = false
+    /** The machine code of a statement. Values with lowest bits other than 11 have 16 bits. */
+    const encoded = (op: string, args: string[], size: number): number[] => {
+      const explicit = SHORT[op]
+      shrink = short !== false && (rvc || explicit !== undefined)
+      if (op === 'c.nop' && args.length === 1) {
+        const v = evaluate(args[0], env())
+        if (!v || v < -32 || v > 31) throw new AsmError('c.nop takes no operand, or -32 to 31 but not 0')
+        const word = encode('addi', { imm: v })
+        return [short === false ? word : pack(op, word)!]
+      }
+      const long = instruction(op, args, size)
+      if (explicit) {
+        const refuse = () => new AsmError(`${op} cannot do this. It takes: ${`${op} ${explicit.syntax}`.trim()}${explicit.limits ? `, with ${explicit.limits.replaceAll('`', '')}` : ''}`)
+        // Jumps that are too far away become longer.
+        if (explicit.syntax.includes('label')) { if (args.length === 2 && !/^x?\d*$/.test(args[0]) && (regNumber(args[0]) < 8 || regNumber(args[0]) > 15)) throw refuse() }
+        else {
+          const fits = long.length === 1 ? pack(op, long[0]) : null
+          if (fits === null || (explicit.syntax.includes('shamt') && /^0+$/.test(String(evaluate(args[1], env()))))) throw refuse()
+          return [short === false ? long[0] : fits]
+        }
+      }
+      if (!shrink) return long
+      // GNU as compresses these only in the way they are usually written.
+      if (op === 'li' && regNumber(args[0]) === 0) return long
+      if ((op === 'mv' || op === 'move') && regNumber(args[1]) === 0) return long
+      if (op === 'jal' && args.length > 1) return long
+      if ((op === 'jalr' || op === 'jr') && (args.length > 1 || regNumber(args[0]) < 0)) return long
+      if (['beq', 'bne'].includes(op) && regNumber(args[1]) !== 0) return long
+      const words = long.map((w) => (w & 3) === 3 ? compress(w) ?? w : w)
+      return bytesOf(words) < size ? long : words
+    }
+    const bytesOf = (words: number[]) => words.reduce((n, w) => n + ((w & 3) === 3 ? 4 : 2), 0)
     const instruction = (op: string, args: string[], size: number): number[] => {
       const pc = here()
       const count = (n: number, form: string) => { if (args.length !== n || args.some((a) => !a)) throw new AsmError(`${op} needs ${n ? `${n} operand${n > 1 ? 's' : ''}` : 'no operands'}: ${`${op} ${form}`.trim()}`) }
@@ -166,6 +215,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
       /** A 12-bit constant, or a %lo part of an address. */
       const imm12 = (text: string): number => {
         const part = /^%(lo|pcrel_lo)\s*\((.*)\)$/.exec(text)
+        if (part) shrink = false
         if (part?.[1] === 'lo') return LOW(value(part[2]))
         if (part) {
           const at = value(part[2])
@@ -198,7 +248,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
       const target = (text: string, reach: number): number => {
         if (regNumber(text) >= 0) throw new AsmError(`${op} needs a label, not a register${op === 'j' || op === 'jal' || op === 'call' ? '. To jump to an address in a register, use jr or jalr' : ''}`)
         const offset = value(text) - pc
-        if (offset & 3 && final) throw new AsmError(`The target 0x${(pc + offset).toString(16)} is not a multiple of 4`)
+        if (offset & (halves || shrink ? 1 : 3) && final) throw new AsmError(`The target 0x${(pc + offset).toString(16)} is not a multiple of ${halves || shrink ? 2 : 4}`)
         if (Math.abs(offset) >= reach && final) throw new AsmError('The target is too far away')
         return offset
       }
@@ -208,7 +258,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         const n = ALIAS_COUNT.get(op)!
         count(n, ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
         const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
-        return instruction(name, operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), size)
+        return instruction(name, !operands ? [] : operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), size)
       }
       if (op in EXTEND && !zbb) {
         count(2, 'rd, rs')
@@ -229,6 +279,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
         }
         case 'la': case 'lla': {
           count(2, 'rd, label')
+          shrink = false
           const rd = reg(0)
           const offset = value(args[1]) - pc
           return [encode('auipc', { rd, imm: HI(offset) }), encode('addi', { rd, rs1: rd, imm: LOW(offset) })]
@@ -250,7 +301,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
           if (rs1 < 0) throw new AsmError(`"${all[1]}" is not a register${defined.has(all[1]) ? `. To go to a label, use ${op === 'jr' ? 'j' : 'jal or call'}` : ''}`)
           return [encode('jalr', { rd, rs1, imm: all[2] ? imm12(all[2]) : 0 })]
         }
-        case 'unimp': count(0, ''); return [0xc0001073]
+        case 'unimp': count(0, ''); return [shrink ? 0 : 0xc0001073]
         case 'ecall': case 'ebreak': count(0, ''); return [encode(op, {})]
         case 'fence': {
           if (!args.length) return [encode(op, { imm: 0xff })]
@@ -292,6 +343,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
             // A store to a label needs a register to build the address in.
             const offset = value(args[1]) - pc
             const rs1 = reg(2)
+            shrink = false
             return [encode('auipc', { rd: rs1, imm: HI(offset) }), encode(op, { rs1, rs2: reg(0), imm: LOW(offset) })]
           }
           count(2, load ? 'rd, offset(rs1)' : 'rs2, offset(rs1)')
@@ -301,6 +353,7 @@ export function assemble(source: string): { program: Program | null; errors: Dia
           if (!load) throw new AsmError(`${op} needs an address such as 0(${'a1'}). To store to a label, add a spare register: ${op} ${args[0]}, ${args[1]}, t0`)
           const rd = reg(0)
           const offset = value(args[1]) - pc
+          shrink = false
           return [encode('auipc', { rd, imm: HI(offset) }), encode(op, { rd, rs1: rd, imm: LOW(offset) })]
         }
         case 'B': {
@@ -310,6 +363,12 @@ export function assemble(source: string): { program: Program | null; errors: Dia
           if (size <= 4 && offset >= -4096 && offset < 4096) return [encode(op, { ...f, imm: offset })]
           // Out of reach: jump over a jal with the opposite condition, as GNU as does.
           const opposite: Record<string, string> = { beq: 'bne', bne: 'beq', blt: 'bge', bge: 'blt', bltu: 'bgeu', bgeu: 'bltu' }
+          if (shrink) {
+            const first = compress(encode(opposite[op], { ...f, imm: 6 }))
+            // Not a short jump as well, which might make other branches change their minds.
+            if (first !== null) { shrink = false; return [first, encode('jal', { imm: offset - 2 })] }
+          }
+          shrink = false
           return [encode(opposite[op], { ...f, imm: 8 }), encode('jal', { imm: offset - 4 })]
         }
         default: count(2, 'rd, constant'); return [encode(op, { rd: reg(0), imm: upper(args[1]) })]
@@ -330,13 +389,15 @@ export function assemble(source: string): { program: Program | null; errors: Dia
       try {
         if (isCode) {
           if (section !== 'text') throw new AsmError('Instructions must be in the .text section')
-          if (start % 4) throw new AsmError('Instruction is not word aligned; add .align 2 after the data above')
-          const words = instruction(st.op, splitOperands(st.args), st.size)
-          if (words.length * 4 > st.size) { st.size = words.length * 4; changed = true }
+          if (start % 2 || (start % 4 && !halves && !rvc && !(st.op in SHORT))) throw new AsmError('Instruction is not word aligned; add .align 2 after the data above')
+          if (short !== false && (rvc || st.op in SHORT)) halves = true
+          const words = encoded(st.op, splitOperands(st.args), st.size)
+          if (bytesOf(words) > st.size) { st.size = bytesOf(words); changed = true }
           for (const w of words) {
-            listing.push({ address: here(), size: 4, line: st.line, kind: 'code' })
+            const size = (w & 3) === 3 ? 4 : 2
+            listing.push({ address: here(), size, line: st.line, kind: 'code' })
             lineOf.set(here(), st.line)
-            emit(w, 4)
+            emit(w, size)
           }
         } else directive(st)
       } catch (e) {
@@ -355,11 +416,11 @@ export function assemble(source: string): { program: Program | null; errors: Dia
     locals = newLocals
     places = newPlaces
     anchors = newAnchors
-    return { changed, sections: bytes, listing, lineOf }
+    return { changed, sections: bytes, listing, lineOf, halves }
   }
 
   for (let pass = 0; pass < 50 && run(false).changed; pass++);
-  const { sections: { text, rodata, data, bss }, listing, lineOf } = run(true)
+  const { sections: { text, rodata, data, bss }, listing, lineOf, halves } = run(true)
   if (!text.length && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
   const code = joinCode(text, rodata, ROM_ALIGN)
   if (code.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
@@ -369,5 +430,5 @@ export function assemble(source: string): { program: Program | null; errors: Dia
   symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
-  return { program: { code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols, listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
+  return { program: { compressed: halves, code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols, listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
 }

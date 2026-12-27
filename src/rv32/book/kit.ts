@@ -2,7 +2,8 @@ import { hex } from '../../core/bits'
 import type { BitField, Decoded, Kit, Outcome } from '../../thumb2/book'
 import type { Article } from '../../thumb2/types'
 import { assemble } from '../assembler'
-import { decode, disassemble, fieldsOf, REGISTERS, regNumber, type Format, type Instr } from '../isa'
+import { shortFields } from '../compressed'
+import { REGISTERS, decode, disassemble, fieldsOf, isShort, nameOf, regNumber, typeOf, type Format, type Instr } from '../isa'
 import { Machine } from '../machine'
 import { describeOp } from '../reference'
 import { EXPANSIONS } from './articles'
@@ -12,9 +13,6 @@ const OPERANDS: Record<Format, string[]> = {
   R: ['rd', 'rs1', 'rs2'], I: ['rd', 'rs1', 'imm'], shift: ['rd', 'rs1', 'imm'], load: ['rd', 'imm', 'rs1'], S: ['rs2', 'imm', 'rs1'],
   B: ['rs1', 'rs2', 'imm'], U: ['rd', 'imm'], J: ['rd', 'imm'], fence: ['pred', 'succ'], system: [], unary: ['rd', 'rs1'],
 }
-const TYPES: Partial<Record<Format, string>> = { load: 'I', shift: 'I', fence: 'I', system: 'I', unary: 'I' }
-/** The type that the manual gives an instruction. */
-const typeOf = ({ op, format }: Instr) => `${op === 'zext.h' ? 'R' : TYPES[format as Format] ?? format}-type`
 
 /** The bit fields of an instruction. Operands that the pattern gives as a register or number are fixed, and so are opcodes. */
 export function draw(pattern: string, raw: number): { type: string; fields: BitField[] } {
@@ -22,7 +20,15 @@ export function draw(pattern: string, raw: number): { type: string; fields: BitF
   const [op, ...given] = pattern.split(/[\s,()]+/).filter(Boolean)
   // unimp is meant to be illegal, so the core does not know its fields.
   if (op === 'csrrw') return { type: 'I-type', fields: [{ text: raw.toString(2).padStart(32, '0'), width: 32, fixed: true, name: '' }] }
-  if (i.format === 'illegal' || i.op !== op) throw new Error(`${pattern} does not describe 0x${hex(raw)}`)
+  if (i.short && i.short === op) {
+    const fields = shortFields(op, i.raw).map(({ name, bits, fixed }): BitField => {
+      // The syntax calls a register that is read and written rd.
+      const operand = given.find((g) => name.replaceAll("'", '').split('/').includes(g))
+      return fixed ? { text: bits, width: bits.length, fixed, name: '', role: name } : { text: operand ?? name, width: bits.length, fixed, name: operand ?? name }
+    })
+    return { type: typeOf(i), fields }
+  }
+  if (i.format === 'illegal' || nameOf(i) !== op) throw new Error(`${pattern} does not describe 0x${hex(raw)}`)
   const slots = i.op === 'jalr' ? OPERANDS.load : OPERANDS[i.format]
   if (given.length !== slots.length) throw new Error(`${pattern} should have ${slots.length} operands`)
   const fields = fieldsOf(i).map(({ name, bits }): BitField => {
@@ -38,7 +44,13 @@ export function wordsOf(source: string): number[] {
   const { program, errors } = assemble(`${source}\n`)
   if (!program) throw new Error(`${source}: ${errors[0].message}`)
   const view = new DataView(program.code.buffer, program.code.byteOffset, program.code.length)
-  return Array.from({ length: program.code.length / 4 }, (_, k) => view.getUint32(4 * k, true))
+  const words: number[] = []
+  for (let at = 0; at < program.code.length;) {
+    const short = program.compressed && isShort(view.getUint8(at))
+    words.push(short ? view.getUint16(at, true) : view.getUint32(at, true))
+    at += short ? 2 : 4
+  }
+  return words
 }
 
 export function exampleSource(x: Article): string {
@@ -65,26 +77,31 @@ export function runExample(source: string): Outcome {
 }
 
 function decodeCode(units: number[]): Decoded[] {
-  return units.map((raw, k) => {
-    const i = decode(raw)
+  let next = 0
+  return units.map((raw) => {
+    // Eight digits that do not end like a long instruction are not cut in two here.
+    const wrong = isShort(raw) && raw > 0xffff
+    const i: Instr = wrong ? { op: 'illegal', format: 'illegal', rd: 0, rs1: 0, rs2: 0, imm: 0, raw, size: 4 } : decode(raw)
+    const at = next
+    next += i.size
     // Illegal on purpose, so the core does not know it.
     const unimp = raw === 0xc0001073
     const known = unimp || i.format !== 'illegal'
-    const { mnemonic, operands } = unimp ? { mnemonic: 'unimp', operands: '' } : disassemble(i, 4 * k, () => undefined)
+    const { mnemonic, operands } = unimp ? { mnemonic: 'unimp', operands: '' } : disassemble(i, at, () => undefined)
     const row = fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) }))
     return {
-      code: hex(raw), text: known ? `${mnemonic} ${operands}`.trim() : 'unknown', known, form: i.format === 'illegal' ? '' : typeOf(i),
-      about: unimp ? 'Always illegal, to stop a program where it should never get' : known ? describeOp(i.op) : (raw & 3) === 3 ? describeOp('') : 'Not an instruction that the simulator knows. Its lowest two bits are not 11, so it starts with a 16-bit compressed instruction, or its bytes are in another order',
-      article: known ? mnemonic : null, rows: [row], tops: [31],
-      fields: row.filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: /^r/.test(f.name) ? REGISTERS[f.value] : '' })),
+      code: hex(raw, 2 * i.size), text: known ? `${mnemonic} ${operands}`.trim() : 'unknown', known, form: i.format === 'illegal' ? '' : typeOf(i),
+      about: unimp ? 'Always illegal, to stop a program where it should never get' : known ? describeOp(nameOf(i)) : wrong ? 'Not one instruction. The lowest two bits are not 11, so the last four digits are a 16-bit compressed instruction, or the bytes are in another order' : raw === 0 ? 'Zeros are illegal on purpose, to stop a program that runs into empty memory' : describeOp(''),
+      article: known ? mnemonic : null, rows: [row], tops: [8 * i.size - 1],
+      fields: row.filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: /^r/.test(f.name) ? REGISTERS[f.value + (f.bits.length === 3 ? 8 : 0)] : '' })),
     }
   })
 }
 
 export const KIT: Kit = {
   decoder: {
-    unit: 4, decode: decodeCode, note: 'Pseudo-instructions are shown as the real instruction.',
-    samples: [{ code: '00c58533', label: 'an addition' }, { code: '13 01 01 ff 23 26 11 00', label: 'two instructions as bytes' }, { code: '00008067', label: 'a return' }],
+    unit: 'mixed', decode: decodeCode, note: 'Pseudo-instructions are shown as the real instruction.',
+    samples: [{ code: '00c58533', label: 'an addition' }, { code: '13 01 01 ff 23 26 11 00', label: 'two instructions as bytes' }, { code: '00008067', label: 'a return' }, { code: '4505 8082', label: 'two compressed instructions' }],
   },
   simulator: 'RV32 simulator',
   more: [{ text: 'New to assembly? Start with the', href: '../learn/', label: 'course' }, { text: 'To write and run programs, open the', href: '../', label: 'simulator' }],
