@@ -2,7 +2,7 @@ import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
 import { Uart, UART_STATE } from '../core/uart'
 import { formatFloat } from '../core/vfp'
-import { ATOMICS, decode, systemRegister, type Instr } from './isa'
+import { ATOMICS, SYSTEM_REGISTERS, decode, systemRegister, type Instr } from './isa'
 import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, libcAddress, libcImage, libcName } from './libc'
 import { VectorUnit, type Host } from './vector-unit'
 
@@ -16,10 +16,19 @@ export const RETURN_ADDRESS = 0xfffffffc
 
 const HISTORY = 20000
 const SP = 31, LR = 30
-const NZCV = 0xda10, TPIDR = 0xde82, TPIDRRO = 0xde83, FPCR = 0xda20, FPSR = 0xda21, DCZID = 0xd807
+const { nzcv: NZCV, tpidr_el0: TPIDR, tpidrro_el0: TPIDRRO, fpcr: FPCR, fpsr: FPSR, daif: DAIF } = SYSTEM_REGISTERS, DCZID = 0xd807
 const M32 = 0xffffffffn, M64 = 0xffffffffffffffffn
 
-class Fault extends Error {}
+/** The class of an exception, as in bits 31 to 26 of esr_el1. From EL1, aborts have the next higher number. */
+const CLASS = { undefined: 0, system: 0x18, svc: 0x15, fetch: 0x20, pc: 0x22, data: 0x24, sp: 0x26, brk: 0x3c }
+/** What the CPU tells the handler: class, details and address. */
+interface Cause { ec: number; iss: number; far?: bigint }
+class Fault extends Error {
+  /** Without a cause it only exists in the simulator, and always stops the program. */
+  constructor(message: string, readonly cause?: Cause) { super(message) }
+}
+const UNDEFINED: Cause = { ec: CLASS.undefined, iss: 0 }
+const WRITES = 0x40, ALIGNMENT = 0x21, PERMISSION = 0x0f
 /** Stops an instruction that needs input which has not arrived. It runs again later. */
 class NeedsInput extends Error {}
 
@@ -29,8 +38,32 @@ export interface Image {
   entry: number
   /** Calls the C library, which then gets loaded too. */
   libc: boolean
+  /** Has instructions for EL1, and starts there. */
+  privileged: boolean
 }
-interface Undo { pc: number; nzcv: number; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number; vectors: BigUint64Array | null; uart: Uint32Array | null }
+/** The state that belongs to exceptions. It is replaced as a whole when it changes. */
+export interface System {
+  el: 0 | 1
+  /** Whether EL1 uses its own stack pointer. */
+  spsel: 0 | 1
+  /** The four masks, as in spsr_el1: bits 9 to 6. */
+  daif: number
+  /** sp_el0 and sp_el1. The one in use is in x[31] instead. */
+  stacks: readonly [bigint, bigint]
+  vbar: bigint
+  elr: bigint
+  spsr: bigint
+  esr: bigint
+  far: bigint
+  tpidr: bigint
+}
+/** What vbar_el1 holds at the start: the vectors of the start code in QEMU. As long as they are in use, the simulator answers svc and stops at faults. */
+export const FIRST_VECTORS = 0x40080800n
+const MASKED = 0x3c0
+const START: System = { el: 0, spsel: 0, daif: 0, stacks: [0n, 0n], vbar: FIRST_VECTORS, elr: 0n, spsr: 0n, esr: 0n, far: 0n, tpidr: 0n }
+/** The system registers that hold a value of this state. */
+const HELD: Record<number, 'vbar' | 'elr' | 'spsr' | 'esr' | 'far' | 'tpidr'> = Object.fromEntries((['vbar', 'elr', 'spsr', 'esr', 'far', 'tpidr'] as const).map((k) => [SYSTEM_REGISTERS[`${k}_el1`], k]))
+interface Undo { pc: number; nzcv: number; system: System; thread: bigint; monitor: Monitor | null; writes: MemWrite[]; outLen: number; vectors: BigUint64Array | null; uart: Uint32Array | null }
 /** What the last exclusive load has reserved. */
 interface Monitor { address: number; size: number }
 const NONE: MemWrite[] = []
@@ -48,7 +81,7 @@ function crc(acc: number, value: bigint, bytes: number, polynomial: number): num
   return acc >>> 0
 }
 
-/** One ARMv8-A core that runs a program in user mode, AArch64 state. */
+/** One ARMv8-A core in AArch64 state, with EL0 and EL1. */
 export class Machine implements CoreMachine, Host {
   /** x0-x30, then sp. */
   readonly x = new BigUint64Array(32)
@@ -65,6 +98,9 @@ export class Machine implements CoreMachine, Host {
   code = this.allCode.subarray(0, CODE_SIZE)
   ram = this.allRam.subarray(0, RAM_SIZE)
   libc = false
+  /** Whether the program started at EL1. All others only know user mode. */
+  privileged = false
+  system: System = START
   /** The instruction that called the C library, and the function it called. */
   libraryCall = { from: 0, to: 0 }
   codeLength = 0
@@ -74,6 +110,10 @@ export class Machine implements CoreMachine, Host {
   lastWrites: MemWrite[] = NONE
 
   private next = 0
+  /** Where the last branch went. A number is not exact for addresses this high. */
+  private target = 0n
+  /** ldtr and sttr have the rights of EL0, also at EL1. */
+  private asUser = false
   /** The thread pointer, tpidr_el0. */
   private thread = 0n
   private monitor: Monitor | null = null
@@ -93,10 +133,15 @@ export class Machine implements CoreMachine, Host {
   get returnAddress(): number { return this.libc ? libcAddress('exit')! : RETURN_ADDRESS }
   /** Whether an address is in the code of the C library. */
   inLibrary(address: number): boolean { return this.libc && address >= LIBC_CODE && address < CODE_BASE + this.code.length }
+  /** Whether the program handles exceptions itself. */
+  get handles(): boolean { return this.privileged && this.system.vbar !== FIRST_VECTORS }
+  private get user(): boolean { return this.privileged && this.system.el === 0 }
   get canUndo(): boolean { return this.depth > 0 }
 
   load(image: Image): void {
     this.libc = image.libc
+    this.privileged = image.privileged
+    this.system = image.privileged ? { ...START, el: 1, spsel: 1, daif: MASKED } : START
     this.code = this.allCode.subarray(0, CODE_SIZE + (image.libc ? LIBC_CODE_SIZE : 0))
     this.ram = this.allRam.subarray(0, RAM_SIZE + (image.libc ? LIBC_RAM_SIZE : 0))
     this.code.fill(0)
@@ -137,24 +182,22 @@ export class Machine implements CoreMachine, Host {
     const { pc } = this
     this.writes = NONE
     this.savedUart = null
-    const undo: Undo = { pc, nzcv: this.nzcv, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length, vectors: null, uart: null }
+    this.asUser = false
+    const undo: Undo = { pc, nzcv: this.nzcv, system: this.system, thread: this.thread, monitor: this.monitor, writes: NONE, outLen: this.output.length, vectors: null, uart: null }
     const slot = this.executed % HISTORY
     try {
+      this.saved.set(this.x, 32 * slot)
       const i = this.fetch(pc)
       this.next = pc + 4
-      this.saved.set(this.x, 32 * slot)
       if (i.kind === 'vector' || i.kind[0] === 'f' || i.kind === 'sysreg') undo.vectors = this.vectors.save()
       this.execute(i, pc)
       undo.writes = this.lastWrites = this.writes
       undo.uart = this.savedUart
       if (this.libc && this.inLibrary(this.next) && !this.inLibrary(pc)) this.libraryCall = { from: pc, to: this.next }
-      this.history[slot] = undo
-      this.executed++
-      this.depth = Math.min(this.depth + 1, HISTORY)
-      this.pc = this.next
+      this.commit(undo)
       const halt = this.stopped as StopReason | null
       if (!halt && this.next === pc) this.stopped = { kind: 'loop', message: 'Reached a branch to itself (idle loop).' }
-      if (!halt && this.next === RETURN_ADDRESS) this.stopped = { kind: 'exit', message: `Program returned. x0 = ${BigInt.asIntN(64, this.x[0])}` }
+      if (!halt && this.next === RETURN_ADDRESS && !this.user) this.stopped = { kind: 'exit', message: `Program returned. x0 = ${BigInt.asIntN(64, this.x[0])}` }
     } catch (e) {
       if (e instanceof NeedsInput) {
         this.lastWrites = NONE
@@ -165,9 +208,21 @@ export class Machine implements CoreMachine, Host {
       // Every check comes before the first change, except that a service may have read input.
       if (this.savedUart) { this.uartState.set(this.savedUart); this.output = this.output.slice(0, undo.outLen) }
       this.lastWrites = NONE
-      this.stopped = { kind: 'fault', message: `${e.message} (at ${at(BigInt(pc))}${this.inLibrary(pc) ? `, in ${libcName(this.libraryCall.to) ?? 'the C library'}` : ''})` }
+      if (e.cause && this.handles) {
+        this.enter(e.cause, this.exact(pc))
+        this.commit(undo)
+        if (this.next !== pc) return true
+      }
+      this.stopped = { kind: 'fault', message: `${this.next === pc && this.handles && e.cause ? 'The exception handler causes the same exception again. Check vbar_el1. ' : ''}${e.message} (at ${at(BigInt(pc))}${this.inLibrary(pc) ? `, in ${libcName(this.libraryCall.to) ?? 'the C library'}` : ''})` }
     }
     return this.stopped === null
+  }
+
+  private commit(undo: Undo): void {
+    this.history[this.executed % HISTORY] = undo
+    this.executed++
+    this.depth = Math.min(this.depth + 1, HISTORY)
+    this.pc = this.next
   }
 
   undo(): boolean {
@@ -179,6 +234,7 @@ export class Machine implements CoreMachine, Host {
     this.x.set(this.saved.subarray(32 * slot, 32 * slot + 32))
     this.pc = u.pc
     this.nzcv = u.nzcv
+    this.system = u.system
     if (u.vectors) this.vectors.restore(u.vectors)
     if (u.uart) this.uartState.set(u.uart)
     this.thread = u.thread
@@ -188,6 +244,114 @@ export class Machine implements CoreMachine, Host {
     this.lastWrites = NONE
     this.stopped = null
     return true
+  }
+
+  /** The system registers of EL1 with their names. Both stack pointers are there, also the one in use. */
+  systemValues(): [string, bigint][] {
+    const { vbar, elr, spsr, esr, far, stacks, tpidr, el, spsel } = this.system
+    const now = el & spsel
+    return [['vbar_el1', vbar], ['elr_el1', elr], ['spsr_el1', spsr], ['esr_el1', esr], ['far_el1', far], ['sp_el0', now ? stacks[0] : this.x[SP]], ['sp_el1', now ? this.x[SP] : stacks[1]], ['tpidr_el1', tpidr]]
+  }
+  systemWords(): Uint32Array { return new Uint32Array(BigUint64Array.from(this.systemValues(), ([, v]) => v).buffer) }
+
+  // ---- exceptions ---------------------------------------------------------
+
+  private get status(): bigint { const { el, spsel, daif } = this.system; return BigInt(((this.nzcv << 28) | daif | (el << 2) | (el & spsel)) >>> 0) }
+  /** Changes the level and the choice of the stack pointer. */
+  private switchTo(el: 0 | 1, spsel: 0 | 1, change: Partial<System> = {}): void {
+    const s = this.system
+    const stacks: [bigint, bigint] = [...s.stacks]
+    stacks[s.el & s.spsel] = this.x[SP]
+    this.system = { ...s, ...change, el, spsel, stacks }
+    this.x[SP] = stacks[el & spsel]
+  }
+  /** What the CPU writes down for the handler. */
+  private describe(c: Cause, back: bigint): Partial<System> {
+    const same = this.system.el === 1 && (c.ec === CLASS.fetch || c.ec === CLASS.data) ? 1 : 0
+    return { elr: back, spsr: this.status, esr: BigInt((c.ec + same) * 2 ** 26 + 0x2000000 + c.iss), ...(c.far !== undefined ? { far: c.far } : {}) }
+  }
+  /** Goes to the handler. `back` is the address for eret. */
+  private enter(c: Cause, back: bigint): void {
+    const { el, spsel, vbar } = this.system
+    this.switchTo(1, 1, { ...this.describe(c, back), daif: MASKED })
+    this.next = Number(vbar) + (el ? spsel * 0x200 : 0x400)
+  }
+  /** The registers after the start code has answered an exception. It uses them itself. */
+  private answered(c: Cause, pc: number): void { if (this.privileged) this.system = { ...this.system, ...this.describe(c, BigInt(pc + 4)) } }
+
+  private exceptionReturn(): void {
+    const { el, spsr, elr } = this.system
+    if (!el) throw new Fault('Undefined instruction: eret needs EL1', this.user ? UNDEFINED : undefined)
+    const mode = Number(spsr & 31n)
+    if (mode !== 0 && mode !== 4 && mode !== 5) throw new Fault(`eret cannot go to mode ${mode}, which is in the low 5 bits of spsr_el1. Use 0 for EL0, or 5 for EL1`)
+    this.nzcv = Number((spsr >> 28n) & 15n)
+    this.switchTo(mode ? 1 : 0, mode === 4 ? 0 : 1, { daif: Number(spsr & 0x3c0n) })
+    this.monitor = null
+    this.branch(elr)
+  }
+
+  private systemRegister(i: Instr): void {
+    const read = i.f.L === 1, n = i.imm, t = i.rd
+    const get = () => this.get(t, true)
+    switch (n) {
+      case NZCV: if (read) this.set(t, true, BigInt(this.nzcv) << 28n); else this.nzcv = Number((get() >> 28n) & 15n); return
+      case TPIDR: if (read) this.set(t, true, this.thread); else this.thread = get(); return
+      case FPCR: if (read) this.set(t, true, BigInt(this.vectors.fpcr)); else this.vectors.writeControl(get()); return
+      case FPSR: if (read) this.set(t, true, BigInt(this.vectors.fpsr)); else this.vectors.writeStatus(get()); return
+    }
+    if (read && n === TPIDRRO) { this.set(t, true, 0n); return }
+    // Clearing memory by cache lines (dc zva) is not allowed here; the C library asks.
+    if (read && n === DCZID) { this.set(t, true, 16n); return }
+    const name = systemRegister(n)
+    if (this.user) {
+      if (n === DAIF) this.trap(name, 3, 3, 1, 4, 2, t, read)
+      if (((n >> 11) & 7) === 0) throw new Fault(`Undefined instruction: ${i.op} cannot use ${name} at EL0`, UNDEFINED)
+    }
+    if (this.system.el) {
+      const held = HELD[n], s = this.system
+      if (held) {
+        if (read) { this.set(t, true, s[held]); return }
+        if (held === 'vbar' && get() & 2047n) throw new Fault(`vbar_el1 needs an address that is a multiple of 2048, but got ${at(get())}. Put .balign 2048 before the vector table`)
+        this.system = { ...s, [held]: get() }
+        return
+      }
+      switch (name) {
+        case 'currentel': if (read) { this.set(t, true, 4n); return } break
+        case 'mpidr_el1': if (read) { this.set(t, true, 0x80000000n); return } break
+        case 'daif': if (read) this.set(t, true, BigInt(s.daif)); else this.system = { ...s, daif: Number(get() & 0x3c0n) }; return
+        case 'spsel': if (read) this.set(t, true, BigInt(s.spsel)); else this.switchTo(1, get() & 1n ? 1 : 0); return
+        case 'sp_el0':
+          if (!s.spsel) throw new Fault('Undefined instruction: sp_el0 is the current sp while spsel is 0, so use sp', UNDEFINED)
+          if (read) this.set(t, true, s.stacks[0]); else this.system = { ...s, stacks: [get(), s.stacks[1]] }
+          return
+      }
+    }
+    throw new Fault(`Undefined instruction: ${i.op} cannot use ${name} here. The simulator has ${Object.keys(SYSTEM_REGISTERS).join(', ')}`)
+  }
+  /** msr with a constant. */
+  private stateField(i: Instr): void {
+    const { op1, op2, CRm } = i.f
+    if (!this.system.el) {
+      if (this.user && op1 === 3) this.trap('daif', 0, op1, op2, 4, CRm, 31, false)
+      throw new Fault('Undefined instruction: msr cannot change this at EL0', this.user ? UNDEFINED : undefined)
+    }
+    const { daif } = this.system
+    if (op1 === 0) this.switchTo(1, CRm ? 1 : 0)
+    else this.system = { ...this.system, daif: op2 === 6 ? daif | (CRm << 6) : daif & ~(CRm << 6) }
+  }
+  /** EL0 used something that EL1 has not allowed. */
+  private trap(name: string, op0: number, op1: number, op2: number, CRn: number, CRm: number, t: number, read: boolean): never {
+    throw new Fault(`EL0 cannot use ${name}. Only EL1 can`, { ec: CLASS.system, iss: (op0 << 20) | (op2 << 17) | (op1 << 14) | (CRn << 10) | (t << 5) | (CRm << 1) | (read ? 1 : 0) })
+  }
+  /** The kind of fault for an address without memory. It tells at which level of the tables the search ended; the start code for QEMU makes these tables. */
+  private missing(address: bigint): number {
+    if (address >> 39n) return 4
+    if (address >> 30n) return address >> 30n === 1n ? 6 : 5
+    return [2n, 0x48n, 0x100n].includes(address >> 21n) ? 7 : 6
+  }
+  private dataAbort(message: string, address: bigint, iss: number): Fault { return new Fault(`Data abort: ${message}`, { ec: CLASS.data, iss, far: address }) }
+  private checkUart(address: bigint, iss: number): void {
+    if (this.user || (this.privileged && this.asUser)) throw this.dataAbort(`EL0 cannot use the serial port at ${at(address)}. Only EL1 can`, address, iss | PERMISSION)
   }
 
   // ---- memory -------------------------------------------------------------
@@ -201,13 +365,14 @@ export class Machine implements CoreMachine, Host {
   private read(address: bigint, size: number): bigint {
     const a = Number(address)
     if (this.uart.has(a)) {
+      this.checkUart(address, 0)
       if (this.uart.takes(a)) this.keepUart()
       return BigInt(this.uart.read(a, Math.min(size, 4)))
     }
     let v = 0n
     for (let k = size - 1; k >= 0; k--) {
       const b = this.peek(a + k)
-      if (b === null) throw new Fault(`Data abort: nothing is mapped at ${at(address)}`)
+      if (b === null) throw this.unmapped(address, size, 0)
       v = (v << 8n) | BigInt(b)
     }
     return v
@@ -216,6 +381,7 @@ export class Machine implements CoreMachine, Host {
   private write(address: bigint, size: number, value: bigint): void {
     const a = Number(address)
     if (this.uart.has(a)) {
+      this.checkUart(address, WRITES)
       this.keepUart()
       this.output += this.uart.write(a, Number(value & M32))
       return
@@ -230,8 +396,14 @@ export class Machine implements CoreMachine, Host {
     const a = Number(address)
     if (a < RAM_BASE || a + size > RAM_BASE + this.ram.length) {
       const code = a >= CODE_BASE && a < CODE_BASE + this.code.length
-      throw new Fault(`Data abort: ${code ? `${at(address)} is in the program, which is read-only` : `nothing is mapped at ${at(address)}`}`)
+      throw code ? this.dataAbort(`${at(address)} is in the program, which is read-only`, address, WRITES | PERMISSION) : this.unmapped(address, size, WRITES)
     }
+  }
+  /** The CPU reports the first byte that is missing. */
+  private unmapped(address: bigint, size: number, iss: number): Fault {
+    let first = address
+    for (let k = 0; k < size && this.peek(Number(first)) !== null; k++) first = BigInt.asUintN(64, first + 1n)
+    return this.dataAbort(`nothing is mapped at ${at(address)}`, first, iss | this.missing(first))
   }
 
   /** Keeps the state of the serial port before it changes, for undo. */
@@ -240,17 +412,19 @@ export class Machine implements CoreMachine, Host {
   /** The base register of a memory access. */
   private base(n: number): bigint {
     const v = this.x[n]
-    if (n === SP && v & 15n) throw new Fault(`Stack alignment fault: sp is ${at(v)}, but must be a multiple of 16 when it is used for memory access`)
+    if (n === SP && v & 15n) throw new Fault(`Stack alignment fault: sp is ${at(v)}, but must be a multiple of 16 when it is used for memory access`, { ec: CLASS.sp, iss: 0 })
     return v
   }
 
   private fetch(pc: number): Instr {
     const o = pc - CODE_BASE
-    if (pc % 4) throw new Fault(`PC alignment fault: ${at(BigInt(pc))} is not a multiple of 4`)
+    if (pc % 4 || (pc > 2 ** 53 && this.exact(pc) & 3n)) throw new Fault(`PC alignment fault: ${at(this.exact(pc))} is not a multiple of 4`, { ec: CLASS.pc, iss: 0, far: this.exact(pc) })
+    // Memory that EL0 can write to is never code for EL1.
+    if (this.privileged && this.system.el && pc >= RAM_BASE && pc < RAM_BASE + this.ram.length) throw new Fault(`Instruction abort: EL1 cannot run code at ${at(BigInt(pc))}, since EL0 can write there`, { ec: CLASS.fetch, iss: PERMISSION, far: BigInt(pc) })
     const cached = o >= 0 && o < this.code.length ? this.cache[o / 4] : undefined
     if (cached) return cached
     if (o >= this.codeLength && o < CODE_SIZE) throw new Fault('Execution ran past the end of the program. End with an exit call (mov x8, #93 and svc #0), or return with ret')
-    if (this.peek(pc) === null) throw new Fault(`Instruction abort: nothing is mapped at ${at(BigInt(pc))}`)
+    if (this.peek(pc) === null) throw new Fault(`Instruction abort: nothing is mapped at ${at(this.exact(pc))}`, { ec: CLASS.fetch, iss: this.uart.has(pc) ? PERMISSION : this.missing(this.exact(pc)), far: this.exact(pc) })
     // Data can be executed, but it can also change, so only code is cached.
     const i = decode(this.word(pc))
     if (o >= 0 && o < this.code.length) this.cache[o / 4] = i
@@ -311,7 +485,8 @@ export class Machine implements CoreMachine, Host {
     return BigInt.asUintN(64, (option & 4 ? BigInt.asIntN(bits, v) : BigInt.asUintN(bits, v)) << BigInt(amount))
   }
 
-  private branch(target: bigint | number): void { this.next = Number(target) }
+  private branch(target: bigint | number): void { this.next = Number(target); if (typeof target === 'bigint') this.target = target }
+  private exact(pc: number): bigint { return Number(this.target) === pc ? this.target : BigInt(pc) }
 
   private execute(i: Instr, pc: number): void {
     const { sf, rd, rn, rm, f } = i
@@ -367,6 +542,7 @@ export class Machine implements CoreMachine, Host {
         const moved = BigInt.asUintN(64, start + (i.kind === 'regoff' ? this.extended(rm, f.option, i.amount) : BigInt(i.imm)))
         if (/^prf/.test(i.op)) return
         const address = i.mode === 'post' ? start : moved
+        this.asUser = i.kind === 'simm' && f.mode === 2
         const v = i.load ? this.loaded(this.read(address, 1 << i.size), i) : 0n
         if (!i.load) this.write(address, 1 << i.size, this.get(rd, true))
         if (i.mode !== 'offset') this.x[rn] = moved
@@ -412,24 +588,25 @@ export class Machine implements CoreMachine, Host {
         if (i.mode !== 'offset') this.x[rn] = moved
         return
       }
-      case 'sysreg': {
-        if (i.imm === NZCV) { if (f.L) this.set(rd, true, BigInt(this.nzcv) << 28n); else this.nzcv = Number((this.get(rd, true) >> 28n) & 15n) }
-        else if (i.imm === TPIDR) { if (f.L) this.set(rd, true, this.thread); else this.thread = this.get(rd, true) }
-        else if (i.imm === TPIDRRO && f.L) this.set(rd, true, 0n)
-        // Clearing memory by cache lines (dc zva) is not allowed here; the C library asks.
-        else if (i.imm === DCZID && f.L) this.set(rd, true, 16n)
-        else if (i.imm === FPCR) { if (f.L) this.set(rd, true, BigInt(this.vectors.fpcr)); else this.vectors.writeControl(this.get(rd, true)) }
-        else if (i.imm === FPSR) { if (f.L) this.set(rd, true, BigInt(this.vectors.fpsr)); else this.vectors.writeStatus(this.get(rd, true)) }
-        else throw new Fault(`Undefined instruction: ${i.op} cannot use ${systemRegister(i.imm)} here. The simulator has nzcv, fpcr, fpsr and tpidr_el0`)
-        return
-      }
+      case 'sysreg': this.systemRegister(i); return
+      case 'pstate': this.stateField(i); return
+      case 'eret': this.exceptionReturn(); return
       case 'barrier': if (i.op === 'clrex') this.monitor = null; return
       // The library yields while it waits for the serial port.
       case 'hint': if (i.op === 'yield' && this.uart.empty && this.inLibrary(pc)) throw new NeedsInput(); return
-      case 'svc': this.service(i.imm); return
-      case 'brk': this.stopped = { kind: 'breakpoint', message: `Hit brk #${i.imm}.` }; return
-      case 'hlt': if (i.imm === 0xf000) { this.semihost(); return } throw new Fault('Undefined instruction: hlt works only as a semihosting call, hlt #0xf000. To pause the program, use brk')
-      default: throw new Fault(`Undefined instruction 0x${hex(i.raw)}`)
+      case 'svc': {
+        const cause = { ec: CLASS.svc, iss: i.imm }
+        if (this.handles) { this.enter(cause, BigInt(pc + 4)); return }
+        this.service(i.imm)
+        this.answered(cause, pc)
+        return
+      }
+      case 'brk':
+        if (this.handles) throw new Fault(`brk #${i.imm}`, { ec: CLASS.brk, iss: i.imm })
+        this.answered({ ec: CLASS.brk, iss: i.imm }, pc)
+        this.stopped = { kind: 'breakpoint', message: `Hit brk #${i.imm}.` }; return
+      case 'hlt': if (i.imm === 0xf000 && !this.user) { this.semihost(); return } throw new Fault('Undefined instruction: hlt works only as a semihosting call, hlt #0xf000. To pause the program, use brk', UNDEFINED)
+      default: throw new Fault(`Undefined instruction 0x${hex(i.raw)}`, UNDEFINED)
     }
   }
 
@@ -475,7 +652,7 @@ export class Machine implements CoreMachine, Host {
   }
 
   private checkAligned(i: Instr, address: bigint, size: number): void {
-    if (address % BigInt(size)) throw new Fault(`Alignment fault: ${i.op} needs an address that is a multiple of ${size}, but got ${at(address)}`)
+    if (address % BigInt(size)) throw new Fault(`Alignment fault: ${i.op} needs an address that is a multiple of ${size}, but got ${at(address)}`, { ec: CLASS.data, iss: ALIGNMENT | (i.load || i.op[0] === 'l' ? 0 : WRITES), far: address })
   }
 
   /** ldadd and its relatives, and swp. */

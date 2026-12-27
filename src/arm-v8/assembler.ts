@@ -1,7 +1,7 @@
 import type { CoreProgram } from '../arch'
 import { AsmError, evaluate, evaluate64, splitOperands, type ExprEnv } from '../core/expr'
 import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, type Diagnostic, type SourceListing, type SourceStatement } from '../core/source'
-import { ATOMICS, ATOMIC_NAMES, BARRIERS, CONDS, EXTENDS, HINTS, PREFETCHES, SHIFTS, SYSTEM_REGISTERS, encodeBitmask, movable } from './isa'
+import { ATOMICS, ATOMIC_NAMES, BARRIERS, CONDS, EXTENDS, HINTS, PREFETCHES, READ_ONLY, SHIFTS, STATE_FIELDS, SYSTEM_REGISTERS, decode, encodeBitmask, isPrivileged, movable } from './isa'
 import { BY_NAME, encodeSimd, isVectorOperand, scalarRegister } from './simd'
 import { libcAddress } from './libc'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
@@ -70,7 +70,7 @@ const B_COND = new Set([...CONDS, 'hs', 'lo'].flatMap((c) => (c === 'al' || c ==
 export const INTEGER_MNEMONICS = new Set([
   ...[ADD, LOGIC, CARRY, SELECT, SELECT_ONE, SELECT_NONE, TWO, ONE, ACCUMULATE, LONG, LONG_SHORT, FIELD, RAW_FIELD, EXTEND, WIDE, MEMORY, PAIR, EXCEPTION, BRANCH_REG].flatMap((t) => Object.keys(t)),
   ...CRC, ...SMALL.keys(), ...EXCLUSIVES.keys(), ...ATOMIC_NAMES.keys(), ...B_COND, ...HINTS, ...SHIFTS,
-  ...'cmp cmn neg negs tst mvn mov ngc ngcs mul mneg smulh umulh uxtw bfc extr ccmp ccmn adr adrp b bl cbz cbnz tbz tbnz prfm prfum hint dmb dsb isb clrex mrs msr'.split(' '),
+  ...'cmp cmn neg negs tst mvn mov ngc ngcs mul mneg smulh umulh uxtw bfc extr ccmp ccmn adr adrp b bl cbz cbnz tbz tbnz prfm prfum hint dmb dsb isb clrex mrs msr eret'.split(' '),
 ])
 /** Every name that can start an instruction. */
 export const MNEMONICS = new Set([...INTEGER_MNEMONICS, ...BY_NAME.keys()])
@@ -475,12 +475,15 @@ export function encodeInstruction(op: string, args: string[], env: Resolver): nu
     case 'hint': count(1, 1, '#number'); return word(0xd503201f, range(args[0], 0, 127) << 5)
     case 'dmb': case 'dsb': { count(1, 1, 'ish'); const n = BARRIERS[args[0].toLowerCase()] ?? range(args[0], 0, 15); return word(op === 'dmb' ? 0xd50330bf : 0xd503309f, n << 8) }
     case 'isb': case 'clrex': count(0, 1, ''); return word(op === 'isb' ? 0xd50330df : 0xd503305f, (args.length ? (args[0].toLowerCase() === 'sy' && op === 'isb' ? 15 : range(args[0], 0, 15)) : 15) << 8)
+    case 'eret': count(0, 0, ''); return 0xd69f03e0
     case 'mrs': case 'msr': {
       count(2, 2, op === 'mrs' ? 'xt, nzcv' : 'nzcv, xt')
+      const field = op === 'msr' && !register(args[1]) ? args[0].toLowerCase() : ''
+      if (Object.hasOwn(STATE_FIELDS, field)) return word(0xd500401f, STATE_FIELDS[field][0] << 16, range(args[1], 0, field === 'spsel' ? 1 : 15) << 8, STATE_FIELDS[field][1] << 5)
       const [t, name] = op === 'mrs' ? [wide(gp(0)), args[1].toLowerCase()] : [wide(gp(1)), args[0].toLowerCase()]
       const m = /^s([23])_([0-7])_c(\d|1[0-5])_c(\d|1[0-5])_([0-7])$/.exec(name)
-      const n = SYSTEM_REGISTERS[name] ?? (m ? (+m[1] << 14) | (+m[2] << 11) | (+m[3] << 7) | (+m[4] << 3) | +m[5] : fail(`The simulator has no system register "${name}". It has nzcv, fpcr, fpsr and tpidr_el0`))
-      if (op === 'msr' && name === 'tpidrro_el0') fail('tpidrro_el0 can only be read')
+      const n = SYSTEM_REGISTERS[name] ?? (m ? (+m[1] << 14) | (+m[2] << 11) | (+m[3] << 7) | (+m[4] << 3) | +m[5] : fail(`The simulator has no system register "${name}". It has ${Object.keys(SYSTEM_REGISTERS).join(', ')}`))
+      if (op === 'msr' && READ_ONLY.includes(name)) fail(`${name} can only be read`)
       return word(op === 'mrs' ? 0xd5200000 : 0xd5000000, n << 5, t.n)
     }
   }
@@ -658,6 +661,7 @@ export function assemble(source: string, library = true): { program: Program | n
           })
           listing.push({ address: start, size: 4, line: st.line, kind: 'code' })
           lineOf.set(start, st.line)
+          privileged ||= (w >>> 22) === 0x354 ? isPrivileged(decode(w)) : w >>> 0 === 0xd69f03e0
           emit(w, 4)
         } else directive(st)
       } catch (e) {
@@ -681,6 +685,8 @@ export function assemble(source: string, library = true): { program: Program | n
     return { changed, sections: bytes, listing, lineOf }
   }
 
+  /** Uses instructions for EL1, so it starts there. */
+  let privileged = false
   for (let pass = 0; pass < 50 && run(false).changed; pass++);
   const { sections: { text, rodata, data, bss }, listing, lineOf } = run(true)
   if (!lineOf.size && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
@@ -692,5 +698,5 @@ export function assemble(source: string, library = true): { program: Program | n
   symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
-  return { program: { code: Uint8Array.from(code), data: Uint8Array.from(data), entry, libc: imported.size > 0, symbols: new Map([...symbols, ...imported]), listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
+  return { program: { code: Uint8Array.from(code), data: Uint8Array.from(data), entry, libc: imported.size > 0, privileged, symbols: new Map([...symbols, ...imported]), listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
 }

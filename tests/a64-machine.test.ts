@@ -5,6 +5,7 @@ import { examples } from '../src/arm-v8/examples'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/arm-v8/machine'
 import { BY_NAME } from '../src/arm-v8/simd'
 import { VECTOR_GROUPS, describeOp } from '../src/arm-v8/reference'
+import { explainStatus, explainSyndrome } from '../src/arm-v8/syndrome'
 import { speedOf } from './speed'
 
 function load(source: string): Machine {
@@ -51,11 +52,42 @@ describe('A64 machine', () => {
     for (const source of [...examples.map((e) => e.source), more]) {
       const m = load(source)
       const states: string[] = []
-      const state = () => JSON.stringify([[...m.r], m.pc, m.nzcv, m.output, (m as unknown as { thread: bigint }).thread.toString(), (m as unknown as { monitor: unknown }).monitor, [...m.vectors.words], m.vectors.fpcr, m.vectors.fpsr, [...m.ram.subarray(0, 128)], [...m.ram.subarray(-700)]])
+      const state = () => JSON.stringify([[...m.r], [...m.systemWords()], m.system.el, m.system.spsel, m.system.daif, m.pc, m.nzcv, m.output, (m as unknown as { thread: bigint }).thread.toString(), (m as unknown as { monitor: unknown }).monitor, [...m.vectors.words], m.vectors.fpcr, m.vectors.fpsr, [...m.ram.subarray(0, 128)], [...m.ram.subarray(-700)]])
       do states.push(state()); while (m.step() && states.length < 3000)
       while (m.undo()) expect(state()).toBe(states[m.executed])
       expect(m.executed).toBe(0)
     }
+  })
+  it('starts at EL1 only if a program needs it', () => {
+    expect(load('nop').privileged).toBe(false)
+    for (const s of ['eret', 'msr daifclr, #2', 'mrs x0, currentel', 'mrs x0, daif', 'msr sp_el0, x0']) expect(load(s).system, s).toMatchObject({ el: 1, spsel: 1, daif: 0x3c0 })
+    for (const s of ['mrs x0, nzcv', 'msr fpcr, x0', 'mrs x0, tpidr_el0', '.word 0xd69f03e0']) expect(load(`${s}\nnop`).privileged, s).toBe(false)
+  })
+  it('handles exceptions as the architecture says, also where QEMU does not', () => {
+    const table = '\n.balign 2048\nv: .space 0x200\nmrs x20, esr_el1\nmrs x21, elr_el1\nmrs x22, far_el1\nmov w0, #0x18\nhlt #0xf000\n.balign 512\nmrs x20, esr_el1\nmrs x21, elr_el1\nmrs x23, sp_el0\nmov w0, #0x18\nhlt #0xf000'
+    const at1 = (s: string) => run(`ldr x0, =v\nmsr vbar_el1, x0\n${s}${table}`)
+    const at0 = (s: string) => run(`ldr x0, =v\nmsr vbar_el1, x0\nadr x0, 1f\nmsr elr_el1, x0\nmsr spsr_el1, xzr\neret\n1: ${s}${table}`)
+    const sp = at1('sub sp, sp, #8\nldr x0, [sp]')
+    expect([sp.x[20], sp.x[21]]).toEqual([0x9a000000n, 0x40000cn])
+    expect(at1('ldr x1, =0x20000004\nstxr w2, x0, [x1]').x.slice(20, 23)).toEqual(new BigUint64Array([0x96000061n, 0x40000cn, 0x20000004n]))
+    // op0 0, op2 6, op1 3, CRn 4, Rt 31, CRm 2.
+    expect(at0('msr daifset, #2').x[20]).toBe(0x62000000n | (6n << 17n) | (3n << 14n) | (4n << 10n) | (31n << 5n) | (2n << 1n))
+    expect(at0('hlt #0xf000').x[20]).toBe(0x02000000n)
+  })
+  it('explains mistakes at EL1', () => {
+    const message = (source: string) => run(source).stopped?.message
+    expect(message('adr x0, .\nadd x0, x0, #8\nmsr vbar_el1, x0')).toMatch(/multiple of 2048, but got 0x00400008/)
+    expect(message('mov x0, #9\nmsr spsr_el1, x0\neret')).toMatch(/cannot go to mode 9/)
+    expect(message('msr spsel, #0\nmrs x0, sp_el0')).toMatch(/sp_el0 is the current sp/)
+    expect(message('mov x0, #0x800\nmsr vbar_el1, x0\nsvc #0')).toMatch(/handler causes the same exception again. Check vbar_el1. Instruction abort: nothing is mapped at 0x00000a00/)
+    expect(message('msr spsr_el1, xzr\nadr x0, 1f\nmsr elr_el1, x0\neret\n1: mrs x0, currentel')).toMatch(/mrs cannot use currentel at EL0/)
+    expect(message('msr spsr_el1, xzr\nadr x0, 1f\nmsr elr_el1, x0\neret\n1: ldr x0, =0x09000000\nldr w0, [x0]')).toMatch(/EL0 cannot use the serial port/)
+    expect(message('mrs x0, daif\nldr x0, =d\nbr x0\n.data\nd: .word 0xd503201f')).toMatch(/EL1 cannot run code at 0x20000000/)
+    expect(error('mrs x0, ttbr0_el1')).toMatch(/no system register "ttbr0_el1".*vbar_el1/)
+  })
+  it('says what the system registers mean', () => {
+    expect([0n, 0x56000003n, 0x92000046n, 0x9600004fn, 0x96000021n, 0x82000006n, 0x02000000n, 0x9a000000n].map(explainSyndrome)).toEqual(['', 'svc #3', 'failed store, from EL0: nothing is mapped there', 'failed store, from EL1: not allowed', 'failed load, from EL1: the address is not aligned', 'no instruction can be fetched, from EL0: nothing is mapped there', 'undefined instruction', 'sp is not a multiple of 16'])
+    expect([0n, 0x3c5n, 0x84n, 9n].map(explainStatus)).toEqual(['eret goes to EL0, no masks', 'eret goes to EL1, masks DAIF', 'eret goes to EL1 with sp_el0, masks I', 'eret cannot use mode 9'])
   })
   it('steps back at most 20,000 instructions', () => {
     const m = load('mov x0, #30000\n1: subs x0, x0, #1\nb.ne 1b\nret')

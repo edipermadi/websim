@@ -21,6 +21,13 @@ function mainSource(source: string, p: Program): { text: string; entry: string }
   return { entry, text: [...lines, '', '// Lets start.s find the program.', `        .global ${entry}`, ''].join('\n') }
 }
 
+/** A program for EL1 gets the stack pointer of that level, and EL0 can use its memory. All others run with sp_el0, so that exceptions do not touch their stack. */
+function startCode(privileged: boolean): string {
+  if (!privileged) return START
+  const changed = START.replace('USER, 0  ', 'USER, 0x40').replace(/^.*spsel, #0.*\n/m, '')
+  return changed.replace('// rights of memory: 0x40 lets EL0 use it, too', '// rights of memory: EL0 can use it, too')
+}
+
 const address = (n: number) => `0x${n.toString(16).padStart(8, '0')}`
 /** The Cortex-A53 has only ARMv8.0. Atomics, half precision and dot products need a later CPU, which QEMU has since version 7.1. */
 function cpuFor(p: Program): string {
@@ -52,7 +59,7 @@ export async function qemuProject(source: string, p: Program): Promise<Files> {
   const { code, data } = libcImage()
   return {
     'main.s': text,
-    'start.s': START.replace('=PROGRAM', `=${entry}`),
+    'start.s': startCode(p.privileged).replace('=PROGRAM', `=${entry}`),
     'link.ld': LINK,
     'library.s': library(),
     'library-code.bin': code,

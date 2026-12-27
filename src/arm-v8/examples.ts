@@ -633,6 +633,216 @@ lock:   .word   0
 `,
   },
   {
+    id: 'kernel', title: 'A small kernel', output: 'The kernel runs at EL1.\nHello from EL0! 6 * 7 = 42\nProgram 1 ended with code 0.\nNow I use a bad pointer.\nProgram 2 failed: class 36 at address 16.\nNothing left to run.\n',
+    source: `// A kernel at EL1 runs two programs at EL0, one after the other. It gives them three system calls,
+// with the number in x8, and survives the second program, which crashes.
+// The program starts at EL1, because it has instructions for that level.
+
+        .equ    CALL_END, 0             // x0 = code
+        .equ    CALL_PRINT, 1           // x0 = string
+        .equ    CALL_NUMBER, 2          // x0 = number
+
+        .text
+        .global _start
+_start:
+        ldr     x0, =vectors            // from here on, all exceptions come to us
+        msr     vbar_el1, x0
+        ldr     x0, =hello
+        bl      print
+
+next_program:
+        ldr     x1, =running            // programs can change every register, so this is in memory
+        ldr     x2, [x1]
+        add     x3, x2, #1
+        str     x3, [x1]
+        ldr     x1, =programs
+        ldr     x0, [x1, x2, lsl #3]
+        cbz     x0, finished
+        msr     elr_el1, x0             // where it starts
+        msr     spsr_el1, xzr           // at EL0
+        ldr     x0, =user_stack_end
+        msr     sp_el0, x0
+        eret
+
+finished:
+        ldr     x0, =nothing
+        bl      print
+        mov     w0, #0x20               // semihosting: end with the code in this block
+        ldr     x1, =exit_block
+        hlt     #0xf000
+
+// ---- exceptions ----
+
+from_user:
+        sub     sp, sp, #256            // keep the registers of the program on the stack of the kernel
+        stp     x0, x1, [sp]
+        stp     x2, x3, [sp, #16]
+        stp     x4, x5, [sp, #32]
+        stp     x6, x7, [sp, #48]
+        stp     x8, x9, [sp, #64]
+        stp     x10, x11, [sp, #80]
+        stp     x12, x13, [sp, #96]
+        stp     x14, x15, [sp, #112]
+        stp     x16, x17, [sp, #128]
+        stp     x18, x19, [sp, #144]
+        stp     x29, x30, [sp, #160]    // functions keep x19 to x28
+
+        mrs     x9, esr_el1
+        lsr     x9, x9, #26             // the class of the exception
+        cmp     x9, #0x15
+        b.ne    failed                  // not an svc
+        cmp     x8, #CALL_NUMBER
+        b.hi    failed
+        adr     x9, calls
+        ldr     w10, [x9, x8, lsl #2]
+        add     x9, x9, x10
+        br      x9
+calls:  .word   call_end - calls, call_print - calls, call_number - calls
+
+call_print:
+        bl      print                   // x0 still is what the program put there
+        b       back
+call_number:
+        bl      print_number
+back:
+        ldp     x0, x1, [sp]
+        ldp     x2, x3, [sp, #16]
+        ldp     x4, x5, [sp, #32]
+        ldp     x6, x7, [sp, #48]
+        ldp     x8, x9, [sp, #64]
+        ldp     x10, x11, [sp, #80]
+        ldp     x12, x13, [sp, #96]
+        ldp     x14, x15, [sp, #112]
+        ldp     x16, x17, [sp, #128]
+        ldp     x18, x19, [sp, #144]
+        ldp     x29, x30, [sp, #160]
+        add     sp, sp, #256
+        eret                            // continue after the svc
+
+call_end:
+        mov     x19, x0
+        ldr     x0, =ended
+        bl      print_program
+        mov     x0, x19
+        b       last_number
+failed:
+        ldr     x0, =crashed
+        bl      print_program
+        mrs     x0, esr_el1
+        lsr     x0, x0, #26
+        bl      print_number
+        ldr     x0, =at_address
+        bl      print
+        mrs     x0, far_el1             // the address that it could not use
+last_number:
+        bl      print_number
+        ldr     x0, =dot
+        bl      print
+        add     sp, sp, #256            // forget the registers: this program is over
+        b       next_program
+
+// ---- output through the serial port, which only EL1 can use ----
+
+// print the string at x0
+print:
+        ldr     x1, =0x09000000
+1:      ldrb    w2, [x0], #1
+        cbz     w2, 2f
+        str     w2, [x1]
+        b       1b
+2:      ret
+
+// print the unsigned number x0
+print_number:
+        ldr     x1, =digits_end
+        mov     x2, #10
+1:      udiv    x3, x0, x2
+        msub    x4, x3, x2, x0
+        add     w4, w4, #'0'
+        strb    w4, [x1, #-1]!
+        mov     x0, x3
+        cbnz    x0, 1b
+        mov     x0, x1
+        b       print
+
+// print "Program", its number, and the text at x0
+print_program:
+        stp     x30, x0, [sp, #-16]!
+        ldr     x0, =program
+        bl      print
+        ldr     x0, =running
+        ldr     x0, [x0]
+        bl      print_number
+        ldp     x30, x0, [sp], #16
+        b       print
+
+// ---- the vector table: 16 entries of 128 bytes ----
+
+        .balign 2048
+vectors:
+        .rept   8                       // from the kernel itself: a mistake in here
+        b       .
+        .balign 128
+        .endr
+        b       from_user               // svc and faults from EL0
+        .balign 128
+        .rept   7                       // interrupts are masked, and there is no 32-bit code
+        b       .
+        .balign 128
+        .endr
+
+// ---- the programs ----
+
+program_1:
+        ldr     x0, =greeting
+        mov     x8, #CALL_PRINT
+        svc     #0
+        mov     x0, #6
+        mov     x1, #7
+        mul     x0, x0, x1
+        mov     x8, #CALL_NUMBER
+        svc     #0
+        ldr     x0, =newline
+        mov     x8, #CALL_PRINT
+        svc     #0
+        mov     x0, #0
+        mov     x8, #CALL_END
+        svc     #0
+
+program_2:
+        ldr     x0, =warning
+        mov     x8, #CALL_PRINT
+        svc     #0
+        mov     x1, #16
+        ldr     x0, [x1]                // nothing is there
+
+        .section .rodata
+hello:  .asciz  "The kernel runs at EL1.\\n"
+nothing: .asciz "Nothing left to run.\\n"
+program: .asciz "Program "
+ended:  .asciz  " ended with code "
+crashed: .asciz " failed: class "
+at_address: .asciz " at address "
+dot:    .asciz  ".\\n"
+newline: .asciz "\\n"
+greeting: .asciz "Hello from EL0! 6 * 7 = "
+warning: .asciz "Now I use a bad pointer.\\n"
+
+        .data
+        .balign 8
+programs: .xword program_1, program_2, 0
+running: .xword 0                       // how many have been started
+exit_block: .xword 0x20026, 0           // a normal end, with code 0
+
+        .bss
+        .balign 16
+        .space  32
+digits_end: .space 16
+user_stack: .space 1024
+user_stack_end:
+`,
+  },
+  {
     id: 'float', title: 'Floating point: mean and deviation', output: 'mean 5\ndeviation 2\n',
     source: `// The mean and standard deviation of eight numbers, in double precision.
 // Choose "Floating point and vectors" above the registers to watch d0-d31.

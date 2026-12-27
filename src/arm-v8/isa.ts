@@ -1,4 +1,4 @@
-/** The A64 instruction set of ARMv8.0-A in user mode, with the atomics of ARMv8.1: bit layouts, decoding and disassembly. Floating-point and vector arithmetic is in simd.ts. */
+/** The A64 instruction set of ARMv8.0-A in user mode and for a small kernel at EL1, with the atomics of ARMv8.1: bit layouts, decoding and disassembly. Floating-point and vector arithmetic is in simd.ts. */
 import { CONDS, regName } from './names'
 import { LAYOUTS as VECTOR_LAYOUTS, formOf, formText, type Form } from './simd'
 
@@ -9,7 +9,13 @@ export const HINTS = ['nop', 'yield', 'wfe', 'wfi', 'sev', 'sevl']
 export const BARRIERS: Record<string, number> = { oshld: 1, oshst: 2, osh: 3, nshld: 5, nshst: 6, nsh: 7, ishld: 9, ishst: 10, ish: 11, ld: 13, st: 14, sy: 15 }
 export const PREFETCHES: string[] = ['pld', 'pli', 'pst'].flatMap((t) => ['l1', 'l2', 'l3', ''].flatMap((l) => ['keep', 'strm'].map((p) => (l ? t + l + p : ''))))
 /** System registers by op0, op1, CRn, CRm and op2, packed as in the instruction. */
-export const SYSTEM_REGISTERS: Record<string, number> = { nzcv: 0xda10, tpidr_el0: 0xde82, tpidrro_el0: 0xde83, fpcr: 0xda20, fpsr: 0xda21 }
+export const SYSTEM_REGISTERS: Record<string, number> = { nzcv: 0xda10, tpidr_el0: 0xde82, tpidrro_el0: 0xde83, fpcr: 0xda20, fpsr: 0xda21,
+  currentel: 0xc212, daif: 0xda11, spsel: 0xc210, sp_el0: 0xc208, vbar_el1: 0xc600, elr_el1: 0xc201, spsr_el1: 0xc200, esr_el1: 0xc290, far_el1: 0xc300, tpidr_el1: 0xc684, mpidr_el1: 0xc005 }
+export const READ_ONLY = ['tpidrro_el0', 'currentel', 'mpidr_el1']
+/** Parts of the processor state that msr can set to a constant: op1 and op2 of the instruction. */
+export const STATE_FIELDS: Record<string, [op1: number, op2: number]> = { spsel: [0, 5], daifset: [3, 6], daifclr: [3, 7] }
+/** Whether a program with this instruction is meant to start at EL1. */
+export const isPrivileged = (i: Instr): boolean => i.kind === 'eret' || i.kind === 'pstate' || (i.kind === 'sysreg' && (((i.imm >> 11) & 7) === 0 || i.imm === SYSTEM_REGISTERS.daif))
 
 /** What the atomic instructions do to memory, by opc. */
 export const ATOMICS = ['ldadd', 'ldclr', 'ldeor', 'ldset', 'ldsmax', 'ldsmin', 'ldumax', 'ldumin']
@@ -39,8 +45,10 @@ const PATTERNS = {
   hlt: '11010100010 imm16:16 00000',
   hint: '11010101000000110010 CRm:4 op2:3 11111',
   barrier: '11010101000000110011 CRm:4 op2:3 11111',
+  pstate: '1101010100000 op1:3 0100 CRm:4 op2:3 11111',
   sysreg: '1101010100 L:1 1 o0:1 op1:3 CRn:4 CRm:4 op2:3 Rt:5',
   br: '110101100 opc:2 11111000000 Rn:5 00000',
+  eret: '11010110100111110000001111100000',
   logreg: 'sf:1 opc:2 01010 shift:2 N:1 Rm:5 imm6:6 Rn:5 Rd:5',
   addreg: 'sf:1 op:1 S:1 01011 shift:2 0 Rm:5 imm6:6 Rn:5 Rd:5',
   addext: 'sf:1 op:1 S:1 01011001 Rm:5 option:3 imm3:3 Rn:5 Rd:5',
@@ -180,6 +188,8 @@ export function decode(raw: number): Instr {
     case 'hint': i.imm = f.CRm * 8 + f.op2; i.op = HINTS[i.imm] ?? 'hint'; break
     case 'barrier': i.op = ['', '', 'clrex', '', 'dsb', 'dmb', 'isb', ''][f.op2]; i.imm = f.CRm; break
     case 'sysreg': i.op = f.L ? 'mrs' : 'msr'; i.sf = true; i.imm = (raw >>> 5) & 0xffff; break
+    case 'pstate': if (Object.values(STATE_FIELDS).some(([a, b]) => a === f.op1 && b === f.op2) && (f.op1 || f.CRm < 2)) i.op = 'msr'; i.imm = f.CRm; break
+    case 'eret': i.op = 'eret'; break
     case 'br': i.op = ['br', 'blr', 'ret', ''][f.opc]; i.sf = true; break
     case 'logreg': if (sf || f.imm6 < 32) i.op = [['and', 'bic'], ['orr', 'orn'], ['eor', 'eon'], ['ands', 'bics']][f.opc][f.N]; break
     case 'addreg': if (f.shift !== 3 && (sf || f.imm6 < 32)) i.op = add(); break
@@ -334,6 +344,8 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
     case 'hint': return out(i.op, i.op === 'hint' ? `#${imm}` : '')
     case 'barrier': return out(i.op, imm === 15 && i.op !== 'dmb' && i.op !== 'dsb' ? '' : i.op === 'isb' || i.op === 'clrex' ? `#${imm}` : nameOf(BARRIERS, imm) ?? `#${imm}`)
     case 'sysreg': return i.op === 'mrs' ? out('mrs', X(rd), systemRegister(imm)) : out('msr', systemRegister(imm), X(rd))
+    case 'pstate': return out('msr', Object.keys(STATE_FIELDS).find((k) => STATE_FIELDS[k][0] === f.op1 && STATE_FIELDS[k][1] === f.op2)!, `#${imm}`)
+    case 'eret': return out('eret')
     case 'br': return out(i.op, i.op === 'ret' && rn === 30 ? '' : X(rn))
     case 'logreg': {
       const last = [X(rm), i.shift || i.amount ? `${SHIFTS[i.shift]} #${i.amount}` : '']

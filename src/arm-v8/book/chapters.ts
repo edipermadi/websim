@@ -1,6 +1,7 @@
 import type { Block, Chapter } from '../../thumb2/types'
 import { GROUPS as FUNCTIONS } from '../libc'
 import { SERVICES } from '../reference'
+import { CLASS_TABLE } from '../syndrome'
 
 const program = (code: string): Block => ({ code: code.split('\n').map((l) => (!l || /^([\w.]+:|\.|\/\/)/.test(l) ? l : `        ${l}`)).join('\n'), run: true })
 const exit = '\nmov  x8, #93\nsvc  #0\n'
@@ -11,7 +12,7 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Name', 'Meaning'], ['ARMv8-A', 'a version of the architecture; later ones are ARMv8.1 to ARMv9'], ['AArch64', 'the state of a CPU with 64-bit registers'], ['A64', 'the instruction set of AArch64, which this reference describes'], ['AArch32', 'the other state, which runs the older 32-bit instruction sets A32 (ARM) and T32 (Thumb)']] },
     'A64 is not an extension of 32-bit ARM but a new design. Some ideas run through it:',
     { list: ['There are 31 general registers, and each can be used with 64 or 32 bits. See [[registers]].', 'Every instruction is 32 bits long. See [[formats]].', 'Only loads and stores access memory. Everything else works on registers.', 'Few instructions depend on conditions: branches, and the selections such as [[csel]]. See [[flags]].', 'Many familiar instructions are **aliases**: other names for a special case of a more general instruction. [[cmp]] is a [[subs]] that throws its result away.', 'Calculations never fault, not even a division by zero.'] },
-    'This reference covers the instructions for programs in user mode: those for integers, [[floating-point|floating point]] and [[vectors|NEON vectors]]. [[extensions]] tells what else exists.',
+    'This reference covers the instructions for programs in user mode: those for integers, [[floating-point|floating point]] and [[vectors|NEON vectors]]. It also has what a small kernel needs; see [[exception-levels]]. [[extensions]] tells what else exists.',
   ] },
   { id: 'reading', title: 'How to read an article', blocks: [
     '**Syntax** shows how to write the instruction. Parts in braces are optional.',
@@ -215,6 +216,39 @@ export const CHAPTERS: Chapter[] = [
     { code: '.data\nquestion: .asciz "Number? "\n.text\n        ldr  x0, =question\n        svc  #3\n        svc  #9                 // wait for a number, in x0\n        lsl  x0, x0, #1\n        svc  #2                 // twice the number\n        ret' },
     '**Running in QEMU.** The **QEMU** button of the simulator downloads your program as a project. Unpack it and type `make run`. It needs only QEMU and the assembler and linker for 64-bit ARM, whose packages are named at the top of the Makefile. A C compiler is not needed, because the library is in the project. Programs with [[atomics|atomic instructions]] need QEMU 7.1 or later. The start code switches on the MMU so that your code, data and stack have the same addresses as in the simulator. The services `svc #0` to `svc #9` work there too, and [[brk]] is skipped.',
   ] },
+  { id: 'exception-levels', title: 'Exception levels: EL0 and EL1', blocks: [
+    'A 64-bit ARM CPU runs at one of four **exception levels**. A higher level may do more.',
+    { table: [['Level', 'What runs there'], ['EL0', 'programs, also called user mode'], ['EL1', 'the kernel of an operating system'], ['EL2', 'a hypervisor, which runs several systems at once'], ['EL3', 'security firmware']] },
+    'The simulator has EL0 and EL1. A normal program runs in user mode, as under Linux. A program that contains an instruction for EL1, such as [[eret]] or `msr vbar_el1, x0`, **starts at EL1**, as a kernel does. All interrupts are masked then. The panel with the registers shows the level, and gets a button **System**.',
+    '**Going down** to EL0 works with [[eret]]. Put the address in `elr_el1` and the new state in `spsr_el1`:',
+    program('ldr  x0, =user\nmsr  elr_el1, x0\nmsr  spsr_el1, xzr              // 0 means EL0\nldr  x0, =0x20008000\nmsr  sp_el0, x0                 // a stack for EL0\nmrs  x1, currentel              // x1 = 4\neret\n\nuser:\nmov  x2, sp                     // x2 = 0x20008000\nmov  x0, #7\nsvc  #2                         // print 7\nmov  x0, #0\nmov  x8, #93\nsvc  #0'),
+    '**Going up** happens only through an exception, such as [[svc]] or a fault. The CPU then continues at an address that the kernel has chosen. See [[exceptions]].',
+    '**System registers.** These are the ones for EL1 in the simulator:',
+    { table: [['Register', 'Contents'], ['`currentel`', 'the level, in bits 3 and 2: 4 means EL1. Read only'], ['`vbar_el1`', 'the address of the vector table'], ['`elr_el1`', 'where [[eret]] continues'], ['`spsr_el1`', 'the state before the exception, which [[eret]] restores'], ['`esr_el1`', 'the reason for the exception'], ['`far_el1`', 'the address that failed, for aborts and a misaligned `pc`'], ['`sp_el0`', 'the stack pointer of EL0'], ['`spsel`', '1: EL1 uses a stack pointer of its own. 0: it uses that of EL0'], ['`daif`', 'the masks for interrupts, in bits 9 to 6'], ['`tpidr_el1`', 'free for the kernel, often the address of data about the current task'], ['`mpidr_el1`', 'which core this is. Read only; the first is 0 in the low 24 bits']] },
+    '**The state** in `spsr_el1` has these parts:',
+    { table: [['Bits', 'Meaning'], ['31 to 28', 'the flags N, Z, C and V'], ['9 to 6', 'the masks D, A, I and F: 1 means that these interrupts have to wait'], ['3 to 0', '0: EL0. 4: EL1 with `sp_el0`. 5: EL1 with its own `sp`']] },
+    '**Two stack pointers.** EL0 and EL1 each have one, and `sp` always means the current one. So a kernel has a safe stack, whatever the program does with its own.',
+    '**What EL0 cannot do** here: use the registers above and [[eret]], change the masks, use the serial port at `0x09000000`, or end the program with semihosting. For all this it needs the kernel. The C library prints through the serial port, so it works only at EL1.',
+    '**Not protected:** `.data` and the stacks are open to both levels. A real kernel hides its memory with the MMU, which the simulator does not have. One rule of the MMU does apply: EL1 cannot run code from memory that EL0 can write to.',
+  ] },
+  { id: 'exceptions', title: 'Writing an exception handler', blocks: [
+    'An exception stops the program and goes to the kernel at EL1. An [[svc]] does this on purpose, and a fault by accident. The CPU does this:',
+    { list: ['It copies the address to continue at to `elr_el1`, and the state to `spsr_el1`.', 'It writes the reason to `esr_el1`. For a failed access, `far_el1` gets the address.', 'It switches to EL1 with its own `sp`, and masks all interrupts.', 'It jumps into the **vector table**, whose address is in `vbar_el1`.'] },
+    'All other registers keep the values of the program. The handler must save those that it uses.',
+    '**The vector table** has 16 entries of 128 bytes. An entry is not an address but code, with room for 32 instructions. Most just branch to the real handler. The table must start at a multiple of 2048.',
+    { table: [['Offset', 'The exception came from'], ['`0x000`', 'EL1 while it uses `sp_el0`'], ['`0x200`', 'EL1 with its own `sp`'], ['`0x400`', 'EL0'], ['`0x600`', 'EL0 in 32-bit state, which the simulator does not have']] },
+    'Each of these places has four entries: for [[svc]] and faults, for interrupts (add `0x080`), for fast interrupts (`0x100`) and for errors of the memory system (`0x180`). The simulator has only the first kind so far.',
+    '**The reason.** Bits 31 to 26 of `esr_el1` are the class:',
+    { table: [['Class', 'Reason'], ...CLASS_TABLE.map(([k, text]) => [`\`${k}\``, text])] },
+    'Bits 24 to 0 say more. For [[svc]] and [[brk]], the low 16 bits are the constant of the instruction. For a failed load or store, bit 6 is 1 for a store, and the low 6 bits tell why: 4 to 7 mean that nothing is mapped there, 13 to 15 that the access is not allowed, and `0x21` that the address is not aligned.',
+    '**A complete example.** The kernel has one service, which doubles `x0`:',
+    program('ldr  x0, =vectors\nmsr  vbar_el1, x0\nldr  x0, =user\nmsr  elr_el1, x0\nmsr  spsr_el1, xzr\neret\n\nuser:\nmov  x0, #21\nsvc  #1\nmov  x1, x0                     // x1 = 42\nudf  #0\n\n.balign 2048\nvectors:\n.space 0x400                    // nothing for exceptions at EL1\nstr  x9, [sp, #-16]!            // save what is used here\nmrs  x9, esr_el1\nlsr  x9, x9, #26\ncmp  x9, #0x15                  // svc?\nb.ne stop\nlsl  x0, x0, #1                 // x0 = 42\nldr  x9, [sp], #16\neret                            // back to the program\nstop:\nmrs  x2, esr_el1                // x2 = 0x2000000\nmov  w0, #0x18                  // semihosting: end\nhlt  #0xf000'),
+    '**The way back.** After `svc`, `elr_el1` is already the next instruction. After a fault, it is the one that failed. A handler can repair the cause and return, so that the instruction runs again. Or it adds 4 to `elr_el1` to leave it out.',
+    '**The flags** come back from `spsr_el1`, so a handler can use [[cmp]] freely. If an exception can happen inside the handler, it must save `elr_el1` and `spsr_el1` first, because the new exception overwrites them.',
+    '**Services.** Until you write to `vbar_el1`, the simulator answers `svc` with its [[services]], and stops with a message at a fault. Afterwards, every exception goes to your table, and your kernel must print by itself. It can store characters to the serial port at `0x09000000`, or call `printf` with `bl`. To end, it can call `exit` or use semihosting.',
+    '**In QEMU**, the project of the **QEMU** button behaves the same. One thing differs: QEMU 10 does not check that `sp` is a multiple of 16. The simulator does, as real CPUs do.',
+    'The example "A small kernel" of the simulator has system calls, saves all registers, and survives a program that crashes.',
+  ] },
   { id: 'idioms', title: 'Useful patterns', blocks: [
     '**Absolute value, minimum and maximum**, without a branch:',
     program('mov  x1, #-9\nmov  x2, #4\ncmp  x1, #0\ncneg x0, x1, lt                 // x0 = 9\ncmp  x1, x2\ncsel x3, x1, x2, lt             // x3 = -9\ncsel x4, x1, x2, gt             // x4 = 4\nret'),
@@ -237,6 +271,7 @@ export const CHAPTERS: Chapter[] = [
     '**What does not fault:** overflow, division by zero, and unaligned data. See [[flags]] and [[multiply-divide]].',
     'A branch to itself, `b .`, also stops the simulator, since nothing could ever change again.',
     '**When a return goes wrong.** If a function calls another without saving `x30`, its own [[ret]] jumps back into itself, and the program never ends. See [[calls]].',
+    'A program that uses EL1 can handle faults itself. See [[exceptions]].',
     'A fault leaves everything as it was before the instruction. Step back to see how the wrong value came about.',
   ] },
   { id: 'floating-point', title: 'Floating-point numbers', blocks: [
@@ -325,7 +360,7 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Group', 'Adds', 'For example'], ['More cryptography (ARMv8.2)', 'steps of SHA-512, SHA-3, SM3 and SM4', '`sha512h`, `eor3`, `sm4e`'], ['More multiplications (ARMv8.1 to 8.6)', 'fixed point with rounding, complex numbers, small matrices', '`sqrdmlah`, `fcmla`, `smmla`'], ['Pointer authentication (ARMv8.3)', 'signed return addresses', '`paciasp`, `retaa`'], ['Branch targets (ARMv8.5)', 'marks where indirect branches may go', '`bti c`'], ['SVE', 'vectors whose length depends on the CPU', '`whilelo p0.s, x0, x1`']] },
     '[[floating-point|Floating point]] and [[vectors|NEON]] are not on this list. They belong to the base of ARMv8-A, so nearly every 64-bit ARM CPU has them.',
     '`paciasp` and `bti c` often appear at the start of functions. Older CPUs treat them as a [[nop]], because they are encoded as a [[hint]].',
-    '**Instructions for operating systems** need a higher exception level than user mode, EL0. Examples are `eret`, `tlbi` and access to most system registers with [[mrs]] and [[msr]].',
+    '**Instructions for operating systems** need a higher exception level than user mode. The simulator has [[eret]] and the system registers for [[exceptions]]. Virtual memory (`tlbi`, `at`) and the levels above EL1 (`hvc`, `smc`) are left out.',
   ] },
   { id: 'from-arm32', title: 'Coming from 32-bit ARM', blocks: [
     'If you know the ARM v7 side of this site, this is what differs most:',

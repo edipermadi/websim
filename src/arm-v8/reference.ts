@@ -73,7 +73,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   } },
   { title: 'System', entries: {
     svc: 'Call the system for a service', brk: 'Stop at a breakpoint', hlt: 'Call the debugger: hlt #0xf000 is semihosting', udf: 'Always undefined', nop: 'Do nothing', 'yield, wfe, wfi, sev, sevl, hint': 'Hints for the processor; no effect here',
-    mrs: 'Read a system register: nzcv, fpcr, fpsr or tpidr_el0', msr: 'Write a system register: nzcv, fpcr, fpsr or tpidr_el0',
+    mrs: 'Read a system register, such as nzcv or, at EL1, esr_el1', msr: 'Write a system register, or a constant to daifset, daifclr or spsel', eret: 'Return from an exception: continue at elr_el1 with the state in spsr_el1',
   } },
 ]
 /** The same for floating-point and vector registers, where some names mean something else. */

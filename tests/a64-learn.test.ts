@@ -46,7 +46,7 @@ function run(source: string, each?: (line: number) => void): string {
 }
 
 /** Instructions that the course explains without a program. */
-const ONLY = ['brk', 'hlt', 'udf']
+const ONLY = ['brk']
 
 describe('A64 course', () => {
   it('has unique names and working links', () => {

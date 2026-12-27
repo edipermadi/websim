@@ -3,6 +3,8 @@
 // The board has its RAM at 0x40000000, but the simulator has code at 0x00400000 and data at 0x20000000.
 // The MMU makes them appear there, so that all addresses are the same as in the simulator.
 
+        .equ    USER, 0                 // rights of memory: 0x40 lets EL0 use it, too
+
         .section .boot, "ax"
         .global __boot
 __boot:
@@ -40,19 +42,30 @@ __boot:
         ldr     x16, =lib.exit          // x0 is the exit code
         blr     x16
 
-// Entries of 128 bytes. The first four are for the program, the rest for mistakes in here.
+// Entries of 128 bytes: four for each place an exception can come from. The first of each four is for svc and mistakes.
         .balign 2048
 vectors:
+        .rept   4
         b       exception
-        .rept   15
+        .rept   3
         .balign 128
         mov     x0, #0x18               // give up: semihosting, exit
         mov     x1, #0
         hlt     #0xf000
         .endr
         .balign 128
+        .endr
 
 exception:
+        msr     par_el1, x0             // nothing else uses this register, so it can keep x0
+        ldr     x0, =interrupted
+        str     x1, [x0]
+        mov     x1, sp                  // the program may have an sp for exceptions, too
+        str     x1, [x0, #8]
+        ldr     x1, =exception_stack
+        mov     sp, x1
+        ldr     x1, [x0]
+        mrs     x0, par_el1
         sub     sp, sp, #768
         stp     x0, x1, [sp]
         stp     x2, x3, [sp, #16]
@@ -125,24 +138,49 @@ resume:
         ldp     x16, x17, [sp, #128]
         ldp     x18, x19, [sp, #144]
         ldp     x29, x30, [sp, #232]
-        add     sp, sp, #768
+        msr     par_el1, x0
+        ldr     x0, =interrupted
+        ldr     x0, [x0, #8]
+        mov     sp, x0
+        mrs     x0, par_el1
         eret
         .ltorg
+        .balign 8
+interrupted:
+        .quad   0, 0
 
-// The tables of the MMU. The first has an entry for each GB, the second for each 2 MB of the first GB.
+// The tables of the MMU. The first has an entry for each GB, the second for each 2 MB, and the third for each 4 KB.
+        .macro  pages from, count, rights
+        .set    page, \from
+        .rept   \count
+        .quad   page + \rights
+        .set    page, page + 4096
+        .endr
+        .fill   512 - \count, 8, 0
+        .endm
+
         .balign 4096
 table1:
         .quad   table2 + 3
-        .quad   0x40000000 + 0x701      // the RAM as it is, with this file
+        .quad   table2_ram + 3          // this file is in the RAM of the board
         .fill   510, 8, 0
 table2:
         .fill   2, 8, 0                 // nothing at 0, to catch null pointers
-        .quad   0x40200000 + 0x781      // 0x00400000: the program and the library, read-only
+        .quad   table3_code + 3         // 0x00400000
         .fill   69, 8, 0
-        .quad   0x09000000 + 0x405      // 0x09000000: the serial port
+        .quad   table3_uart + 3         // 0x09000000
         .fill   183, 8, 0
-        .quad   0x40400000 + 0x701      // 0x20000000: data and stack
+        .quad   table3_data + 3         // 0x20000000
         .fill   255, 8, 0
+table2_ram:
+        .quad   0x40000000 + 0x701
+        .fill   511, 8, 0
+table3_code:                            // the program and the library, read-only
+        pages   0x40200000, 96, 0x783 + USER
+table3_data:                            // data and stack, and the memory of the library
+        pages   0x40400000, 32, 0x703 + USER
+table3_uart:                            // the serial port: not for EL0, and never code
+        pages   0x09000000, 1, 0x60000000000407
 
         .space  16384
 exception_stack:

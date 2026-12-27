@@ -76,14 +76,14 @@ describe('A64', () => {
       const t = text(raw)
       const back = build(t)
       // Unused fields and unpredictable register choices have no text of their own.
-      if (back.startsWith('error')) { expect(back, `${t} (${raw.toString(16)})`).toMatch(/two ways|cannot load two|cannot use x\d+ as data|not used for|too far away|cannot use [xw]?(zr|sp)|Negative|tpidrro/); continue }
+      if (back.startsWith('error')) { expect(back, `${t} (${raw.toString(16)})`).toMatch(/two ways|cannot load two|cannot use x\d+ as data|not used for|too far away|cannot use [xw]?(zr|sp)|Negative|can only be read/); continue }
       if (i.kind === 'exclusive' || i.kind === 'casp' || i.op === 'smulh' || i.op === 'umulh') continue
       expect(text(word(back)), raw.toString(16)).toBe(t)
     }
     expect(known).toBeGreaterThan(10000)
   }, 20000)
   it('leaves other instruction sets and extensions alone', () => {
-    // fmlal v0.2s, v1.2h, v2.2h; sha512h q0, q1, v2.2d; ldapr x0, [x1]; casp with an odd register; eret; sm4e v0.4s, v1.4s; usdot.
-    for (const raw of [0x0e22ec20, 0xce628020, 0xf8bfc020, 0x48217c82, 0xd69f03e0, 0xcec08420, 0x4e829c20, 0xffffffff]) expect(decode(raw).kind, raw.toString(16)).toBe('illegal')
+    // fmlal v0.2s, v1.2h, v2.2h; sha512h q0, q1, v2.2d; ldapr x0, [x1]; casp with an odd register; eretaa; sm4e v0.4s, v1.4s; usdot.
+    for (const raw of [0x0e22ec20, 0xce628020, 0xf8bfc020, 0x48217c82, 0xd69f0bff, 0xcec08420, 0x4e829c20, 0xffffffff]) expect(decode(raw).kind, raw.toString(16)).toBe('illegal')
   })
 })

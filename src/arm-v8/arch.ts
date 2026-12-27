@@ -47,7 +47,7 @@ export const A64: Arch<Machine, Program> = {
   machine,
   assemble,
   load: (p) => machine.load(p),
-  snapshot: () => [machine.r.slice(), machine.vectors.words.slice()],
+  snapshot: () => [Uint32Array.from([...machine.r, ...machine.systemWords()]), machine.vectors.words.slice()],
   rows,
   callReturn() {
     const i = machine.instructionAt(machine.pc)

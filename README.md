@@ -17,7 +17,7 @@ The ARM course is at `arm-v7/learn/`: 86 lessons in three levels, from beginner 
 
 The RV32 course at `rv32/learn/` has 50 lessons in the same three levels and 103 exercises, and covers all of RV32IM, floating point (F and D), bit manipulation and compressed instructions. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
 
-The A64 course at `arm-v8/learn/` has 56 lessons and 110 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
+The A64 course at `arm-v8/learn/` has 58 lessons and 115 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
@@ -127,7 +127,7 @@ Not modelled: exceptions and privileged modes on ARMv7-A, peripherals other than
 
 ## ARM v8
 
-The integer instructions of A64 (AArch64) that user-mode code can use on ARMv8.0-A, with CRC-32, exclusive and ordered memory access, the atomics of ARMv8.1 (`ldadd`, `swp`, `cas` and so on), and the usual aliases, such as `cmp`, `cset` and `ubfx`. `ldr x0, =value` uses a literal pool, as in GNU `as`.
+The integer instructions of A64 (AArch64) that user-mode code can use on ARMv8.0-A, and those for exceptions at EL1, with CRC-32, exclusive and ordered memory access, the atomics of ARMv8.1 (`ldadd`, `swp`, `cas` and so on), and the usual aliases, such as `cmp`, `cset` and `ubfx`. `ldr x0, =value` uses a literal pool, as in GNU `as`.
 
 | Address | Contents |
 | --- | --- |
@@ -155,7 +155,9 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 
 `brk` pauses the program. Unaligned loads and stores work, except for exclusive and ordered ones, and `sp` must be a multiple of 16 when it is used as an address.
 
-Constants that do not fit are errors, also where GNU `as` cuts them off, and so are register choices that the architecture calls unpredictable, such as `ldr x0, [x0], #8`. Not modelled: privileged modes, the MMU, caches and timing.
+Constants that do not fit are errors, also where GNU `as` cuts them off, and so are register choices that the architecture calls unpredictable, such as `ldr x0, [x0], #8`. Not modelled: interrupts, the levels above EL1, the MMU, caches and timing.
+
+**EL1 and exceptions.** A program that contains an instruction for EL1 (`eret`, `msr` to `daifset`, `daifclr` or `spsel`, or access to a register such as `vbar_el1`) starts at EL1; all others run in user mode. The system registers are `vbar_el1`, `elr_el1`, `spsr_el1`, `esr_el1`, `far_el1`, `tpidr_el1`, `mpidr_el1`, `currentel`, `daif`, `spsel` and `sp_el0`. Until the program writes to `vbar_el1`, the simulator answers `svc` and stops at faults. Afterwards, all exceptions go to its vector table. EL0 cannot use the serial port or semihosting, and EL1 cannot run code from RAM. The register panel shows the level, and has a view of the system registers.
 
 Floating point and NEON are complete for ARMv8.0: single and double precision, conversions from and to half precision, and all vector instructions, including `ld1`-`ld4` and `st1`-`st4`. `fpcr` sets the rounding mode, flushing of denormals, default NaNs and the alternative half-precision format; `fpsr` collects the exception flags and saturation. The registers are shown under **Floating point and vectors**. The optional instructions for AES, SHA-1 and SHA-256 are there too, with `pmull` for doublewords. From ARMv8.2, calculations in half precision (with `.float16` for data) and the dot products `sdot` and `udot` work as well.
 
@@ -163,7 +165,7 @@ Floating point and NEON are complete for ARMv8.0: single and double precision, c
 
 As on ARM v7, a program can call `printf`, `scanf`, `malloc`, `qsort` and other functions of newlib with `bl`. This is the full newlib from Arm's toolchain, linked by `tests/generate-libc-a64.mjs` into `src/arm-v8/libc/image.ts`. Only making that file again needs the toolchain for `aarch64-none-elf`.
 
-The **QEMU** button downloads the program as a project for the `virt` board (from `src/arm-v8/qemu`). It contains the same library image, so `make run` needs only `make`, `binutils-aarch64-linux-gnu` and `qemu-system-aarch64`, and no C compiler. Its start code maps the memory of the board to the addresses of the simulator, and answers the same `svc` services. The notices of newlib are in the project, too.
+The **QEMU** button downloads the program as a project for the `virt` board (from `src/arm-v8/qemu`). It contains the same library image, so `make run` needs only `make`, `binutils-aarch64-linux-gnu` and `qemu-system-aarch64`, and no C compiler. Its start code maps the memory of the board to the addresses of the simulator, and answers the same `svc` services. Programs for EL1 start there at EL1, too. The notices of newlib are in the project, too.
 
 ## RV32
 
