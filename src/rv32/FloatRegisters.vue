@@ -2,15 +2,21 @@
 import { computed } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
-import { formatFloat } from '../core/vfp'
-import { EXCEPTIONS, ROUNDING, toNumber } from './float'
+import { EXCEPTIONS, ROUNDING, formatRegister, isBoxed } from './float'
 import { FLOATS } from './isa'
 import type { Machine } from './machine'
 
 const { machine, tick, previousFp } = useSimulator<Machine>()
 const regs = computed(() => {
   void tick.value
-  return FLOATS.map((name, n) => ({ name, value: formatFloat(toNumber(machine.f[n]), true), title: `${name} is f${n} = 0x${hex(machine.f[n])}`, changed: machine.f[n] !== previousFp.value[n] }))
+  // One word after the other, the lower one first.
+  const old = previousFp.value
+  return FLOATS.map((name, n) => {
+    const bits = machine.f[n]
+    const [low, high] = [Number(bits & 0xffffffffn), Number(bits >> 32n)]
+    const value = formatRegister(bits)
+    return { name, value, title: `${name} is f${n} = ${value}, ${isBoxed(bits) ? 'single' : 'double'} precision, 0x${hex(high)}${hex(low)}`, changed: low !== old[2 * n] || high !== old[2 * n + 1] }
+  })
 })
 const MODES = ['to nearest', 'toward zero', 'down', 'up', 'to nearest, ties away from zero']
 const status = computed(() => {

@@ -4,6 +4,7 @@ import { decode, disassemble, encode, fieldsOf, pack } from '../src/rv32/isa'
 import { SHORT } from '../src/rv32/compressed'
 import bits from './fixtures/encodings-rv32-bits.json'
 import compressed from './fixtures/encodings-rv32-c.json'
+import doubles from './fixtures/encodings-rv32-d.json'
 import floats from './fixtures/encodings-rv32-f.json'
 import cases from './fixtures/encodings-rv32.json'
 
@@ -43,7 +44,7 @@ describe('RV32IM', () => {
   it('assembles floating point like GNU as', () => {
     const end = (b: string) => b.replace(/(0100|13000000)+$/, '')
     const bad: string[] = []
-    for (const [source, expected] of floats as [string, string][]) {
+    for (const [source, expected] of [...floats, ...doubles] as [string, string][]) {
       const got = build(source)
       if (expected.startsWith('error') ? !got.startsWith('error') : end(got) !== end(expected)) bad.push(`${source}: ${got}, not ${expected}`)
       if (expected.length !== 8 || source.startsWith('.')) continue
@@ -90,7 +91,9 @@ describe('RV32IM', () => {
     for (const [, bytes] of cases as [string, string][]) if (bytes.length === 8) expect(fieldsOf(decode(word(bytes))).map((f) => f.bits).join('')).toBe(word(bytes).toString(2).padStart(32, '0'))
   })
   it('rejects bit patterns that are not defined', () => {
-    for (const raw of [0, 0xffffffff, 0xc0001073, 0x02051513, 0x40051513, 0x00003003, 0x00003023, 0x00002063, 0x00001067, 0x04000033, 0x40001033, 0x60351513, 0x28855513, 0x69955513, 0x0815c533, 0x0a001033, 0x00c5d553, 0x00c5e553, 0x02c5f553, 0x6ac5f543, 0x68c5d543, 0xc025f553, 0x20c5b553, 0xe005a553]) expect(decode(raw).op, raw.toString(16)).toBe('illegal')
+    for (const raw of [0, 0xffffffff, 0xc0001073, 0x02051513, 0x40051513, 0x00003003, 0x00003023, 0x00002063, 0x00001067, 0x04000033, 0x40001033, 0x60351513, 0x28855513, 0x69955513, 0x0815c533, 0x0a001033, 0x00c5d553, 0x00c5e553, 0x04c5f553, 0x6cc5f543, 0x68c5d543, 0x6ac5e543, 0xd205d553, 0xe2058553, 0xf2058553, 0xc025f553, 0x20c5b553, 0xe005a553]) expect(decode(raw).op, raw.toString(16)).toBe('illegal')
+    // Exact conversions may name a rounding mode.
+    expect(decode(0xd205f553)).toMatchObject({ op: 'fcvt.d.w', rm: 7 })
     expect(decode(encode('addi', { rd: 1, rs1: 2, imm: -5 }))).toMatchObject({ op: 'addi', rd: 1, rs1: 2, imm: -5 })
   })
 })

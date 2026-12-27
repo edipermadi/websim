@@ -525,6 +525,61 @@ values: .float  2, 4, 4, 4, 5, 5, 7, 9
 `,
   },
   {
+    id: 'double', title: 'D: a square root in steps', output: '1.5\n1.4166666666666665\n1.4142156862745097\n1.4142135623746899\n1.414213562373095\nfsqrt.d: 1.4142135623730951\nfsqrt.s: 1.4142135\n',
+    source: `# Newton's method for the square root of 2, with double precision.
+# Each step doubles the number of correct digits.
+        .equ    STEPS, 5
+
+_start:
+        li      t0, 2
+        fcvt.d.w fs0, t0        # the number
+        fld     fs1, half, t0
+        li      t0, 1
+        fcvt.d.w fs2, t0        # the first guess
+        li      s0, STEPS
+next:
+        fdiv.d  ft0, fs0, fs2   # guess = (guess + number / guess) / 2
+        fadd.d  ft0, ft0, fs2
+        fmul.d  fs2, ft0, fs1
+        fmv.d   fa0, fs2
+        li      a7, 3           # print a double
+        call    show
+        addi    s0, s0, -1
+        bnez    s0, next
+
+        # The same with one instruction, in both precisions
+        la      a0, double
+        li      a7, 4
+        ecall
+        fsqrt.d fa0, fs0
+        li      a7, 3
+        call    show
+        la      a0, single
+        li      a7, 4
+        ecall
+        fcvt.s.d ft0, fs0
+        fsqrt.s fa0, ft0
+        li      a7, 2           # print a single
+        call    show
+        li      a7, 10
+        ecall
+
+# show(a7 = service, fa0 = number)
+show:
+        ecall
+        li      a0, '\\n'
+        li      a7, 11
+        ecall
+        ret
+
+        .section .rodata
+double: .asciz  "fsqrt.d: "
+single: .asciz  "fsqrt.s: "
+        .align  3               # doubles need a multiple of 8
+half:   .double 0.5
+`,
+  },
+  {
     id: 'mandelbrot', title: 'F: the Mandelbrot set in text', output: MANDELBROT,
     source: `# For each point c, repeats z = z * z + c. Points where z stays small
 # belong to the set.

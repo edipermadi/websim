@@ -2,9 +2,8 @@ import { hex } from '../../core/bits'
 import type { BitField, Decoded, Kit, Outcome } from '../../thumb2/book'
 import type { Article } from '../../thumb2/types'
 import { assemble } from '../assembler'
-import { formatFloat } from '../../core/vfp'
 import { shortFields } from '../compressed'
-import { CSRS, EXCEPTIONS, ROUNDING, toNumber } from '../float'
+import { CSRS, EXCEPTIONS, ROUNDING, formatRegister } from '../float'
 import { FLOATS, REGISTERS, decode, disassemble, fieldsOf, floatNumber, isShort, nameOf, regNumber, registerOf, typeOf, type Format, type Instr } from '../isa'
 import { Machine } from '../machine'
 import { describeOp } from '../reference'
@@ -79,7 +78,7 @@ export function runExample(source: string): Outcome {
   const registers = REGISTERS.map((name, k): [string, string] => [name, word(m.r[k])])
     // Registers the example names are listed even if they are zero, but not the number of a service.
     .filter(([name], k) => k && !(name === 'a7' && /\becall\b/.test(code)) && (m.r[k] !== before[k] || (!/^(ra|sp)$/.test(name) && new RegExp(`\\b${name}\\b`).test(code))))
-  FLOATS.forEach((name, k) => { if (m.f[k] || mentioned(name, code)) registers.push([name, formatFloat(toNumber(m.f[k]), true)]) })
+  FLOATS.forEach((name, k) => { if (m.f[k] || mentioned(name, code)) registers.push([name, formatRegister(m.f[k])]) })
   const raised = EXCEPTIONS.filter((_, k) => m.fcsr & (16 >> k)).map(([name]) => name)
   if (raised.length) registers.push(['fflags', raised.join(', ')])
   return { registers, flags: '', output: m.output, message: m.stopped?.message ?? 'It is still running.', ok: m.stopped?.kind === 'exit' }

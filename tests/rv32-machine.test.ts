@@ -39,7 +39,7 @@ describe('RV32 machine', () => {
     const m = run(`${call(1, 'li a0, -5')}${call(11, "li a0, ' '")}${call(36, 'li a0, -1')}${call(4, 'la a0, s')}${call(34, 'li a0, 255')}${call(35, 'li a0, 5')}li a0, 1\nla a1, s\nli a2, 2\nli a7, 64\necall\nli a0, 3\nli a7, 93\necall\n.data\ns: .asciz " é "`)
     expect(m.output).toBe('-5 4294967295 é 0x000000ff0b00000000000000000000000000000101 \ufffd')
     expect(m.stopped?.message).toBe('Program exited with code 3.')
-    expect(SERVICES.map(([n]) => n)).toEqual(['1', '2', '4', '10', '11', '34', '35', '36', '64', '93'])
+    expect(SERVICES.map(([n]) => n)).toEqual(['1', '2', '3', '4', '10', '11', '34', '35', '36', '64', '93'])
   })
   it('stops with a clear message', () => {
     const message = (source: string) => run(source).stopped?.message
@@ -95,13 +95,25 @@ describe('RV32 machine', () => {
   })
   it('keeps the floating-point state', () => {
     const m = run('li t0, 1\nfcvt.s.w fa0, t0\nfmv.w.x fa1, zero\nfsrmi 1\nfdiv.s fa0, fa0, fa1\nfrcsr a0\nret')
-    expect([m.f[10], m.r[10]]).toEqual([0x7f800000, 0x28])
+    expect([m.f[10], m.r[10]]).toEqual([0xffffffff7f800000n, 0x28])
     for (let k = 0; k < 3; k++) m.undo()
-    expect([m.f[10], m.fcsr]).toEqual([0x3f800000, 0x20])
+    expect([m.f[10], m.fcsr]).toEqual([0xffffffff3f800000n, 0x20])
     expect(run('fsrmi 5\nfadd.s fa0, fa0, fa0').stopped?.message).toMatch(/5 is not a mode/)
     expect(run('fsrmi 5\nfadd.s fa0, fa0, fa0, rtz\nret').stopped?.kind).toBe('exit')
     expect(run('csrr a0, 0x300').stopped?.message).toMatch(/no control and status register 0x300/)
     expect(run('li t0, -1\ncsrw fcsr, t0\nfrcsr a0\nfrrm a1\nfrflags a2\nret').r.slice(10, 13)).toEqual(Uint32Array.of(255, 7, 31))
+  })
+  it('keeps numbers of both precisions apart', () => {
+    const m = run('la a1, x\nfld fa0, 0(a1)\nflw fa1, 8(a1)\nfadd.s fa2, fa0, fa1\nfsd fa0, 16(a1)\nfmv.x.w a0, fa0\nret\n.data\nx: .double 0.1\n.float 1.5\n.word 7\n.double 2')
+    expect([...m.f.slice(10, 13)]).toEqual([0x3fb999999999999an, 0xffffffff3fc00000n, 0xffffffff7fc00000n])
+    expect(m.r[10]).toBe(0x9999999a)
+    expect([...m.ram.slice(16, 24)]).toEqual([...m.ram.slice(0, 8)])
+    // ret, fmv.x.w and fsd
+    for (let k = 0; k < 3; k++) m.undo()
+    expect([...m.ram.slice(16, 24)]).toEqual([0, 0, 0, 0, 0, 0, 0, 64])
+    expect(run('fld fa0, 4(sp)').stopped?.message).toMatch(/not a multiple of 8/)
+    expect(run('fld fa0, 0(sp)').stopped?.message).toMatch(/Load access fault/)
+    expect(run('fsd fa0, 0(sp)').stopped?.message).toMatch(/Store access fault/)
   })
   it('describes every instruction', () => {
     const names = new Set(GROUPS.flatMap((g) => Object.keys(g.entries)))

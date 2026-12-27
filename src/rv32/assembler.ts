@@ -26,6 +26,7 @@ const ALIASES: Record<string, string> = {
   beqz: 'beq $0, zero, $1', bnez: 'bne $0, zero, $1', blez: 'bge zero, $0, $1', bgez: 'bge $0, zero, $1', bltz: 'blt $0, zero, $1', bgtz: 'blt zero, $0, $1',
   bgt: 'blt $1, $0, $2', ble: 'bge $1, $0, $2', bgtu: 'bltu $1, $0, $2', bleu: 'bgeu $1, $0, $2',
   j: 'jal zero, $0', tail: 'jal zero, $0',
+  'fmv.d': 'fsgnj.d $0, $1, $1', 'fneg.d': 'fsgnjn.d $0, $1, $1', 'fabs.d': 'fsgnjx.d $0, $1, $1', 'fgt.d': 'flt.d $0, $2, $1', 'fge.d': 'fle.d $0, $2, $1',
   'fmv.s': 'fsgnj.s $0, $1, $1', 'fneg.s': 'fsgnjn.s $0, $1, $1', 'fabs.s': 'fsgnjx.s $0, $1, $1', 'fgt.s': 'flt.s $0, $2, $1', 'fge.s': 'fle.s $0, $2, $1', 'fmv.x.s': 'fmv.x.w $0, $1', 'fmv.s.x': 'fmv.w.x $0, $1',
   csrr: 'csrrs $0, $1, zero', csrw: 'csrrw zero, $0, $1', csrs: 'csrrs zero, $0, $1', csrc: 'csrrc zero, $0, $1', csrwi: 'csrrwi zero, $0, $1', csrsi: 'csrrsi zero, $0, $1', csrci: 'csrrci zero, $0, $1',
   frcsr: 'csrrs $0, fcsr, zero', frrm: 'csrrs $0, frm, zero', frflags: 'csrrs $0, fflags, zero',

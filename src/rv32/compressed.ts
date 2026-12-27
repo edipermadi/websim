@@ -18,7 +18,9 @@ const SIX = 'imm from -32 to 31'
 const DISTANCE = 'shamt from 1 to 31'
 const WORDS = `imm a multiple of 4 from 0 to 124; ${SMALL}`
 const FLOAT_WORDS = 'imm a multiple of 4 from 0 to 124; registers `fs0`, `fs1`, `fa0`-`fa5` and `s0`, `s1`, `a0`-`a5`'
+const DOUBLES = FLOAT_WORDS.replace('4 from 0 to 124', '8 from 0 to 248')
 const STACK = 'imm a multiple of 4 from 0 to 252'
+const WIDE_STACK = 'imm a multiple of 8 from 0 to 504'
 const JUMP = 'imm[11|4|9:8|10|6|7|3:1|5]'
 
 export const SHORT: Record<string, Short> = {
@@ -46,6 +48,10 @@ export const SHORT: Record<string, Short> = {
   'c.fsw': s('CS', 'frs2, imm(rs1)', 'fsw $0, $1', "funct3=111 imm[5:3] rs1' imm[2|6] rs2' op=00", FLOAT_WORDS),
   'c.flwsp': s('CI', 'frd, imm(sp)', 'flw $0, $1', 'funct3=011 imm[5] rd imm[4:2|7:6] op=10', STACK),
   'c.fswsp': s('CSS', 'frs2, imm(sp)', 'fsw $0, $1', 'funct3=111 imm[5:2|7:6] rs2 op=10', STACK),
+  'c.fld': s('CL', 'frd, imm(rs1)', 'fld $0, $1', "funct3=001 imm[5:3] rs1' imm[7:6] rd' op=00", DOUBLES),
+  'c.fsd': s('CS', 'frs2, imm(rs1)', 'fsd $0, $1', "funct3=101 imm[5:3] rs1' imm[7:6] rs2' op=00", DOUBLES),
+  'c.fldsp': s('CI', 'frd, imm(sp)', 'fld $0, $1', 'funct3=001 imm[5] rd imm[4:3|8:6] op=10', WIDE_STACK),
+  'c.fsdsp': s('CSS', 'frs2, imm(sp)', 'fsd $0, $1', 'funct3=101 imm[5:3|8:6] rs2 op=10', WIDE_STACK),
   'c.j': s('CJ', 'label', 'jal zero, $0', `funct3=101 ${JUMP} op=01`, 'label within about 2 KB', true),
   'c.jal': s('CJ', 'label', 'jal ra, $0', `funct3=001 ${JUMP} op=01`, 'label within about 2 KB', true),
   'c.jr': s('CR', 'rs1', 'jalr zero, 0($0)', 'funct4=1000 rs1 rs2=00000 op=10', 'rs1 not `zero`'),
@@ -71,7 +77,7 @@ const LAYOUTS = new Map(Object.entries(SHORT).map(([name, { layout, long }]): [s
   let mask = 0, value = 0
   for (const p of parts) { mask = (mask << p.width) | (p.value === undefined ? 0 : 2 ** p.width - 1); value = (value << p.width) | (p.value ?? 0) }
   // Registers that the short form does not name.
-  const given: Partial<Operands> = /^(c\.f?lwsp|c\.f?swsp|c\.addi4spn)$/.test(name) ? { rs1: 2 } : name === 'c.addi16sp' ? { rd: 2, rs1: 2 } : /^c\.jal/.test(name) ? { rd: 1 } : {}
+  const given: Partial<Operands> = /^c\.(f?lwsp|f?swsp|fldsp|fsdsp|addi4spn)$/.test(name) ? { rs1: 2 } : name === 'c.addi16sp' ? { rd: 2, rs1: 2 } : /^c\.jal/.test(name) ? { rd: 1 } : {}
   return [name, { name, op: long.split(' ')[0], parts, mask, value, given, top: Math.max(0, ...parts.flatMap((p) => p.places ?? [])) }]
 }))
 /** Those with the most fixed bits come first, since they are special cases of others. */

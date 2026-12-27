@@ -1,7 +1,6 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
-import { formatFloat } from '../core/vfp'
-import { DYNAMIC, ROUNDING, calculate, toNumber } from './float'
+import { DYNAMIC, ROUNDING, box, calculate, formatDouble, formatSingle } from './float'
 import { decode, isShort, type Instr } from './isa'
 
 export const CODE_BASE = 0x00010000
@@ -21,7 +20,7 @@ class Fault extends Error {}
 
 export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
-interface Undo { pc: number; rd: number; old: number; oldFloat: number; fcsr: number; writes: MemWrite[]; outLen: number }
+interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; writes: MemWrite[]; outLen: number }
 const NONE: MemWrite[] = []
 
 /** The high 32 bits of the product of two unsigned numbers. */
@@ -32,12 +31,12 @@ function mulhu(a: number, b: number): number {
   return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) >>> 0
 }
 
-/** An RV32IM hart with F, C, Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
+/** An RV32IM hart with F, D, C, Zba, Zbb, Zbs and Zicond that runs one program, without privileged state. */
 export class Machine implements CoreMachine {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
-  /** f0-f31, as bits. */
-  readonly f = new Uint32Array(32)
+  /** f0-f31, as bits. Single-precision numbers have ones in the upper half. */
+  readonly f = new BigUint64Array(32)
   /** The rounding mode in bits 5 to 7, and the exception flags below. */
   fcsr = 0
   pc = 0
@@ -69,7 +68,7 @@ export class Machine implements CoreMachine {
     this.ram.set(image.data)
     this.cache = []
     this.r.fill(0)
-    this.f.fill(0)
+    this.f.fill(0n)
     this.fcsr = 0
     this.r[RA] = RETURN_ADDRESS
     this.r[SP] = STACK_TOP
@@ -154,7 +153,8 @@ export class Machine implements CoreMachine {
     return v >>> 0
   }
 
-  private write(address: number, size: number, value: number): void {
+  /** Of 8 bytes, the upper four come from `high`. */
+  private write(address: number, size: number, value: number, high = 0): void {
     this.aligned(address, size, 'Store')
     if (address < RAM_BASE || address + size > STACK_TOP) {
       const code = address >= CODE_BASE && address < CODE_BASE + CODE_SIZE
@@ -162,7 +162,7 @@ export class Machine implements CoreMachine {
     }
     const o = address - RAM_BASE
     this.writes = [{ address, old: this.ram.slice(o, o + size) }]
-    for (let k = 0; k < size; k++) this.ram[o + k] = value >>> (8 * k)
+    for (let k = 0; k < size; k++) this.ram[o + k] = (k < 4 ? value : high) >>> (8 * (k & 3))
   }
 
   private fetch(pc: number): Instr {
@@ -283,8 +283,16 @@ export class Machine implements CoreMachine {
       case 'czero.eqz': r[rd] = b ? a : 0; return
       case 'czero.nez': r[rd] = b ? 0 : a; return
       case 'fence': return
-      case 'flw': this.f[rd] = this.read((a + imm) >>> 0, 4); return
-      case 'fsw': this.write((a + imm) >>> 0, 4, this.f[i.rs2]); return
+      case 'flw': this.f[rd] = box(this.read((a + imm) >>> 0, 4)); return
+      case 'fsw': this.write((a + imm) >>> 0, 4, Number(this.f[i.rs2] & 0xffffffffn)); return
+      case 'fld': {
+        const at = (a + imm) >>> 0
+        this.aligned(at, 8, 'Load')
+        const low = this.read(at, 4)
+        this.f[rd] = (BigInt(this.read(at + 4, 4)) << 32n) | BigInt(low)
+        return
+      }
+      case 'fsd': { const v = this.f[i.rs2]; this.write((a + imm) >>> 0, 8, Number(v & 0xffffffffn), Number(v >> 32n)); return }
       case 'csrrw': case 'csrrs': case 'csrrc': case 'csrrwi': case 'csrrsi': case 'csrrci': this.control(i); return
       case 'ecall': this.service(); return
       case 'ebreak':
@@ -299,8 +307,8 @@ export class Machine implements CoreMachine {
     const { f, r } = this
     const rounding = i.rm === DYNAMIC ? this.fcsr >> 5 : i.rm ?? 0
     if (rounding >= ROUNDING.length) throw new Fault(`Illegal instruction 0x${hex(i.raw)}: it rounds with the mode in frm, and ${rounding} is not a mode`)
-    const { value, flags } = calculate(i.op, i.floats!.includes('1') ? f[i.rs1] : r[i.rs1], f[i.rs2], f[i.rs3 ?? 0], rounding)
-    if (i.floats!.includes('d')) f[i.rd] = value; else r[i.rd] = value
+    const { value, flags } = calculate(i.op, i.floats!.includes('1') ? f[i.rs1] : BigInt(r[i.rs1]), f[i.rs2], f[i.rs3 ?? 0], rounding)
+    if (i.floats!.includes('d')) f[i.rd] = value; else r[i.rd] = Number(value)
     this.fcsr |= flags
   }
 
@@ -338,7 +346,8 @@ export class Machine implements CoreMachine {
     const n = this.r[A7]
     switch (n) {
       case 1: this.output += String(a0 | 0); return
-      case 2: this.output += formatFloat(toNumber(this.f[A0]), true); return
+      case 2: this.output += formatSingle(this.f[A0]); return
+      case 3: this.output += formatDouble(this.f[A0]); return
       case 4: this.output += this.text(a0); return
       case 10: this.stopped = { kind: 'exit', message: 'Program exited.' }; return
       case 11: this.output += String.fromCharCode(a0 & 0xff); return
@@ -353,7 +362,7 @@ export class Machine implements CoreMachine {
         return
       }
       case 93: this.stopped = { kind: 'exit', message: `Program exited with code ${a0 | 0}.` }; return
-      default: throw new Fault(`a7 = ${n | 0} is not a simulator service (1 integer, 2 float, 4 string, 10 exit, 11 character, 34 hex, 35 binary, 36 unsigned, 64 write, 93 exit with code)`)
+      default: throw new Fault(`a7 = ${n | 0} is not a simulator service (1 integer, 2 float, 3 double, 4 string, 10 exit, 11 character, 34 hex, 35 binary, 36 unsigned, 64 write, 93 exit with code)`)
     }
   }
 

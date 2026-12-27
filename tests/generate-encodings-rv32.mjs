@@ -1,4 +1,4 @@
-// Regenerates fixtures/encodings-rv32.json, encodings-rv32-bits.json, encodings-rv32-c.json and encodings-rv32-f.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Regenerates fixtures/encodings-rv32.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json and encodings-rv32-d.json: [source, hex bytes from GNU as + ld], or the error from as.
 // Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs [file ...]
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -108,4 +108,16 @@ for (const m of ['fscsr', 'fsrm', 'fsflags', 'fsrmi', 'fsflagsi']) real.push(`${
 real.push('.float 1.5, -2, 1e10, 0.1, -0.0, .5, 3., 1e-45, 3.4028235e38, 1.17549435e-38', '.float inf, -inf', '.single 2.5', 'fli.s fa0, 1.0', '.option arch, +f; fmv.s fa0, fa1')
 for (const m of ['flw', 'fsw', 'c.flw', 'c.fsw', 'c.flwsp', 'c.fswsp']) for (const r of ['fa0', 'ft0', 'fs1']) for (const b of ['a1', 'sp', 't1']) real.push(...[0, 2, 4, 124, 128, 252, 256].map((n) => `.option rvc; ${m} ${r}, ${n}(${b}); ecall`))
 await generate('encodings-rv32-f.json', real, 'rv32imf_zicsr')
+
+// Double precision.
+const double = []
+for (const m of ['fadd.d', 'fsub.d', 'fmul.d', 'fdiv.d']) double.push(...modes.map((r) => `${m} fa0, fa1, fa2${r}`), `${m} f31, ft0, fs11`, `${m} fa0, a1, fa2`, `${m} fa0, fa1`)
+for (const m of ['fmadd.d', 'fmsub.d', 'fnmsub.d', 'fnmadd.d']) double.push(...modes.map((r) => `${m} fa0, fa1, fa2, fa3${r}`), `${m} ft11, ft10, ft9, ft8`, `${m} fa0, fa1, fa2, a3`, `${m} fa0, fa1, fa2`)
+for (const m of ['fsqrt.d', 'fcvt.s.d', 'fcvt.d.s', 'fcvt.w.d', 'fcvt.wu.d', 'fcvt.d.w', 'fcvt.d.wu']) for (const r of ['fa0, fa1', 'fa0, a1', 'a0, fa1', 'a0, a1']) double.push(...modes.map((x) => `${m} ${r}${x}`))
+for (const m of ['fsgnj.d', 'fsgnjn.d', 'fsgnjx.d', 'fmin.d', 'fmax.d', 'feq.d', 'flt.d', 'fle.d', 'fgt.d', 'fge.d']) for (const r of ['fa0, fa1, fa2', 'a0, fa1, fa2', 't6, ft11, fs11', 'fa0, fa1', 'fa0, fa1, fa2, rtz', 'a0, fa1, 1']) double.push(`${m} ${r}`)
+for (const m of ['fmv.d', 'fneg.d', 'fabs.d', 'fclass.d', 'fmv.x.d', 'fmv.d.x']) for (const r of ['fa0, fa1', 'fa0, a1', 'a0, fa1', 'a0, a1', 'fa0']) double.push(`${m} ${r}`)
+for (const m of ['fld', 'fsd']) double.push(...['fa0, 8(a1)', 'ft0, (sp)', 'fs11, -2048(t6)', 'fa0, 2048(a1)', 'a0, 0(a1)', 'fa0, 0(fa1)', 'fa0, x', 'fa0, x, t0; .data; .double 1; x: .double 1.5', 'fa0, x, ft0; .data; x: .double 1.5'].map((r) => `${m} ${r}`))
+double.push('.double 1.5, -2, 1e10, 0.1, -0.0, .5, 3., 5e-324, 1.7976931348623157e308, 2.2250738585072014e-308', '.double inf, -inf', '.option arch, +d; fmv.d fa0, fa1')
+for (const m of ['fld', 'fsd', 'c.fld', 'c.fsd', 'c.fldsp', 'c.fsdsp']) for (const r of ['fa0', 'ft0', 'fs1']) for (const b of ['a1', 'sp', 't1']) double.push(...[0, 4, 8, 248, 256, 504, 512].map((n) => `.option rvc; ${m} ${r}, ${n}(${b}); ecall`))
+await generate('encodings-rv32-d.json', double, 'rv32imfd_zicsr')
 rmSync(dir, { recursive: true })

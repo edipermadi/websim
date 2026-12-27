@@ -1,4 +1,4 @@
-// Differential test: random instructions of RV32IMFC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
+// Differential test: random instructions of RV32IMFDC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
 // Skipped when qemu-system-riscv32 is not installed.
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -70,18 +70,58 @@ function randomFloat(next: () => number): string {
   return `li a2, ${values[0]}\nfmv.w.x fa1, a2\nli a3, ${values[1]}\nfmv.w.x fa2, a3\nli a4, ${values[2]}\nfmv.w.x fa3, a4\nfsrmi ${n(5)}\nfsflagsi ${pick([0, 0, 0, n(32)])}\n${op}\nfrflags a1${/ fa0/.test(op) ? pick(['\nfmv.x.w a0, fa0', '\nfsw fa0, 0(a6)\nlw a0, 0(a6)', '\naddi a5, a6, 4\nfsw fa0, 0(a5)\nflw ft3, 0(a5)\nfmv.x.w a0, ft3']) : ''}\nfrcsr a5`
 }
 
+const WIDE = [0n, 1n << 63n, 0x3ff0000000000000n, 0xbff0000000000000n, 0x3fefffffffffffffn, 0x3ff0000000000001n, 0x4000000000000000n, 0x3fe0000000000000n, 0x0010000000000000n, 0x8010000000000000n, 0x000fffffffffffffn, 1n, 0x8000000000000001n, 0x7fefffffffffffffn, 0xffefffffffffffffn, 0x7ff0000000000000n, 0xfff0000000000000n, 0x7ff8000000000000n, 0xfff8000012345678n, 0x7ff0000000000001n, 0xfff4000000000000n,
+  // Around the limits of integers and of single precision.
+  0x4340000000000000n, 0x41dfffffffc00000n, 0x41dfffffffe00000n, 0x41e0000000000000n, 0xc1e0000000000000n, 0xc1e0000000100000n, 0xc1e0000000200000n, 0x41efffffffe00000n, 0x41effffffff00000n, 0x41f0000000000000n, 0xbfeffffffffffffen, 0x47efffffe0000000n, 0x47effffff0000000n, 0x47efffffefffffffn, 0x3810000000000000n, 0x380fffffffffffffn, 0x380fffffe0000000n, 0x380ffffff0000000n, 0x36a0000000000000n, 0x3690000000000000n, 0x3690000000000001n, 0x4004000000000000n, 0xc004000000000000n]
+/** The same with double precision, conversions between the two, and registers that hold the other kind of number. The operands come from memory. */
+function randomDouble(next: () => number): string {
+  const n = (k: number) => next() % k
+  const pick = <T>(xs: T[]) => xs[n(xs.length)]
+  const near = (BigInt(next()) << 32n) | BigInt(next())
+  const wide = () => (BigInt(next()) << 32n) | BigInt(next())
+  const number = (): bigint => {
+    switch (n(9)) {
+      case 0: return wide()
+      case 1: case 2: case 3: return pick(WIDE)
+      case 4: return near ^ BigInt(n(4096))
+      case 5: return near ^ (1n << 63n) ^ BigInt(n(16))
+      // Their products are close to the smallest normal number.
+      case 6: return (pick([0x1ff0n, 0x2000n, 0x2010n]) << 48n) + (wide() >> 12n)
+      // Within the range of single precision, some of them halfway between two such numbers.
+      case 7: return (BigInt(0x380 + n(0x100)) << 52n) | (pick([wide() >> 12n, BigInt(n(1 << 23)) << 28n]) & 0xfffffffffffffn)
+      default: return 0xffffffff00000000n | BigInt(pick([next(), pick(REAL)]))
+    }
+  }
+  const rm = pick(['', '', ', rne', ', rtz', ', rdn', ', rup', ', rmm'])
+  const aimed = n(6)
+  const values = aimed === 0 ? [0x3ff0000000000000n + BigInt(n(4)), 0x0010000000000000n - BigInt(n(4)), pick([0n, 1n << 63n, 1n])] : aimed === 1 ? [0x4340000000000000n + BigInt(n(64)), pick([0x3ff0000000000000n, 0xbff0000000000000n, 0x4008000000000000n]), 0n] : [number(), number(), number()]
+  if (aimed === 1 && n(2)) values[0] = pick([0x3fe0000000000000n, 0x3ff8000000000000n, 0x4004000000000000n, 0x400c000000000000n, 0x4012000000000000n]) + (BigInt(n(2)) << 63n)
+  const three = (names: string[], p: string, mode = rm) => names.map((m) => `${m}.${p} fa0, fa1, fa2${mode}`)
+  const four = (p: string) => ['fmadd', 'fmsub', 'fnmsub', 'fnmadd'].map((m) => `${m}.${p} fa0, fa1, fa2, fa3${rm}`)
+  const op = aimed === 0 ? pick([`fmul.d fa0, fa1, fa2${rm}`, `fmadd.d fa0, fa1, fa2, fa3${rm}`, `fnmadd.d fa0, fa1, fa2, fa3${rm}`]) : aimed === 1 ? pick([`fadd.d fa0, fa1, fa2${rm}`, `fsub.d fa0, fa1, fa2${rm}`, `fcvt.w.d a0, fa1${rm}`, `fcvt.wu.d a0, fa1${rm}`]) : pick([
+    ...three(['fadd', 'fsub', 'fmul', 'fmul', 'fdiv', 'fdiv'], 'd'), ...four('d'), ...four('d'), `fsqrt.d fa0, fa1${rm}`, `fsqrt.d fa0, fa1${rm}`,
+    ...three(['fsgnj', 'fsgnjn', 'fsgnjx', 'fmin', 'fmax'], 'd', ''), ...['feq', 'flt', 'fle'].map((m) => `${m}.d a0, fa1, fa2`), 'fclass.d a0, fa1',
+    ...Array<string>(5).fill(`fcvt.s.d fa0, fa1${rm}`), 'fcvt.d.s fa0, fa1', 'fcvt.d.s fa0, fa1', `fcvt.w.d a0, fa1${rm}`, `fcvt.wu.d a0, fa1${rm}`, 'fcvt.d.w fa0, a2', 'fcvt.d.wu fa0, a2',
+    // Single precision, whose operands may be doubles.
+    pick(three(['fadd', 'fmul', 'fdiv'], 's')), pick(four('s')), pick(three(['fsgnj', 'fsgnjn', 'fsgnjx', 'fmin', 'fmax'], 's', '')), pick(['fclass.s a0, fa1', 'feq.s a0, fa1, fa2', `fcvt.w.s a0, fa1${rm}`]), 'fmv.x.w a0, fa1', 'fmv.w.x fa0, a2', 'fsw fa1, 0(a6)\nflw fa0, 0(a6)',
+  ])
+  const load = values.map((v, k) => `li a2, ${v & 0xffffffffn}\nsw a2, 0(a6)\nli a3, ${v >> 32n}\nsw a3, 4(a6)\nfld fa${k + 1}, 0(a6)`).join('\n')
+  const store = / fa0/.test(op) ? pick(['fsd fa0, 0(a6)', 'fsd fa0, 0(a6)\nfld ft3, 0(a6)\nfsd ft3, 0(a6)', 'addi sp, a6, -64\nfsd fa0, 64(sp)\nfld fs1, 64(sp)\nfsd fs1, 0(a6)']) : ''
+  return `${load}\nfsrmi ${n(5)}\nfsflagsi ${pick([0, 0, 0, n(32)])}\n${op}\nfrflags a1\n${store}\nfrcsr a5`
+}
+
 function buildSource(seed: number, how: string): { source: string; blocks: string[] } {
   const next = rng(seed)
   const special = [0, 1, 2, 31, 32, 33, 0x7fffffff, 0x80000000, 0xffffffff, 0xfffffffe, 0xff, 0x8000]
   const value = () => (next() % 3 === 0 ? special[next() % special.length] : next() >>> next() % 28)
   // QEMU recognises these three only within one page of memory.
   const host = ['.option push', '.option norvc', '.balign 16', 'slli zero, zero, 31', 'ebreak', 'srai zero, zero, 7', '.option pop']
-  const real = how.includes('floating')
+  const random = how.includes('double') ? randomDouble : how.includes('floating') ? randomFloat : randomInstruction
   // The third instruction makes room for turning on floating point, which QEMU needs.
   const lines = ['_start: nop', 'lui t0, 2', 'nop', /^with /.test(how) ? '.option rvc' : '', 'li s2, 0x20000100', 'li a6, 0x20000040']
   const blocks: string[] = []
   for (let b = 0; b < BLOCKS; b++) {
-    const ins = real ? randomFloat(next) : randomInstruction(next)
+    const ins = random(next)
     blocks.push(ins)
     lines.push('li t0, 0x89abcdef', 'sw t0, 0(a6)', 'li t0, 0x71625344', 'sw t0, 4(a6)')
     for (let k = 0; k < 6; k++) lines.push(`li a${k}, ${value()}`)
@@ -97,7 +137,7 @@ function buildSource(seed: number, how: string): { source: string; blocks: strin
 }
 
 describe.skipIf(!hasQemu)('RV32 execution matches QEMU', () => {
-  it.concurrent.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((seed) => [seed, `${seed > 5 && seed < 12 ? 'with' : 'without'} compressed instructions${seed > 9 ? ', floating point' : ''}`] as const))('random program %i, %s', async (seed, how) => {
+  it.concurrent.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map((seed) => [seed, `${(seed > 5 && seed < 12) || seed > 16 ? 'with' : 'without'} compressed instructions${seed > 13 ? ', double precision' : seed > 9 ? ', floating point' : ''}`] as const))('random program %i, %s', async (seed, how) => {
     const { source, blocks } = buildSource(seed, how)
     const { program, errors } = assemble(source)
     expect(errors).toEqual([])
