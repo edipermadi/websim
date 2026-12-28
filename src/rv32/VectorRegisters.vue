@@ -28,7 +28,7 @@ const regs = computed(() => {
 const state = computed(() => {
   void tick.value
   const { settings } = machine
-  return { text: settings.vtype >= VILL ? 'No type yet: vsetvli sets it' : explainSettings(settings), vl: settings.vl, vstart: settings.vstart }
+  return { text: settings.vtype >= VILL ? 'No type yet: vsetvli sets it' : explainSettings(settings), vl: settings.vl, vstart: settings.vstart, saturated: (machine.vcsr & 1) === 1 }
 })
 </script>
 
@@ -41,6 +41,7 @@ const state = computed(() => {
   </div>
   <div class="flags">
     <span class="flag" title="How many elements the next instructions work on">vl<b>{{ state.vl }}</b></span>
+    <span v-if="state.saturated" class="flag" title="A number did not fit and was cut off">vxsat<b>1</b></span>
     <span v-if="state.vstart" class="flag" title="The first element that the next instruction works on">vstart<b>{{ state.vstart }}</b></span>
     <span class="state" title="Element 0 is on the left">{{ state.text }}</span>
     <select v-model="view" class="mini" aria-label="Element type"><option v-for="(title, k) in VIEWS" :key="k" :value="k">{{ title }}</option></select>

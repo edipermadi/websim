@@ -182,5 +182,15 @@ for (const m of ['vmandn', 'vmand', 'vmor', 'vmxor', 'vmorn', 'vmnand', 'vmnor',
 for (const m of ['vcpop.m', 'vfirst.m', 'vmsbf.m', 'vmsof.m', 'vmsif.m', 'viota.m', 'vmmv.m', 'vmnot.m', 'vmclr.m', 'vmset.m']) vector.push(...['v1, v2', 'a0, v2', 't6, v31, v0.t', 'v31, v30, v0.t', 'v1', 'a0', 'v1, v2, v3'].map((r) => `${m} ${r}`))
 for (const m of ['sum', 'and', 'or', 'xor', 'minu', 'min', 'maxu', 'max']) vector.push(...['v1, v2, v3', 'v31, v30, v29, v0.t', 'v1, v2, a0', 'v1, v2'].map((r) => `vred${m}.vs ${r}`))
 vector.push(...['v1, v2, v3', 'v31, v30, v29', 'v1, v2, v0', 'v1, v2, v3, v0.t', 'v1, v2'].map((r) => `vcompress.vm ${r}`))
+for (const m of ['vwadd', 'vwaddu', 'vwsub', 'vwsubu', 'vwmul', 'vwmulu', 'vwmulsu', 'vnsrl', 'vnsra', 'vnclip', 'vnclipu', 'vsadd', 'vsaddu', 'vssub', 'vssubu', 'vaadd', 'vaaddu', 'vasub', 'vasubu', 'vsmul', 'vssrl', 'vssra']) for (const kind of ['vv', 'vx', 'vi', 'wv', 'wx', 'wi']) vector.push(...['v2, v4, v6', 'v30, v28, v26, v0.t', 'v2, v4, a0', 'v2, v4, x31, v0.t', 'v2, v4, 5', 'v2, v4, -16', 'v2, v4, 31, v0.t', 'v2, v4, 32', 'v2, v4'].map((r) => `${m}.${kind} ${r}`))
+for (const m of ['vwmacc', 'vwmaccu', 'vwmaccsu', 'vwmaccus']) for (const kind of ['vv', 'vx']) vector.push(...['v2, v4, v6', 'v2, a0, v6', 'v30, x31, v28, v0.t', 'v30, v28, v26, v0.t', 'v2, v4, a0'].map((r) => `${m}.${kind} ${r}`))
+for (const m of ['vwredsum', 'vwredsumu']) vector.push(...['v1, v2, v3', 'v31, v30, v29, v0.t', 'v1, v2, a0'].map((r) => `${m}.vs ${r}`))
+for (const m of ['vwcvt.x.x.v', 'vwcvtu.x.x.v', 'vncvt.x.x.w']) vector.push(...['v2, v4', 'v2, v4, v0.t', 'v2', 'v2, v4, v6'].map((r) => `${m} ${r}`))
+for (let n = 1; n <= 9; n++) for (const bits of [8, 16, 32, 64]) {
+  for (const m of [`vlseg${n}e${bits}`, `vlseg${n}e${bits}ff`, `vsseg${n}e${bits}`]) vector.push(...['v1, (a0)', 'v20, (t6), v0.t', 'v1, a0', 'v1, 0(a0)'].map((r) => `${m}.v ${r}`))
+  for (const m of [`vlsseg${n}e${bits}`, `vssseg${n}e${bits}`]) vector.push(...['v1, (a0), a1', 'v20, (t6), zero, v0.t', 'v1, (a0)'].map((r) => `${m}.v ${r}`))
+  for (const m of [`vluxseg${n}ei${bits}`, `vloxseg${n}ei${bits}`, `vsuxseg${n}ei${bits}`, `vsoxseg${n}ei${bits}`]) vector.push(...['v1, (a0), v16', 'v20, (t6), v8, v0.t', 'v1, (a0), a1'].map((r) => `${m}.v ${r}`))
+}
+vector.push('csrr a0, vxrm', 'csrwi vxrm, 2', 'csrr a0, vxsat', 'csrwi vxsat, 0', 'csrr a0, vcsr', 'csrw vcsr, a1')
 await generate('encodings-rv32-v.json', vector, 'rv32imv_zicsr')
 rmSync(dir, { recursive: true })

@@ -16,6 +16,8 @@ export interface Hart {
   readonly r: Uint32Array
   readonly v: Uint8Array
   settings: Settings
+  /** Bit 0 is set if a result was cut off, and bits 1 and 2 choose how to round. */
+  vcsr: number
   /** Elements have up to 64 bits. */
   loadElement(address: number, size: number): bigint
   storeElement(address: number, size: number, value: bigint): void
@@ -60,6 +62,34 @@ const COMPARE: Record<string, (a: bigint, b: bigint, bits: number) => boolean> =
   vmseq: (a, b) => a === b, vmsne: (a, b) => a !== b, vmsltu: (a, b) => a < b, vmsleu: (a, b) => a <= b, vmsgtu: (a, b) => a > b,
   vmslt: (a, b, n) => signed(a, n) < signed(b, n), vmsle: (a, b, n) => signed(a, n) <= signed(b, n), vmsgt: (a, b, n) => signed(a, n) > signed(b, n),
 }
+/** Calculations whose result has twice the width: whether vs2 and the other operand have a sign, and the calculation with d, the old element. */
+const plus = (_: bigint, a: bigint, b: bigint) => a + b, minus = (_: bigint, a: bigint, b: bigint) => a - b, times = (_: bigint, a: bigint, b: bigint) => a * b, also = (d: bigint, a: bigint, b: bigint) => d + a * b
+const WIDEN: Record<string, [a: boolean, b: boolean, f: (d: bigint, a: bigint, b: bigint) => bigint]> = {
+  vwaddu: [false, false, plus], vwadd: [true, true, plus], vwsubu: [false, false, minus], vwsub: [true, true, minus],
+  vwmulu: [false, false, times], vwmulsu: [true, false, times], vwmul: [true, true, times],
+  vwmaccu: [false, false, also], vwmacc: [true, true, also], vwmaccsu: [false, true, also], vwmaccus: [true, false, also],
+}
+/** Divides by a power of two and rounds: 0 to nearest, with halves up; 1 with halves to even; 2 down; 3 to odd. */
+export function roundShift(v: bigint, by: bigint, mode: number): bigint {
+  const down = v >> by, lost = v - (down << by)
+  if (!lost) return down
+  const half = 1n << (by - 1n)
+  return mode === 0 ? (lost >= half ? down + 1n : down) : mode === 1 ? (lost > half || (lost === half && down & 1n) ? down + 1n : down) : mode === 2 ? down : down | 1n
+}
+interface Fixed { round(v: bigint, by: bigint): bigint; /** Cuts to what fits, with or without a sign. */ clip(v: bigint, sign: boolean): bigint }
+/** Fixed point. The last four have a source of twice the width, whose number of bits they get. */
+const FIXED: Record<string, (a: bigint, b: bigint, bits: number, by: Fixed) => bigint> = {
+  vsaddu: (a, b, _, f) => f.clip(a + b, false), vssubu: (a, b, _, f) => f.clip(a - b, false),
+  vsadd: (a, b, n, f) => f.clip(signed(a, n) + signed(b, n), true), vssub: (a, b, n, f) => f.clip(signed(a, n) - signed(b, n), true),
+  vaaddu: (a, b, _, f) => f.round(a + b, 1n), vasubu: (a, b, _, f) => f.round(a - b, 1n),
+  vaadd: (a, b, n, f) => f.round(signed(a, n) + signed(b, n), 1n), vasub: (a, b, n, f) => f.round(signed(a, n) - signed(b, n), 1n),
+  vsmul: (a, b, n, f) => f.clip(f.round(signed(a, n) * signed(b, n), BigInt(n - 1)), true),
+  vssrl: (a, b, n, f) => f.round(a, b & BigInt(n - 1)), vssra: (a, b, n, f) => f.round(signed(a, n), b & BigInt(n - 1)),
+  vnsrl: (a, b, n) => a >> (b & BigInt(n - 1)), vnsra: (a, b, n) => signed(a, n) >> (b & BigInt(n - 1)),
+  vnclipu: (a, b, n, f) => f.clip(f.round(a, b & BigInt(n - 1)), false), vnclip: (a, b, n, f) => f.clip(f.round(signed(a, n), b & BigInt(n - 1)), true),
+}
+const isNarrowing = (name: string) => /^vn(sr|cl)/.test(name)
+
 /** With a carry, which is 0 or 1. The last two give the carry out of an element. */
 const CARRY: Record<string, (a: bigint, b: bigint, c: bigint, bits: number) => bigint> = {
   vadc: (a, b, c) => a + b + c, vsbc: (a, b, c) => a - b - c, vmerge: (a, b, c) => (c ? b : a),
@@ -101,8 +131,8 @@ export function changedBy(i: Instr, vtype: number): [first: number, count: numbe
   if (!d || !d.operands.includes('vd')) return [0, 0]
   const whole = d.memory?.how === 'whole' ? d.memory.registers : Number(/^vmv(\d)r/.exec(i.op)?.[1] ?? 0)
   const { memory } = d, lmul = vtype >= VILL ? 1 : lmulOf(vtype)
-  const count = whole || (memory && memory.how !== 'index' ? lmul * memory.bits / sewOf(vtype & 63) : lmul)
-  return [i.rd, Math.min(32 - i.rd, Math.max(1, count))]
+  const count = whole || (memory && memory.how !== 'index' ? lmul * memory.bits / sewOf(vtype & 63) : lmul) * (memory?.fields ?? (WIDEN[i.op.slice(0, i.op.indexOf('.'))] ? 2 : 1))
+  return [i.rd, Math.min(32 - i.rd, Math.max(memory?.fields ?? 1, Math.ceil(count)))]
 }
 
 /** Carries out an instruction of the V extension. If a load or store fails in the middle, vstart tells where, and what came before stays done. */
@@ -133,26 +163,36 @@ export function executeVector(i: Instr, hart: Hart): void {
   const done = () => { if (hart.settings.vstart) hart.settings = { ...hart.settings, vstart: 0 } }
 
   if (memory) {
-    const { how, store, bits, registers } = memory
+    const { how, store, bits, registers, fields } = memory
     const indexed = how === 'index', eew = indexed ? sew : bits, size = eew / 8
     const count = whole ? registers : how === 'mask' ? 1 : indexed ? lmul : (lmul * bits) / sew
     const indices = (lmul * bits) / sew
     if (count > 8 || count < 1 / 8 || (indexed && (indices > 8 || indices < 1 / 8))) throw refuse(`elements of ${bits} bits would need a group of ${indexed ? indices : count} registers. Groups have 1/8 to 8`)
     if (indexed && bits === 64) throw refuse('offsets of 64 bits exist only in RV64')
     group(i.rd, count, store ? 'the source' : 'the destination')
+    // Each field has a register or group of its own, one after the other.
+    const apiece = Math.max(1, count), all = fields * apiece
+    if (count * fields > 8) throw refuse(`${fields} groups of ${count} registers are too many. All fields together have at most 8`)
+    if (i.rd + all > 32) throw refuse(`the ${fields} fields need v${i.rd} and ${all - 1} more registers, and v31 is the last one`)
     if (store) free(i.rd); else keepMask()
     if (indexed) { group(i.rs2, indices, 'the list of offsets'); free(i.rs2)
-      if (!store) apart(i.rs2, indices, bits, i.rd, count, sew)
-      else if (bits !== sew && i.rs2 < i.rd + Math.max(1, count) && i.rd < i.rs2 + Math.max(1, indices)) throw refuse(`v${i.rd} and v${i.rs2} are parts of overlapping groups, whose elements have different widths`)
+      const shared = i.rs2 < i.rd + all && i.rd < i.rs2 + Math.max(1, indices)
+      if (!store && fields === 1) apart(i.rs2, indices, bits, i.rd, count, sew)
+      else if (!store && shared) throw refuse(`the result cannot go to v${i.rd}, since it would overwrite the offsets at v${i.rs2}`)
+      else if (store && shared && bits !== sew) throw refuse(`v${i.rd} and v${i.rs2} are parts of overlapping groups, whose elements have different widths`)
     }
     const length = whole ? (registers * VLEN) / eew : how === 'mask' ? Math.ceil(vl / 8) : vl
-    const base = r[i.rs1], step = how === 'stride' ? r[i.rs2] | 0 : size
+    const base = r[i.rs1], step = how === 'stride' ? r[i.rs2] | 0 : size * fields
     for (let k = vstart; k < length; k++) {
       if (!active(k)) continue
       const address = (base + (indexed ? Number(element(v, i.rs2, k, bits / 8)) : k * step)) >>> 0
       try {
-        if (store) hart.storeElement(address, size, element(v, i.rd, k, size))
-        else setElement(v, i.rd, k, size, hart.loadElement(address, size))
+        const at = (f: number) => (address + f * size) >>> 0
+        if (how === 'first') Array.from({ length: fields }, (_, f) => hart.loadElement(at(f), size)).forEach((x, f) => setElement(v, i.rd + f * apiece, k, size, x))
+        else for (let f = 0; f < fields; f++) {
+          if (store) hart.storeElement(at(f), size, element(v, i.rd + f * apiece, k, size))
+          else setElement(v, i.rd + f * apiece, k, size, hart.loadElement(at(f), size))
+        }
       } catch (e) {
         if (!hart.isTrap(e)) throw e
         // Such a load ends early, unless even the first element fails.
@@ -178,7 +218,7 @@ export function executeVector(i: Instr, hart: Hart): void {
 
   const maskOnly = /\.(mm|m)$/.test(i.op)
   // Results that depend on all elements cannot go on from the middle.
-  if (vstart && (/^vred|^vcompress|^v(cpop|first|iota|ms[bio]f)\./.test(i.op))) throw refuse(`it cannot begin at element ${vstart}, which vstart asks for`)
+  if (vstart && (/^vw?red|^vcompress|^v(cpop|first|iota|ms[bio]f)\./.test(i.op))) throw refuse(`it cannot begin at element ${vstart}, which vstart asks for`)
   const overlaps = (from: number, count: number, to: number, size = lmul) => to < from + Math.max(1, count) && from < to + Math.max(1, size)
   /** Instructions that write elements to other places would destroy their own source. */
   const separate = (from: number, count: number, to = lmul) => { if (overlaps(from, count, i.rd, to)) throw refuse(`the result cannot go to v${i.rd}, since it would overwrite the source at v${from}`) }
@@ -204,6 +244,49 @@ export function executeVector(i: Instr, hart: Hart): void {
     return
   }
   const vector = d.operands.includes('vs1')
+  /** One register cannot be read as two widths. */
+  const sameWidth = (a: number, aCount: number, b: number, bCount: number) => { if (overlaps(a, aCount, b, bCount)) throw refuse(`v${a} and v${b} are parts of overlapping groups, whose elements have different widths`) }
+  const twice = () => {
+    if (sew === 64) throw refuse('elements of 128 bits do not exist. This works on up to 32 bits')
+    if (lmul === 8 && !name.startsWith('vwred')) throw refuse('elements of twice the width would need a group of 16 registers. Groups have 1/8 to 8')
+  }
+  if (name.startsWith('vwred')) {
+    twice()
+    group(i.rs2, lmul, 'the source')
+    free(i.rs2); free(i.rs1)
+    sameWidth(i.rs1, 1, i.rs2, lmul)
+    if (!vl) return
+    let sum = element(v, i.rs1, 0, 2 * size)
+    for (let k = 0; k < vl; k++) if (active(k)) { const x = element(v, i.rs2, k, size); sum += name === 'vwredsum' ? signed(x, sew) : x }
+    setElement(v, i.rd, 0, 2 * size, sum)
+    return
+  }
+  const widen = WIDEN[name], fixed = FIXED[name]
+  if (widen || isNarrowing(name)) {
+    twice()
+    // The wide side is the result, or vs2, or both.
+    const [signA, signB, f] = widen ?? [], wide = !widen || /\.w/.test(i.op), aBits = wide ? 2 * sew : sew, aCount = wide ? 2 * lmul : lmul, toBits = widen ? 2 * sew : sew, toCount = widen ? 2 * lmul : lmul
+    const adds = name.startsWith('vwmacc')
+    group(i.rd, toCount, 'the destination'); group(i.rs2, aCount, wide ? 'the wide source' : 'a source')
+    keepMask()
+    free(i.rs2)
+    apart(i.rs2, aCount, aBits, i.rd, toCount, toBits)
+    if (adds) sameWidth(i.rs2, lmul, i.rd, toCount)
+    if (vector) {
+      group(i.rs1, lmul, 'a source')
+      free(i.rs1)
+      apart(i.rs1, lmul, sew, i.rd, toCount, toBits)
+      if (wide) sameWidth(i.rs1, lmul, i.rs2, aCount)
+      if (adds) sameWidth(i.rs1, lmul, i.rd, toCount)
+    }
+    const b = vector ? (k: number) => element(v, i.rs1, k, size) : ((x) => () => x)(scalar()), by = fixedPoint(hart, sew)
+    for (let k = vstart; k < vl; k++) if (active(k)) {
+      const x = element(v, i.rs2, k, aBits / 8), y = b(k)
+      setElement(v, i.rd, k, toBits / 8, widen ? f!(adds ? element(v, i.rd, k, toBits / 8) : 0n, signA ? signed(x, aBits) : x, signB ? signed(y, sew) : y) : fixed(x, y, aBits, by))
+    }
+    done()
+    return
+  }
   if (COMPARE[name] || name === 'vmadc' || name === 'vmsbc') {
     // The result is a single register, and may only take the place of the first one of a source.
     for (const from of vector ? [i.rs2, i.rs1] : [i.rs2]) {
@@ -279,9 +362,21 @@ export function executeVector(i: Instr, hart: Hart): void {
   group(i.rs2, lmul, 'a source')
   free(i.rs2)
   if (CARRY[name]) { each((k) => CARRY[name](element(v, i.rs2, k, size), b(k), BigInt(bitOf(v, k)), sew)); return }
+  if (fixed) { const by = fixedPoint(hart, sew); each((k) => fixed(element(v, i.rs2, k, size), b(k), sew, by)); return }
   const three = THREE[name], two = TWO[name]
   each(three ? (k) => three(element(v, i.rd, k, size), element(v, i.rs2, k, size), b(k)) : (k) => two(element(v, i.rs2, k, size), b(k), sew))
 }
+
+/** Rounds as vxrm says, and notes in vxsat if something is cut off. */
+const fixedPoint = (hart: Hart, bits: number): Fixed => ({
+  round: (v, by) => roundShift(v, by, hart.vcsr >> 1),
+  clip(v, sign) {
+    const max = sign ? (1n << BigInt(bits - 1)) - 1n : (1n << BigInt(bits)) - 1n, min = sign ? -max - 1n : 0n
+    if (v >= min && v <= max) return v
+    hart.vcsr |= 1
+    return v > max ? max : min
+  },
+})
 
 /** Chooses the type, and how many elements the next instructions work on: as many as asked for, or as fit. */
 function set(i: Instr, d: VectorDefinition, hart: Hart): void {

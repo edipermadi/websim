@@ -10,6 +10,8 @@ export type Form = [syntax: string, sample: string, limits?: string, rename?: Re
 export interface Article {
   id: string
   names: string[]
+  /** The names to list, if there are too many. The others can still be searched for and linked to. */
+  brief?: string[]
   title: string
   on: Availability
   about: string

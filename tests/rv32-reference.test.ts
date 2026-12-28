@@ -135,7 +135,12 @@ describe('RV32 reference', () => {
     // The reference draws these three as the shifts that they are without Zbb.
     const both = ['sext.b', 'sext.h', 'zext.h']
     const seen = new Set<string>()
-    const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, KIT.drawings(lookup(op) as Article).find((d) => d.syntax.split(' ')[0] === op)!.parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
+    // For loads and stores of structures, the reference shows the forms with three fields.
+    const drawingOf = (op: string) => {
+      const x = lookup(op) as Article, like = x.brief ? op.replace(/seg\d/, 'seg3') : op
+      return KIT.drawings(like === op ? x : { ...x, forms: x.forms.map(([syntax, sample]): Article['forms'][number] => [syntax, sample]).filter(([syntax]) => syntax.startsWith(`${like} `)).map(([a, b]) => [a.replace(like, op), b.replace(like, op)]) }).find((d) => d.syntax.split(' ')[0] === op)!
+    }
+    const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, drawingOf(op).parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
     let checked = 0
     for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases, ...halfCases, ...supervisorCases, ...vectorCases] as [string, string][]) {
       if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes) || source.startsWith('.float')) continue

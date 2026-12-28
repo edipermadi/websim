@@ -15,7 +15,7 @@ export interface VectorDefinition {
   mask: number
   value: number
   /** How a load or store finds its elements, and how wide those in the instruction's name are: the data, or for indexed ones the indices. */
-  memory?: { how: 'unit' | 'stride' | 'index' | 'first' | 'mask' | 'whole'; store: boolean; bits: number; registers: number }
+  memory?: { how: 'unit' | 'stride' | 'index' | 'first' | 'mask' | 'whole'; store: boolean; bits: number; registers: number; /** How many registers or groups get the parts of each structure. */ fields: number }
 }
 
 function define(type: string, operands: string, layout: string, memory?: VectorDefinition['memory']): VectorDefinition {
@@ -44,14 +44,18 @@ add('vsetvl', define('vsetvl', 'rd, rs1, rs2', 'funct7=1000000 rs2 rs1 funct3=11
 const WIDTHS = [[8, '000'], [16, '101'], [32, '110'], [64, '111']] as const
 for (const store of [false, true]) {
   const data = store ? 'vs3' : 'vd', opcode = store ? '0100111' : '0000111', kind = store ? 'VS' : 'VL', verb = store ? 'vs' : 'vl'
-  const memory = (how: NonNullable<VectorDefinition['memory']>['how'], size: number, registers = 1) => ({ how, store, bits: size, registers })
+  const memory = (how: NonNullable<VectorDefinition['memory']>['how'], size: number, registers = 1, fields = 1) => ({ how, store, bits: size, registers, fields })
   for (const [size, width] of WIDTHS) {
     const tail = `rs1 width=${width} ${data} opcode=${opcode}`
-    add(`${verb}e${size}.v`, define(kind, `${data}, (rs1), vm`, `nf=000 mew=0 mop=00 vm ${store ? 'sumop' : 'lumop'}=00000 ${tail}`, memory('unit', size)))
-    add(`${verb}se${size}.v`, define(`${kind}S`, `${data}, (rs1), rs2, vm`, `nf=000 mew=0 mop=10 vm rs2 ${tail}`, memory('stride', size)))
-    for (const [order, mop] of [['u', '01'], ['o', '11']]) add(`${verb}${order}xei${size}.v`, define(`${kind}X`, `${data}, (rs1), vs2, vm`, `nf=000 mew=0 mop=${mop} vm vs2 ${tail}`, memory('index', size)))
+    for (let n = 1; n <= 8; n++) {
+      // With more than one field, the name has seg and their number.
+      const seg = n > 1 ? `seg${n}` : '', nf = bits(n - 1, 3)
+      add(`${verb}${seg}e${size}.v`, define(kind, `${data}, (rs1), vm`, `nf=${nf} mew=0 mop=00 vm ${store ? 'sumop' : 'lumop'}=00000 ${tail}`, memory('unit', size, 1, n)))
+      add(`${verb}s${seg}e${size}.v`, define(`${kind}S`, `${data}, (rs1), rs2, vm`, `nf=${nf} mew=0 mop=10 vm rs2 ${tail}`, memory('stride', size, 1, n)))
+      for (const [order, mop] of [['u', '01'], ['o', '11']]) add(`${verb}${order}x${seg}ei${size}.v`, define(`${kind}X`, `${data}, (rs1), vs2, vm`, `nf=${nf} mew=0 mop=${mop} vm vs2 ${tail}`, memory('index', size, 1, n)))
+      if (!store) add(`vl${seg}e${size}ff.v`, define(kind, 'vd, (rs1), vm', `nf=${nf} mew=0 mop=00 vm lumop=10000 ${tail}`, memory('first', size, 1, n)))
+    }
     if (!store) {
-      add(`vle${size}ff.v`, define(kind, 'vd, (rs1), vm', `nf=000 mew=0 mop=00 vm lumop=10000 ${tail}`, memory('first', size)))
       for (const n of [1, 2, 4, 8]) add(`vl${n}re${size}.v`, define(kind, 'vd, (rs1)', `nf=${bits(n - 1, 3)} mew=0 mop=00 vm=1 lumop=01000 ${tail}`, memory('whole', size, n)))
     }
   }
@@ -62,7 +66,7 @@ for (const store of [false, true]) {
 
 // ---- calculations ----------------------------------------------------------
 /** By the ending of the name: the last operand, and funct3 for calculations and for multiplications. */
-const KINDS: Record<string, [operand: string, plain: string, multiply: string]> = { vv: ['vs1', '000', '010'], vx: ['rs1', '100', '110'], vi: ['imm', '011', ''] }
+const KINDS: Record<string, [operand: string, plain: string, multiply: string]> = { vv: ['vs1', '000', '010'], vx: ['rs1', '100', '110'], vi: ['imm', '011', ''], wv: ['vs1', '000', '010'], wx: ['rs1', '100', '110'], wi: ['imm', '011', ''] }
 const TYPES: Record<string, string> = { '000': 'OPIVV', '010': 'OPMVV', '100': 'OPIVX', '110': 'OPMVX', '011': 'OPIVI' }
 const calculation = (f6: number, vm: string, vs2: string, vs1: string, f3: string, vd = 'vd') => `funct6=${bits(f6, 6)} ${vm} ${vs2} ${vs1} funct3=${f3} ${vd} opcode=1010111`
 function family(name: string, f6: number, kinds: string, multiply = false, last = 'imm'): void {
@@ -82,6 +86,18 @@ family('vdiv', 0x21, 'vv vx', true); family('vdivu', 0x20, 'vv vx', true); famil
 for (const [name, f6] of [['vmacc', 0x2d], ['vnmsac', 0x2f], ['vmadd', 0x29], ['vnmsub', 0x2b]] as const) for (const [kind, first, f3] of [['vv', 'vs1', '010'], ['vx', 'rs1', '110']]) add(`${name}.${kind}`, define(TYPES[f3], `vd, ${first}, vs2, vm`, calculation(f6, 'vm', 'vs2', first, f3)))
 ;['zext.vf8', 'sext.vf8', 'zext.vf4', 'sext.vf4', 'zext.vf2', 'sext.vf2'].forEach((name, k) => add(`v${name}`, define('OPMVV', 'vd, vs2, vm', calculation(0x12, 'vm', 'vs2', `vs1=${bits(k + 2, 5)}`, '010'))))
 add('vid.v', define('OPMVV', 'vd, vm', calculation(0x14, 'vm', 'vs2=00000', 'vs1=10001', '010')))
+// ---- wider and narrower results --------------------------------------------
+// With w, vs2 already has elements of twice the width.
+;['vwaddu', 'vwadd', 'vwsubu', 'vwsub'].forEach((name, k) => { family(name, 0x30 + k, 'vv vx', true); family(name, 0x34 + k, 'wv wx', true) })
+family('vwmulu', 0x38, 'vv vx', true); family('vwmulsu', 0x3a, 'vv vx', true); family('vwmul', 0x3b, 'vv vx', true)
+for (const [name, f6, kinds] of [['vwmaccu', 0x3c, 'vv vx'], ['vwmacc', 0x3d, 'vv vx'], ['vwmaccus', 0x3e, 'vx'], ['vwmaccsu', 0x3f, 'vv vx']] as const) for (const kind of kinds.split(' ')) { const [first, , f3] = KINDS[kind]; add(`${name}.${kind}`, define(TYPES[f3], `vd, ${first}, vs2, vm`, calculation(f6, 'vm', 'vs2', first, f3))) }
+;['vwredsumu.vs', 'vwredsum.vs'].forEach((name, k) => add(name, define('OPIVV', 'vd, vs2, vs1, vm', calculation(0x30 + k, 'vm', 'vs2', 'vs1', '000'))))
+family('vnsrl', 0x2c, 'wv wx wi', false, 'uimm'); family('vnsra', 0x2d, 'wv wx wi', false, 'uimm')
+// ---- fixed point -----------------------------------------------------------
+family('vsaddu', 0x20, 'vv vx vi'); family('vsadd', 0x21, 'vv vx vi'); family('vssubu', 0x22, 'vv vx'); family('vssub', 0x23, 'vv vx')
+family('vaaddu', 0x08, 'vv vx', true); family('vaadd', 0x09, 'vv vx', true); family('vasubu', 0x0a, 'vv vx', true); family('vasub', 0x0b, 'vv vx', true)
+family('vsmul', 0x27, 'vv vx'); family('vssrl', 0x2a, 'vv vx vi', false, 'uimm'); family('vssra', 0x2b, 'vv vx vi', false, 'uimm')
+family('vnclipu', 0x2e, 'wv wx wi', false, 'uimm'); family('vnclip', 0x2f, 'wv wx wi', false, 'uimm')
 // ---- copies ----------------------------------------------------------------
 for (const [end, first, f3] of [['v', 'vs1', '000'], ['x', 'rs1', '100'], ['i', 'imm', '011']]) add(`vmv.v.${end}`, define(TYPES[f3], `vd, ${first}`, calculation(0x17, 'vm=1', 'vs2=00000', first, f3)))
 add('vmv.x.s', define('OPMVV', 'rd, vs2', calculation(0x10, 'vm=1', 'vs2', 'vs1=00000', '010', 'rd')))

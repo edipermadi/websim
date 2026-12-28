@@ -1,7 +1,7 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
 import { doubleBits, singleBits } from '../core/vfp'
-import { CAUSE, DELEGABLE, EXTERNAL, FS, MIE, MPIE, MPP, MPRV, MXR, SIE, SOFTWARE, SPIE, SPP, SSTATUS, SUM, VS, S_EXTERNAL, S_INTERRUPTS, S_SOFTWARE, S_TIMER, TIMER, TSR, TVM, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isReadOnly, modeName, modeOf, permits, rulesOf, type Mode, type Rule } from './csr'
+import { CAUSE, DELEGABLE, EXTERNAL, FS, MIE, MPIE, MPP, MPRV, MXR, SIE, SOFTWARE, SPIE, SPP, SSTATUS, SUM, VS, S_EXTERNAL, S_INTERRUPTS, S_SOFTWARE, S_TIMER, TIMER, TSR, TVM, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isVectorCsr, isReadOnly, modeName, modeOf, permits, rulesOf, type Mode, type Rule } from './csr'
 import { DYNAMIC, ROUNDING, box, boxHalf, calculate, formatDouble, formatSingle } from './float'
 import { decode, isShort, type Instr } from './isa'
 import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, LIBC_THREAD, libcAddress, libcImage, libcName } from './libc'
@@ -102,7 +102,7 @@ const START: System = { mode: 3, mstatus: (1 << 13) | (1 << 9), mie: 0, mtvec: 0
 
 export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; /** Whether it uses machine or supervisor mode. */ privileged: boolean; /** Whether it uses supervisor mode. */ supervisor: boolean; /** Calls the C library, which then gets loaded too. */ libc: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
-interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; system: System; settings: Settings; vectors: Uint8Array | null; writes: MemWrite[]; outLen: number }
+interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; vcsr: number; system: System; settings: Settings; vectors: Uint8Array | null; writes: MemWrite[]; outLen: number }
 const NONE: MemWrite[] = []
 
 /** The high 32 bits of the product of two unsigned numbers. */
@@ -146,6 +146,8 @@ export class Machine implements CoreMachine, Hart {
   readonly f = new BigUint64Array(32)
   /** The rounding mode in bits 5 to 7, and the exception flags below. */
   fcsr = 0
+  /** For fixed point: bit 0 is vxsat, and bits 1 and 2 are vxrm. */
+  vcsr = 0
   /** v0-v31, one after the other, with the lowest byte first. */
   readonly v = new Uint8Array(32 * VLENB)
   /** vl, vtype and vstart. */
@@ -226,6 +228,7 @@ export class Machine implements CoreMachine, Hart {
     this.v.fill(0)
     this.settings = UNSET
     this.fcsr = 0
+    this.vcsr = 0
     this.r[RA] = this.startReturn
     if (image.libc) this.r[TP] = LIBC_THREAD
     this.r[SP] = STACK_TOP
@@ -249,7 +252,7 @@ export class Machine implements CoreMachine, Hart {
     this.stopped = null
     const { pc } = this
     this.writes = NONE
-    const undo: Undo = { pc, rd: 0, old: 0, oldFloat: this.f[0], fcsr: this.fcsr, system: this.system, settings: this.settings, vectors: null, writes: NONE, outLen: this.output.length }
+    const undo: Undo = { pc, rd: 0, old: 0, oldFloat: this.f[0], fcsr: this.fcsr, vcsr: this.vcsr, system: this.system, settings: this.settings, vectors: null, writes: NONE, outLen: this.output.length }
     try {
       if (this.system.mie && this.interrupt(pc)) { this.lastWrites = NONE; this.commit(undo); return true }
       const i = this.fetch(pc)
@@ -317,6 +320,7 @@ export class Machine implements CoreMachine, Hart {
     if (u.rd) this.r[u.rd] = u.old
     this.f[u.rd] = u.oldFloat
     this.fcsr = u.fcsr
+    this.vcsr = u.vcsr
     this.system = u.system
     this.settings = u.settings
     // It is at the register that the instruction names as its destination.
@@ -488,6 +492,9 @@ export class Machine implements CoreMachine, Hart {
       case 2: return this.fcsr >> 5
       case 3: return this.fcsr
       case CSRS.vstart: return this.settings.vstart
+      case CSRS.vxsat: return this.vcsr & 1
+      case CSRS.vxrm: return this.vcsr >> 1
+      case CSRS.vcsr: return this.vcsr
       case CSRS.vl: return this.settings.vl
       case CSRS.vtype: return this.settings.vtype
       case CSRS.vlenb: return VLENB
@@ -544,6 +551,9 @@ export class Machine implements CoreMachine, Hart {
       case 2: this.fcsr = (this.fcsr & 31) | ((v & 7) << 5); break
       case 3: this.fcsr = v & 255; break
       case CSRS.vstart: this.settings = { ...this.settings, vstart: v & (VLEN - 1) }; this.markVector(); return
+      case CSRS.vxsat: this.vcsr = (this.vcsr & 6) | (v & 1); this.markVector(); return
+      case CSRS.vxrm: this.vcsr = (this.vcsr & 1) | ((v & 3) << 1); this.markVector(); return
+      case CSRS.vcsr: this.vcsr = v & 7; this.markVector(); return
       case CSRS.mstatus: {
         // There is no mode 2.
         const mode = v & MPP
@@ -1002,9 +1012,9 @@ export class Machine implements CoreMachine, Hart {
     const old = this.csr(n)
     if (old === null) throw this.illegal(i, `the simulator has no control and status register 0x${hex(n, 3)}`)
     if (n <= 3) this.checkFloat(i)
-    if (n === CSRS.vstart || (n >= CSRS.vl && n <= CSRS.vlenb)) this.checkVector(i)
+    if (isVectorCsr(n)) this.checkVector(i)
     // The registers of user mode for counting come one after the other, as do the bits that allow them.
-    if (mode < 3 && n >= CSRS.cycle && n < CSRS.mvendorid && !(n >= CSRS.vl && n <= CSRS.vlenb)) for (const [name, allowed] of [['mcounteren', mcounteren], ...(mode ? [] : [['scounteren', scounteren]])] as [string, number][]) if (!(allowed & (1 << (n & 3)))) throw this.illegal(i, `${name} does not allow ${modeName(mode)} mode to read this counter`)
+    if (mode < 3 && n >= CSRS.cycle && n < CSRS.mvendorid && !isVectorCsr(n)) for (const [name, allowed] of [['mcounteren', mcounteren], ...(mode ? [] : [['scounteren', scounteren]])] as [string, number][]) if (!(allowed & (1 << (n & 3)))) throw this.illegal(i, `${name} does not allow ${modeName(mode)} mode to read this counter`)
     if (n === CSRS.satp && mode === 1 && mstatus & TVM) throw this.illegal(i, 'TVM in mstatus forbids supervisor mode to use satp')
     // Setting or clearing nothing is only reading.
     if (/^csrrw/.test(op) || i.rs1) {

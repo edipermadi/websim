@@ -36,6 +36,7 @@ const ALIASES: Record<string, string> = {
   frcsr: 'csrrs $0, fcsr, zero', frrm: 'csrrs $0, frm, zero', frflags: 'csrrs $0, fflags, zero',
   rdcycle: 'csrrs $0, cycle, zero', rdcycleh: 'csrrs $0, cycleh, zero', rdtime: 'csrrs $0, time, zero', rdtimeh: 'csrrs $0, timeh, zero', rdinstret: 'csrrs $0, instret, zero', rdinstreth: 'csrrs $0, instreth, zero',
   'vneg.v': 'vrsub.vx $0, $1, zero', 'vnot.v': 'vxor.vi $0, $1, -1', 'vl1r.v': 'vl1re8.v $0, $1', 'vl2r.v': 'vl2re8.v $0, $1', 'vl4r.v': 'vl4re8.v $0, $1', 'vl8r.v': 'vl8re8.v $0, $1',
+  'vwcvt.x.x.v': 'vwadd.vx $0, $1, zero', 'vwcvtu.x.x.v': 'vwaddu.vx $0, $1, zero', 'vncvt.x.x.w': 'vnsrl.wx $0, $1, zero',
   'vmmv.m': 'vmand.mm $0, $1, $1', 'vmnot.m': 'vmnand.mm $0, $1, $1', 'vmclr.m': 'vmxor.mm $0, $0, $0', 'vmset.m': 'vmxnor.mm $0, $0, $0',
   'vmsgt.vv': 'vmslt.vv $0, $2, $1', 'vmsgtu.vv': 'vmsltu.vv $0, $2, $1', 'vmsge.vv': 'vmsle.vv $0, $2, $1', 'vmsgeu.vv': 'vmsleu.vv $0, $2, $1',
 }
@@ -362,7 +363,7 @@ export function assemble(source: string, short?: boolean, library = true): { pro
       if (op in ALIASES) {
         const n = ALIAS_COUNT.get(op)!
         // These may also have a mask at the end.
-        const mask = /^v(neg|not)\.v$|^vmsg.*\.vv$/.test(op) && args.length === n + 1 ? args.slice(n) : []
+        const mask = /^v(neg|not)\.v$|^v[wn]cvt|^vmsg.*\.vv$/.test(op) && args.length === n + 1 ? args.slice(n) : []
         if (!mask.length) count(n, (op.startsWith('vl') ? 'vd, (rs1)' : op.startsWith('v') ? ['', 'vd', 'vd, vs', 'vd, vs2, vs1[, v0.t]'][n] : SHORT[op]?.syntax) ?? ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
         const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
         return instruction(name, !operands ? [] : [...operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), ...mask], size)

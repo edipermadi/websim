@@ -4,8 +4,8 @@ import { explainCause, explainRules, explainStatus, explainTimer, explainWaiting
 import { examples } from '../src/rv32/examples'
 import { ISA } from '../src/rv32/isa'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/rv32/machine'
-import { GROUPS, SERVICES } from '../src/rv32/reference'
-import { elementsOf } from '../src/rv32/vector'
+import { GROUPS, vectorNames, SERVICES } from '../src/rv32/reference'
+import { elementsOf, roundShift } from '../src/rv32/vector'
 import { speedOf } from './speed'
 
 function load(source: string): Machine {
@@ -53,6 +53,24 @@ describe('RV32 machine', () => {
       while (m.undo()) expect(state()).toBe(states.pop())
       expect(states.length).toBe(0)
     })
+    it('goes back over wide results, structures and limits', () => {
+      const m = load('la a0, x\nvsetvli t0, zero, e8, m2, ta, ma\nvlseg3e8.v v4, (a0)\nvlseg2e8ff.v v10, (a0)\nvwmulu.vv v12, v4, v6\nvwredsumu.vs v1, v4, v0\nvnclipu.wi v16, v12, 2\nvsaddu.vv v18, v16, v16\ncsrwi vxrm, 2\nvssrl.vi v18, v18, 1\nvsseg4e8.v v4, (a0)\nret\n.data\nx: .byte 200, 201, 202, 203, 204, 205\n.space 140')
+      const states: string[] = []
+      const state = () => JSON.stringify([m.pc, [...m.r], [...m.v], m.settings, m.vcsr, m.system.mstatus, [...m.ram.subarray(0, 160)]])
+      do states.push(state()); while (m.step())
+      expect([m.stopped?.kind, m.vcsr]).toEqual(['exit', 5])
+      while (m.undo()) expect(state()).toBe(states.pop())
+      expect(states.length).toBe(0)
+    })
+    it('rounds in four ways', () => {
+      expect([0, 1, 2, 3].map((mode) => [-3n, -2n, -1n, 1n, 2n, 3n, 5n, 6n].map((v) => Number(roundShift(v, 2n, mode))).join(' '))).toEqual(['-1 0 0 0 1 1 1 2', '-1 0 0 0 0 1 1 2', '-1 -1 -1 0 0 0 1 1', '-1 -1 -1 1 1 1 1 1'])
+    })
+    it('stops in the middle of a structure, and can go on', () => {
+      const m = run('la t0, trap\ncsrw mtvec, t0\nvsetivli zero, 4, e8, m1, ta, ma\naddi a0, sp, -7\nvlseg3e8.v v1, (a0)\n.balign 4\ntrap: csrr a1, vstart\ncsrr a2, mtval\nret')
+      expect([m.r[11], m.r[12]]).toEqual([2, STACK_TOP])
+      const n = run('vsetivli zero, 4, e8, m1, ta, ma\naddi a0, sp, -7\nvlseg3e8ff.v v1, (a0)\nret')
+      expect([n.stopped?.kind, n.settings.vl]).toEqual(['exit', 2])
+    })
     it('stores several elements in one step, and shows where', () => {
       const m = load(`${type}vse32.v v1, (sp)`)
       m.step(); m.r[2] -= 32; m.step()
@@ -92,6 +110,12 @@ describe('RV32 machine', () => {
       expect(why(`${type}vadc.vvm v0, v1, v2, v0`)).toMatch(/v0 holds the mask, so the result cannot go there/)
       expect(why(`${type}vadc.vvm v1, v0, v2, v0`)).toMatch(/v0 holds the mask, so it cannot be a source/)
       expect(why('vsetvli a0, zero, e8, m4, ta, ma\nvmseq.vv v5, v4, v8')).toMatch(/the mask cannot go to v5, which is inside the group of the source at v4/)
+      expect(why('vsetvli a0, zero, e64, m1, ta, ma\nvwadd.vv v2, v4, v5')).toMatch(/elements of 128 bits do not exist/)
+      expect(why('vsetvli a0, zero, e8, m8, ta, ma\nvwadd.vv v0, v8, v16')).toMatch(/would need a group of 16 registers/)
+      expect(why(`${type}vwadd.vv v2, v2, v5`)).toMatch(/v2 and v2 are parts of overlapping groups/)
+      expect(why('vsetvli a0, zero, e8, m4, ta, ma\nvlseg3e8.v v0, (sp)')).toMatch(/3 groups of 4 registers are too many/)
+      expect(why(`${type}vlseg3e32.v v30, (sp)`)).toMatch(/v31 is the last one/)
+      expect(why('li t0, 0x600\ncsrc mstatus, t0\ncsrr a0, vxrm')).toMatch(/vectors are off/)
       expect(why(`${type}csrwi vstart, 1\nvredsum.vs v1, v2, v3`)).toMatch(/cannot begin at element 1/)
     })
     it('lets user mode read vl, and notes changes in mstatus', () => {
@@ -400,7 +424,7 @@ describe('RV32 machine', () => {
     expect(error('sc.w a0, (a1)')).toMatch(/sc.w needs 3 operands: sc.w rd, rs2, \(rs1\)/)
   })
   it('describes every instruction', () => {
-    const names = new Set(GROUPS.flatMap((g) => Object.keys(g.entries)).flatMap((k) => (k.startsWith('v') ? k.split(', ') : [k])))
+    const names = new Set(GROUPS.flatMap((g) => Object.keys(g.entries)).flatMap((k) => (k.startsWith('v') ? vectorNames(k) : [k])))
     for (const op of ISA.keys()) expect(names.has(op), op).toBe(true)
   })
   it('runs fast enough for interactive use', () => {

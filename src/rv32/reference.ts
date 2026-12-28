@@ -123,6 +123,17 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'vslideup.vx, vslideup.vi': 'Move elements to higher places', 'vslidedown.vx, vslidedown.vi': 'Move elements to lower places', 'vslide1up.vx': 'Move elements up by one, and insert a number at the start', 'vslide1down.vx': 'Move elements down by one, and insert a number at the end',
     'vrgather.vv, vrgather.vx, vrgather.vi, vrgatherei16.vv': 'Take elements from any place of a vector', 'vcompress.vm': 'Put the chosen elements next to each other',
   } },
+  { title: 'Vectors (V): wide, rounded and packed numbers', entries: {
+    'vwadd.vv, vwadd.vx, vwaddu.vv, vwaddu.vx': 'Add, with a result of twice the width', 'vwsub.vv, vwsub.vx, vwsubu.vv, vwsubu.vx': 'Subtract, with a result of twice the width',
+    'vwadd.wv, vwadd.wx, vwaddu.wv, vwaddu.wx': 'Add narrow elements to wide ones', 'vwsub.wv, vwsub.wx, vwsubu.wv, vwsubu.wx': 'Subtract narrow elements from wide ones',
+    'vwmul.vv, vwmul.vx, vwmulu.vv, vwmulu.vx, vwmulsu.vv, vwmulsu.vx': 'Multiply, with a result of twice the width', 'vwmacc.vv, vwmacc.vx, vwmaccu.vv, vwmaccu.vx, vwmaccsu.vv, vwmaccsu.vx, vwmaccus.vx': 'Multiply, and add to a wide sum', 'vwredsum.vs, vwredsumu.vs': 'Add all elements into a wide sum',
+    'vnsrl.wv, vnsrl.wx, vnsrl.wi': 'Shift wide elements right and keep the lower half', 'vnsra.wv, vnsra.wx, vnsra.wi': 'The same, copying the sign', 'vnclip.wv, vnclip.wx, vnclip.wi': 'Shift wide elements right, round, and limit to what fits', 'vnclipu.wv, vnclipu.wx, vnclipu.wi': 'The same for unsigned numbers',
+    'vsadd.vv, vsadd.vx, vsadd.vi, vsaddu.vv, vsaddu.vx, vsaddu.vi': 'Add, and stop at the largest and smallest number', 'vssub.vv, vssub.vx, vssubu.vv, vssubu.vx': 'Subtract, and stop at the largest and smallest number',
+    'vaadd.vv, vaadd.vx, vaaddu.vv, vaaddu.vx': 'Average: add, halve and round', 'vasub.vv, vasub.vx, vasubu.vv, vasubu.vx': 'Subtract, halve and round', 'vsmul.vv, vsmul.vx': 'Multiply fractions, with rounding', 'vssrl.vv, vssrl.vx, vssrl.vi, vssra.vv, vssra.vx, vssra.vi': 'Shift right and round',
+    'vlseg2e8.v to vlseg8e64.v': 'Load structures of 2 to 8 fields, each field into its own register', 'vlseg2e8ff.v to vlseg8e64ff.v': 'The same, ending early where memory ends', 'vsseg2e8.v to vsseg8e64.v': 'Store structures from one register per field',
+    'vlsseg2e8.v to vlsseg8e64.v': 'Load structures that are rs2 bytes apart', 'vssseg2e8.v to vssseg8e64.v': 'Store structures rs2 bytes apart',
+    'vluxseg2ei8.v to vluxseg8ei64.v': 'Load structures from the offsets in a vector', 'vloxseg2ei8.v to vloxseg8ei64.v': 'The same, in order', 'vsuxseg2ei8.v to vsuxseg8ei64.v': 'Store structures at the offsets in a vector', 'vsoxseg2ei8.v to vsoxseg8ei64.v': 'The same, in order',
+  } },
   { title: 'Compressed (C)', entries: {
     'c.li': 'Load a constant from -32 to 31', 'c.lui': 'Put a constant in bits 12 to 17 and extend its sign', 'c.mv': 'Copy a register',
     'c.addi': 'Add a constant, -32 to 31', 'c.nop': 'Do nothing', 'c.addi16sp': 'Move the stack pointer by a multiple of 16', 'c.addi4spn': 'Calculate an address on the stack',
@@ -155,9 +166,15 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'beqz, bnez': 'Compare with zero and branch; also blez, bgez, bltz, bgtz', 'bgt, ble': 'blt and bge with the registers swapped; also bgtu, bleu', 'lw rd, label': 'Load from a label: auipc and lw', 'sw rs, label, t0': 'Store to a label, using t0 for the address',
     'fmv.s, fneg.s, fabs.s': 'Copy a floating-point number, change its sign, or remove it; also with .d and .h', 'fgt.s, fge.s': 'flt.s and fle.s with the registers swapped; also with .d and .h', 'csrr, csrw': 'Read or write a control and status register; also csrs, csrc', 'frflags, fsflags': 'Read or write the exception flags; also frrm, fsrm, frcsr, fscsr', 'rdcycle, rdtime': 'Read a counter; also rdinstret, and with h at the end the upper half',
     'vmmv.m, vmnot.m': 'Copy or invert a mask; also vmclr.m and vmset.m', 'vmsge.vx': 'Compare: vmslt.vx, then invert; also other comparisons that are missing, such as vmsgt.vv and vmslt.vi',
+    'vwcvt.x.x.v, vwcvtu.x.x.v': 'Widen: vwadd.vx or vwaddu.vx with zero', 'vncvt.x.x.w': 'Make narrower: vnsrl.wx with zero',
     'vneg.v, vnot.v': 'Negate or invert all elements: vrsub.vx with zero, vxor.vi with -1', 'vl1r.v': 'Load a whole register: vl1re8.v; also vl2r.v, vl4r.v, vl8r.v',
     'sext.b, zext.b': 'Extend a byte to 32 bits, signed or unsigned; also sext.h, zext.h',
   } },
 ]
-const ALL = new Map(GROUPS.flatMap((g) => Object.entries(g.entries)).flatMap(([names, text]) => [[names, text] as const, ...(names.startsWith('v') ? names.split(', ').map((op) => [op, text] as const) : [])]))
+/** The instructions of an entry for vectors: a list, or the first and last of those for structures. */
+export function vectorNames(names: string): string[] {
+  const m = /^(\D+)2(ei?)8(ff)?\.v to /.exec(names)
+  return m ? [2, 3, 4, 5, 6, 7, 8].flatMap((n) => [8, 16, 32, 64].map((bits) => `${m[1]}${n}${m[2]}${bits}${m[3] ?? ''}.v`)) : names.split(', ')
+}
+const ALL = new Map(GROUPS.flatMap((g) => Object.entries(g.entries)).flatMap(([names, text]) => [[names, text] as const, ...(names.startsWith('v') ? vectorNames(names).map((op) => [op, text] as const) : [])]))
 export const describeOp = (op: string): string => ALL.get(op) ?? 'Not an instruction that the simulator knows'

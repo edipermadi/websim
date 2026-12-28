@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Article } from './types'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { programHash } from '../share'
 import ThemeSelect from '../components/ThemeSelect.vue'
@@ -71,6 +72,8 @@ function keys(e: KeyboardEvent) {
 route()
 onMounted(() => { addEventListener('hashchange', navigate); addEventListener('keydown', keys) })
 onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEventListener('keydown', keys) })
+/** The names above an article: all, or the main ones and the one that was asked for. */
+const namesOf = (x: Article): string[] => (x.brief ? [...new Set([...x.brief, ...x.names.filter((n) => n === current.value.toLowerCase())])] : x.names)
 </script>
 
 <template>
@@ -92,14 +95,14 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
       </section>
       <section v-for="s in found.sections" :key="s.title">
         <h2>{{ s.title }}</h2>
-        <div class="names"><template v-for="x in s.articles" :key="x.id"><a v-for="n in x.names" :key="n" :href="`#${anchor(x, n)}`" :title="x.title" :aria-current="page === x ? 'page' : undefined" @click="query = ''">{{ n }}</a></template></div>
+        <div class="names"><template v-for="x in s.articles" :key="x.id"><a v-for="n in x.brief ?? x.names" :key="n" :href="`#${anchor(x, n)}`" :title="x.title" :aria-current="page === x ? 'page' : undefined" @click="query = ''">{{ n }}</a></template></div>
       </section>
       <p v-if="!found.chapters.length && !found.sections.length && !offersDecoder" class="none">Nothing matches “{{ query }}”.</p>
     </nav>
 
     <main>
       <article v-if="article" :key="article.id">
-        <h1 ref="heading" tabindex="-1"><code v-for="n in article.names" :key="n" :class="{ chosen: article.names.length > 1 && n === current.toLowerCase() }">{{ n }}</code></h1>
+        <h1 ref="heading" tabindex="-1"><code v-for="n in namesOf(article)" :key="n" :class="{ chosen: article.names.length > 1 && n === current.toLowerCase() }">{{ n }}</code></h1>
         <p class="title">{{ article.title }}<span>{{ article.since ?? kit.availability(article) }}</span></p>
         <p class="about"><RichText :text="article.about" /></p>
 
@@ -168,7 +171,7 @@ onBeforeUnmount(() => { removeEventListener('hashchange', navigate); removeEvent
         <ul class="index"><li v-for="c in book.chapters" :key="c.id"><a :href="`#${c.id}`">{{ c.title }}</a></li></ul>
         <template v-for="s in book.sections" :key="s.title">
           <h2>{{ s.title }}</h2>
-          <dl class="listing"><template v-for="x in s.articles" :key="x.id"><dt><a v-for="n in x.names" :key="n" :href="`#${anchor(x, n)}`"><code>{{ n }}</code></a></dt><dd>{{ x.title }}</dd></template></dl>
+          <dl class="listing"><template v-for="x in s.articles" :key="x.id"><dt><a v-for="n in x.brief ?? x.names" :key="n" :href="`#${anchor(x, n)}`"><code>{{ n }}</code></a></dt><dd>{{ x.title }}</dd></template></dl>
         </template>
       </article>
 

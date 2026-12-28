@@ -7,8 +7,8 @@ import { VECTOR_ISA } from '../src/rv32/vector-isa'
 import { hasVirt, runOnVirt } from './rv32-virt'
 
 const BLOCKS = 250
-/** What each block prints: the cause and value of a trap, vl, vtype, vstart, a0, and sums over all registers and the memory. */
-const WORDS = 8
+/** What each block prints: the cause and value of a trap, vl, vtype, vstart, a0, vcsr, and sums over all registers and the memory. */
+const WORDS = 9
 
 function rng(seed: number) {
   return () => {
@@ -21,8 +21,9 @@ function rng(seed: number) {
 
 /** The same in each group, so that those with few instructions come up as often. */
 const NAMES = [
-  [...VECTOR_ISA.keys()].filter((op) => /^v[ls]/.test(op) && VECTOR_ISA.get(op)!.memory),
-  ...['v(add|sub|rsub|and|or|xor)\\.', 'v(sll|srl|sra)\\.', 'v(min|max)', 'vmul', 'v(div|rem)', 'v(macc|nmsac|madd|nmsub)', 'v[sz]ext', 'v(id|mv)\\d?r?\\.', 'vms(eq|ne|l[te]u?|gtu?)', 'vm?(adc|sbc)|vmerge', '.*\\.mm', 'v(cpop|first|iota|ms[bio]f)', 'vred', 'vred', 'vslide', 'vrgather', 'vcompress'].map((p) => [...VECTOR_ISA.keys()].filter((op) => new RegExp(`^${p}`).test(op))),
+  [...VECTOR_ISA.keys()].filter((op) => /^v[ls]/.test(op) && VECTOR_ISA.get(op)!.memory?.fields === 1),
+  [...VECTOR_ISA.keys()].filter((op) => (VECTOR_ISA.get(op)!.memory?.fields ?? 1) > 1),
+  ...['v(add|sub|rsub|and|or|xor)\\.', 'v(sll|srl|sra)\\.', 'v(min|max)', 'vmul', 'v(div|rem)', 'v(macc|nmsac|madd|nmsub)', 'v[sz]ext', 'v(id|mv)\\d?r?\\.', 'vms(eq|ne|l[te]u?|gtu?)', 'vm?(adc|sbc)|vmerge', '.*\\.mm', 'v(cpop|first|iota|ms[bio]f)', 'vred', 'vred', 'vslide', 'vrgather', 'vcompress', 'vw(add|sub)', 'vwmul', 'vwmacc', 'vwred', 'vn(srl|sra)', 'vnclip', 'vs(add|sub)', 'va(add|sub)', 'vsmul|vssr[la]\\.'].map((p) => [...VECTOR_ISA.keys()].filter((op) => new RegExp(`^${p}`).test(op))),
 ]
 const MEMORY = 4096
 /** The end of it, which nothing may touch. */
@@ -31,7 +32,7 @@ const GUARD = 256
 function block(next: () => number): string[] {
   const n = (k: number) => next() % k
   const pick = <T>(xs: readonly T[]) => xs[n(xs.length)]
-  const list = pick([...NAMES, NAMES[0], NAMES[0]]), op = pick(list), { operands, memory } = VECTOR_ISA.get(op)!
+  const list = pick([...NAMES, NAMES[0], NAMES[0], NAMES[1]]), op = pick(list), { operands, memory } = VECTOR_ISA.get(op)!
   const sew = pick([8, 16, 32, 64]), lmul = pick(['m1', 'm2', 'm4', 'm8', 'mf2', 'mf4', 'mf8', 'm1', 'm2'])
   const size = lmul.startsWith('mf') ? 1 : Number(lmul.slice(1))
   const indexed = memory?.how === 'index'
@@ -55,7 +56,11 @@ function block(next: () => number): string[] {
   const near = /^v(slide(up|down)|rgather)\.vx/.test(op) && n(5) !== 0
   // The specification reserves v0 as a mask and a source at once. QEMU does it for stores, comparisons, carries and reductions.
   if (memory?.store && !indexed && text[0] === 'v0' && text.at(-1) === 'v0.t') text.pop()
-  if (/^vms|^vm?adc|^vsbc|^vred/.test(op) && /^v0(\.t)?$/.test(text.at(-1)!)) for (const k of [1, 2]) if (text[k] === 'v0') text[k] = 'v8'
+  if (/^vms|^vm?adc|^vsbc|^vw?red/.test(op) && /^v0(\.t)?$/.test(text.at(-1)!)) for (const k of [1, 2]) if (text[k] === 'v0') text[k] = 'v8'
+  // It also reserves registers that are read as two widths. QEMU does not notice that for widening sums, and for all but the first field of a store.
+  const eight = (name: string) => Number(name.slice(1)) >> 3
+  if (op.startsWith('vwred') && eight(text[1]) === eight(text[2])) text[2] = eight(text[1]) === 1 ? 'v16' : 'v8'
+  if (memory?.store && indexed && memory.fields > 1) text[0] = `v${n(9)}`
   // Loads such as vle8ff.v should end early there, but in QEMU they trap unless another page begins.
   const guarded = memory && memory.how !== 'first' && !n(5)
   const special = [0, 1, 2, 7, 31, 32, 63, 127, 128, 255, 0x7fff, 0x8000, 0x7fffffff, 0x80000000, 0xffffffff]
@@ -63,6 +68,7 @@ function block(next: () => number): string[] {
     `addi t0, s1, ${16 * n(32)}`, 'call fill',
     // Offsets that fit: small multiples of 8.
     ...(indexed ? [`la t0, offsets${memory.bits}`, `vl8re8.v v16, (t0)`, `addi t0, t0, 64`, 'vl8re8.v v24, (t0)'] : []),
+    `csrwi vcsr, ${n(8)}`,
     `li a0, ${next()}`, `li a1, ${near ? n(20) : pick([next(), next(), pick(special)])}`, guarded ? `addi a2, s11, ${-8 * n(9)}` : `addi a2, s2, ${(indexed ? 0 : MEMORY / 2 - 64) + 8 * n(8)}`, `li a3, ${pick([0, wide, -wide, 8, -8, 2 * wide])}`,
     `li t0, ${pick([0, 1, 2, 3, 5, 8, 16, 100, 200, 0xffffffff])}`,
     pick([`vsetvli a4, t0, e${sew}, ${lmul}, ${pick(['ta', 'tu'])}, ${pick(['ma', 'mu'])}`, `vsetvli a4, t0, e${sew}, ${lmul}`, `vsetivli a4, ${n(32)}, e${sew}, ${lmul}`, `vsetvli a4, zero, e${sew}, ${lmul}`, `li t1, ${n(12) ? n(256) & ~4 : next()}\nvsetvl a4, t0, t1`]),
@@ -130,6 +136,8 @@ report: mv    s8, ra
         mv    a0, s5
         call  hex
         mv    a0, s9
+        call  hex
+        csrr  a0, vcsr
         call  hex
         la    t0, saved
         vs8r.v v0, (t0)

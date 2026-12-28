@@ -1,7 +1,7 @@
 /** Control and status registers by name. */
 const list = (name: string, first: number, count: number) => Array.from({ length: count }, (_, k): [string, number] => [`${name}${k}`, first + k])
 export const CSRS: Record<string, number> = {
-  fflags: 0x001, frm: 0x002, fcsr: 0x003, vstart: 0x008,
+  fflags: 0x001, frm: 0x002, fcsr: 0x003, vstart: 0x008, vxsat: 0x009, vxrm: 0x00a, vcsr: 0x00f,
   vl: 0xc20, vtype: 0xc21, vlenb: 0xc22,
   cycle: 0xc00, time: 0xc01, instret: 0xc02, cycleh: 0xc80, timeh: 0xc81, instreth: 0xc82,
   sstatus: 0x100, sie: 0x104, stvec: 0x105, scounteren: 0x106, sscratch: 0x140, sepc: 0x141, scause: 0x142, stval: 0x143, sip: 0x144, satp: 0x180,
@@ -14,6 +14,8 @@ export const CSRS: Record<string, number> = {
 /** The lowest mode that can use it: 0 user, 1 supervisor, 3 machine. The number tells. */
 export const modeOf = (csr: number): number => (csr >> 8) & 3
 export const isReadOnly = (csr: number): boolean => csr >> 10 === 3
+/** Those of the V extension. They cannot be used while vectors are off. */
+export const isVectorCsr = (n: number): boolean => (n >= CSRS.vstart && n <= CSRS.vcsr) || (n >= CSRS.vl && n <= CSRS.vlenb)
 export const csrName = (n: number): string | undefined => Object.keys(CSRS).find((k) => CSRS[k] === n)
 
 /** Bits of mstatus. */
