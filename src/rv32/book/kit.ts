@@ -38,11 +38,11 @@ export function draw(pattern: string, raw: number): { type: string; fields: BitF
   if (i.format === 'illegal' || nameOf(i) !== op) throw new Error(`${pattern} does not describe 0x${hex(raw)}`)
   const slots = i.op === 'jalr' ? OPERANDS.load : i.format === 'vector' ? VECTOR_ISA.get(op)!.operands.map((o) => o.replace(/[()]/g, '')) : OPERANDS[i.format]
   // Both operands of sfence.vma may be left out.
-  if (given.length !== slots.length && i.format !== 'sfence') throw new Error(`${pattern} should have ${slots.length} operands`)
+  if (given.length !== slots.length && i.format !== 'sfence' && !(slots.at(-1) === 'vm' && given.length === slots.length - 1)) throw new Error(`${pattern} should have ${slots.length} operands`)
   const fields = fieldsOf(i).map(({ name, bits }, k): BitField => {
     if (i.format === 'vector') {
       const at = VECTOR_ISA.get(op)!.parts[k].value === undefined ? slots.indexOf(name) : -1, operand = given[at]
-      const fixed = at < 0 || isRegister(operand) || /^-?\d/.test(operand)
+      const fixed = at < 0 || operand === undefined || isRegister(operand) || /^-?\d/.test(operand)
       return fixed ? { text: bits, width: bits.length, fixed, name: '', role: name } : { text: /^[rv]s?[d123]$/.test(name) ? operand : name, width: bits.length, fixed, name: /^[rv]s?[d123]$/.test(name) ? operand : name }
     }
     // Set by an ending of the name, which the syntax leaves out.

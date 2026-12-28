@@ -36,6 +36,8 @@ const ALIASES: Record<string, string> = {
   frcsr: 'csrrs $0, fcsr, zero', frrm: 'csrrs $0, frm, zero', frflags: 'csrrs $0, fflags, zero',
   rdcycle: 'csrrs $0, cycle, zero', rdcycleh: 'csrrs $0, cycleh, zero', rdtime: 'csrrs $0, time, zero', rdtimeh: 'csrrs $0, timeh, zero', rdinstret: 'csrrs $0, instret, zero', rdinstreth: 'csrrs $0, instreth, zero',
   'vneg.v': 'vrsub.vx $0, $1, zero', 'vnot.v': 'vxor.vi $0, $1, -1', 'vl1r.v': 'vl1re8.v $0, $1', 'vl2r.v': 'vl2re8.v $0, $1', 'vl4r.v': 'vl4re8.v $0, $1', 'vl8r.v': 'vl8re8.v $0, $1',
+  'vmmv.m': 'vmand.mm $0, $1, $1', 'vmnot.m': 'vmnand.mm $0, $1, $1', 'vmclr.m': 'vmxor.mm $0, $0, $0', 'vmset.m': 'vmxnor.mm $0, $0, $0',
+  'vmsgt.vv': 'vmslt.vv $0, $2, $1', 'vmsgtu.vv': 'vmsltu.vv $0, $2, $1', 'vmsge.vv': 'vmsle.vv $0, $2, $1', 'vmsgeu.vv': 'vmsleu.vv $0, $2, $1',
 }
 /** Compressed instructions are their long form with a smaller encoding. */
 for (const [name, { long }] of Object.entries(SHORT)) ALIASES[name] = long.includes(' ') ? long : `${long} `
@@ -45,7 +47,9 @@ const WITH_CONSTANT: Record<string, string> = { add: 'addi', and: 'andi', or: 'o
 const EXTEND: Record<string, [string, number]> = { 'sext.b': ['srai', 24], 'sext.h': ['srai', 16], 'zext.h': ['srli', 16] }
 /** These also give the old value if they have two operands. */
 const SWAP: Record<string, [op: string, csr: string]> = { fscsr: ['csrrw', 'fcsr'], fsrm: ['csrrw', 'frm'], fsflags: ['csrrw', 'fflags'], fsrmi: ['csrrwi', 'frm'], fsflagsi: ['csrrwi', 'fflags'] }
-const OTHER = [...Object.keys(SWAP), 'li', 'la', 'lla', 'call', 'jr', 'unimp']
+/** Comparisons with a constant that are written with the constant before it, and what those without a sign become for 0. */
+const BELOW: Record<string, [op: string, zero?: string]> = { 'vmslt.vi': ['vmsle.vi'], 'vmsltu.vi': ['vmsleu.vi', 'vmsne.vv'], 'vmsge.vi': ['vmsgt.vi'], 'vmsgeu.vi': ['vmsgtu.vi', 'vmseq.vv'] }
+const OTHER = [...Object.keys(SWAP), ...Object.keys(BELOW), 'vmsge.vx', 'vmsgeu.vx', 'li', 'la', 'lla', 'call', 'jr', 'unimp']
 
 /** Every name that can start an instruction. */
 export const MNEMONICS = new Set([...ISA.keys(), ...ORDERED.keys(), ...Object.keys(ALIASES), ...Object.keys(EXTEND), ...OTHER])
@@ -301,10 +305,11 @@ export function assemble(source: string, short?: boolean, library = true): { pro
         if (!(typed ? args.length >= n && args.every((a) => a) : masks && args.length === n + 1)) count(n, form)
         f.masked = masks && args.length === n + 1
         operands.slice(0, n).forEach((name, k) => {
+          if (name === 'v0') { if (vectorNumber(args[k]) !== 0) throw new AsmError(`${op} takes its mask from v0 only: ${op} ${form}`); return }
           const text = args[k], slot = slotOf(name.replace(/[()]/g, '')) as 'rd' | 'rs1' | 'rs2' | 'imm'
           if (name[0] === 'v' && name !== 'vtypei') {
             f[slot] = vectorNumber(text)
-            const other = operands.length > 2 && regNumber(text) >= 0 && op.endsWith('.vv') && k === n - 1 ? `. To use an integer register, write ${op.replace('.vv', '.vx')}` : ''
+            const other = operands.length > 2 && regNumber(text) >= 0 && op.endsWith('.vv') && VECTOR_ISA.has(op.replace('.vv', '.vx')) && k === n - 1 ? `. To use an integer register, write ${op.replace('.vv', '.vx')}` : ''
             if (f[slot]! < 0) throw new AsmError(`${op} needs a vector register, v0 to v31, here and not ${text}${other}`)
           } else if (name === '(rs1)') {
             const m = /^(.*)\(\s*(\w+)\s*\)$/s.exec(text)
@@ -331,11 +336,34 @@ export function assemble(source: string, short?: boolean, library = true): { pro
       }
       const jal = (rd: number, text: string) => [encode('jal', { rd, imm: target(text, 2 ** 20) })]
 
+      if (op in BELOW) {
+        const [name, zero] = BELOW[op]
+        if (args.length !== 4) count(3, 'vd, vs2, constant[, v0.t]')
+        if (regNumber(args[2]) >= 0 || vectorNumber(args[2]) >= 0) throw new AsmError(`${op} takes a constant here, not the register ${args[2]}`)
+        const v = signed(value(args[2])), rest = args.slice(3)
+        if (v < -15 || v > 16) throw new AsmError(`${v} does not fit: ${op} takes -15 to 16. Put larger constants in a register`)
+        return zero && !v ? instruction(zero, [args[0], args[1], args[1], ...rest], size) : instruction(name, [args[0], args[1], String(v - 1), ...rest], size)
+      }
+      if (op === 'vmsge.vx' || op === 'vmsgeu.vx') {
+        // There is no such instruction: compare the other way, and invert.
+        const one = (name: string, list: string[]) => instruction(name, list, size)[0]
+        const less = op.replace('ge', 'lt'), [vd, vs, rs, masked, spare] = args
+        if (args.length < 4 || args.length > 5) count(3, 'vd, vs2, rs1[, v0.t[, spare]]')
+        if (masked === undefined) return [one(less, [vd, vs, rs]), one('vmnand.mm', [vd, vd, vd])]
+        if (spare === undefined) {
+          if (vectorNumber(vd) === 0) throw new AsmError(`${op} needs a spare register if the result goes to v0: ${op} v0, ${vs}, ${rs}, v0.t, v1`)
+          return [one(less, args), one('vmxor.mm', [vd, vd, 'v0'])]
+        }
+        if (vectorNumber(spare) === 0) throw new AsmError(`The spare register of ${op} cannot be v0, which holds the mask`)
+        if (masked.toLowerCase() !== 'v0.t') throw new AsmError(`"${masked}" is not a mask. The only one is v0.t`)
+        const first = [one(less, [spare, vs, rs]), one('vmandn.mm', vectorNumber(vd) ? [spare, 'v0', spare] : [vd, vd, spare])]
+        return vectorNumber(vd) ? [...first, one('vmandn.mm', [vd, vd, 'v0']), one('vmor.mm', [vd, spare, vd])] : first
+      }
       if (op in ALIASES) {
         const n = ALIAS_COUNT.get(op)!
         // These may also have a mask at the end.
-        const mask = (op === 'vneg.v' || op === 'vnot.v') && args.length === 3 ? args.slice(2) : []
-        if (!mask.length) count(n, (op.startsWith('vl') ? 'vd, (rs1)' : op.startsWith('v') ? 'vd, vs' : SHORT[op]?.syntax) ?? ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
+        const mask = /^v(neg|not)\.v$|^vmsg.*\.vv$/.test(op) && args.length === n + 1 ? args.slice(n) : []
+        if (!mask.length) count(n, (op.startsWith('vl') ? 'vd, (rs1)' : op.startsWith('v') ? ['', 'vd', 'vd, vs', 'vd, vs2, vs1[, v0.t]'][n] : SHORT[op]?.syntax) ?? ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
         const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
         return instruction(name, !operands ? [] : [...operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), ...mask], size)
       }

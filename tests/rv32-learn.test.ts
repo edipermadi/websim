@@ -18,7 +18,7 @@ import { layout } from '../src/rv32/learn/frame'
 import { RV32_KEY } from '../src/rv32/learn/key'
 import { junk, restore } from '../src/rv32/learn/reproduce'
 import { Machine, typist } from '../src/rv32/machine'
-import { elementsOf } from '../src/rv32/vector'
+import { elementsOf, maskOf } from '../src/rv32/vector'
 import { vectorNumber } from '../src/rv32/vector-isa'
 import type { Block } from '../src/thumb2/types'
 
@@ -95,7 +95,7 @@ describe('RV32 course', () => {
     }
     for (const { code: source, input } of [...programs(l), ...l.exercises.map((x) => ({ code: x.solution, input: x.trials?.[0].input }))]) {
       const lines = source.split('\n')
-      const claims = lines.map((t) => /^[^#]*\S *# (?:(f?[ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+(?:\.\d+)?))|(v\d+) = (-?\d+(?: -?\d+)*))$/.exec(t))
+      const claims = lines.map((t) => /^[^#]*\S *# (?:(f?[ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+(?:\.\d+)?))|(v\d+) = ((?:mask )?-?\d+(?: -?\d+)*))$/.exec(t))
       if (!claims.some(Boolean)) continue
       const seen = new Set<number>()
       run(source, (line) => {
@@ -103,6 +103,7 @@ describe('RV32 course', () => {
         if (!c || seen.has(line)) return
         seen.add(line)
         // The first elements of a vector.
+        if (c[4]?.startsWith('mask')) { expect(`mask ${[...maskOf(m.v, vectorNumber(c[3]), c[4].split(' ').length - 1)].join(' ')}`, lines[line - 1].trim()).toBe(c[4]); return }
         if (c[3]) { expect(elementsOf(m.v, vectorNumber(c[3]), m.settings.vtype).slice(0, c[4].split(' ').length).join(' '), lines[line - 1].trim()).toBe(c[4]); return }
         const v = c[2].startsWith('-') ? -c[2].slice(1) : +c[2]
         const f = m.f[floatNumber(c[1])]

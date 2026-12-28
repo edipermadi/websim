@@ -173,5 +173,14 @@ for (const p of ['vl', 'vs']) {
 const both3 = ['v1, v2, v3', 'v31, v30, v29, v0.t', 'v1, v2, a0', 'v1, v2, x31, v0.t', 'v1, v2, 0', 'v1, v2, 15', 'v1, v2, 16', 'v1, v2, -16, v0.t', 'v1, v2, -17', 'v1, v2, 31', 'v1, v2, 32', 'v1, a0, v2', 'v1, t6, v31, v0.t', 'v1, v2', 'v0, v2, v3, v0.t', 'v0, v0, v0', 'a0, v1, v2', 'v1, v2, v3, v1']
 for (const m of ['vadd', 'vsub', 'vrsub', 'vand', 'vor', 'vxor', 'vsll', 'vsrl', 'vsra', 'vminu', 'vmin', 'vmaxu', 'vmax', 'vmul', 'vmulh', 'vmulhsu', 'vmulhu', 'vdiv', 'vdivu', 'vrem', 'vremu', 'vmacc', 'vnmsac', 'vmadd', 'vnmsub']) for (const kind of ['vv', 'vx', 'vi']) vector.push(...both3.map((r) => `${m}.${kind} ${r}`))
 for (const m of ['vzext.vf2', 'vzext.vf4', 'vzext.vf8', 'vsext.vf2', 'vsext.vf4', 'vsext.vf8', 'vmv.v.v', 'vmv.v.x', 'vmv.v.i', 'vmv.x.s', 'vmv.s.x', 'vmv1r.v', 'vmv2r.v', 'vmv4r.v', 'vmv8r.v']) vector.push(...['v8, v16', 'v31, v30, v0.t', 'v1, a0', 'a0, v1', 'v1, 15', 'v1, 16', 'v1, -16', 'v1, v2', 'v1'].map((r) => `${m} ${r}`))
+for (const m of ['vmseq', 'vmsne', 'vmslt', 'vmsltu', 'vmsle', 'vmsleu', 'vmsgt', 'vmsgtu', 'vmsge', 'vmsgeu', 'vslideup', 'vslidedown', 'vslide1up', 'vslide1down', 'vrgather', 'vrgatherei16', 'vmadc', 'vmsbc', 'vadc', 'vsbc', 'vmerge']) for (const kind of ['vv', 'vx', 'vi']) {
+  vector.push(...['v1, v2, v3', 'v31, v30, v29, v0.t', 'v1, v2, a0', 'v1, v2, x31, v0.t', 'v1, v2, 0', 'v1, v2, 0, v0.t', 'v1, v2, 15', 'v1, v2, 16, v0.t', 'v1, v2, 17', 'v1, v2, 31', 'v1, v2, 32', 'v1, v2, -15', 'v1, v2, -16', 'v1, v2, -17', 'v1, v2', 'v1, v2, v3, v0'].map((r) => `${m}.${kind} ${r}`))
+  if (/adc|sbc|merge/.test(m)) vector.push(...['v1, v2, v3, v0', 'v31, v30, a0, v0', 'v1, v2, -16, v0', 'v1, v2, 16, v0', 'v1, v2, v3', 'v1, v2, v3, v1', 'v1, v2, v3, v0.t'].map((r) => `${m}.${kind}m ${r}`))
+}
+for (const m of ['vmsge.vx', 'vmsgeu.vx']) vector.push(...['v0, v2, a0', 'v0, v2, a0, v0.t', 'v0, v2, a0, v0.t, v3', 'v1, v2, a0, v0.t, v3', 'v1, v2, a0, v0.t, v0', 'v1, v2, a0, v0.t, v1', 'v1, v2, a0, v3', 'v1, v2, a0, v0.t, v3, v4'].map((r) => `${m} ${r}`))
+for (const m of ['vmandn', 'vmand', 'vmor', 'vmxor', 'vmorn', 'vmnand', 'vmnor', 'vmxnor']) vector.push(...['v1, v2, v3', 'v31, v30, v29', 'v0, v0, v0', 'v1, v2, v3, v0.t', 'v1, v2', 'v1, v2, a0'].map((r) => `${m}.mm ${r}`))
+for (const m of ['vcpop.m', 'vfirst.m', 'vmsbf.m', 'vmsof.m', 'vmsif.m', 'viota.m', 'vmmv.m', 'vmnot.m', 'vmclr.m', 'vmset.m']) vector.push(...['v1, v2', 'a0, v2', 't6, v31, v0.t', 'v31, v30, v0.t', 'v1', 'a0', 'v1, v2, v3'].map((r) => `${m} ${r}`))
+for (const m of ['sum', 'and', 'or', 'xor', 'minu', 'min', 'maxu', 'max']) vector.push(...['v1, v2, v3', 'v31, v30, v29, v0.t', 'v1, v2, a0', 'v1, v2'].map((r) => `vred${m}.vs ${r}`))
+vector.push(...['v1, v2, v3', 'v31, v30, v29', 'v1, v2, v0', 'v1, v2, v3, v0.t', 'v1, v2'].map((r) => `vcompress.vm ${r}`))
 await generate('encodings-rv32-v.json', vector, 'rv32imv_zicsr')
 rmSync(dir, { recursive: true })

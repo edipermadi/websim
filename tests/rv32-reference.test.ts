@@ -17,7 +17,7 @@ import floatCases from './fixtures/encodings-rv32-f.json'
 import halfCases from './fixtures/encodings-rv32-h.json'
 import vectorCases from './fixtures/encodings-rv32-v.json'
 import cases from './fixtures/encodings-rv32.json'
-import { elementsOf } from '../src/rv32/vector'
+import { elementsOf, maskOf } from '../src/rv32/vector'
 import { slotOf, vectorNumber } from '../src/rv32/vector-isa'
 
 const { articles, chapters, lookup, search } = RV32_BOOK
@@ -36,7 +36,7 @@ function checkComments(source: string, input = ''): number {
   const lines = source.split('\n')
   const claims = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (\w+) = (-?\d[\w.-]*)$/.exec(t); return c && (regNumber(c[1]) >= 0 || floatNumber(c[1]) >= 0) ? [[k + 1, [c[1], Number(c[2].replace(/^-/, '')) * (c[2][0] === '-' ? -1 : 1)] as const] as const] : [] }))
   // The first elements of a vector, such as "# v1 = 1 2 3".
-  const vectors = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (v\d+) = (-?\d+(?: -?\d+)*)$/.exec(t); return c ? [[k + 1, [vectorNumber(c[1]), c[2]] as const] as const] : [] }))
+  const vectors = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (v\d+) = ((?:mask )?-?\d+(?: -?\d+)*)$/.exec(t); return c ? [[k + 1, [vectorNumber(c[1]), c[2]] as const] as const] : [] }))
   const elements = new Map<number, string>()
   // A line in a loop counts when it is run for the last time; one that is several instructions, when all have run.
   const got = new Map<number, number>()
@@ -45,7 +45,7 @@ function checkComments(source: string, input = ''): number {
     const line = program!.lineOf.get(m.pc)!
     step()
     const claim = claims.get(line), vector = vectors.get(line)
-    if (vector) elements.set(line, elementsOf(m.v, vector[0], m.settings.vtype).slice(0, vector[1].split(' ').length).join(' '))
+    if (vector) elements.set(line, vector[1].startsWith('mask') ? `mask ${[...maskOf(m.v, vector[0], vector[1].split(' ').length - 1)].join(' ')}` : elementsOf(m.v, vector[0], m.settings.vtype).slice(0, vector[1].split(' ').length).join(' '))
     if (claim && regNumber(claim[0]) < 0) kinds.set(line, precisionOf(m.f[floatNumber(claim[0])]))
     if (claim) got.set(line, regNumber(claim[0]) >= 0 ? m.r[regNumber(claim[0])] : toNumber(m.f[floatNumber(claim[0])]))
   }

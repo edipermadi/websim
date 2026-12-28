@@ -44,6 +44,15 @@ describe('RV32 machine', () => {
       while (m.undo()) expect(state()).toBe(states.pop())
       expect(states.length).toBe(0)
     })
+    it('goes back over masks, sums and moved elements', () => {
+      const m = load('li a1, 3\nli a2, 9\nvsetvli t0, zero, e16, m2, ta, mu\nvid.v v4\nvmsgt.vi v0, v4, 5\nvmerge.vim v6, v4, 7, v0\nvadc.vvm v8, v4, v6, v0\nvmadc.vv v1, v4, v6\nvmnot.m v2, v0\nvcpop.m a1, v0\nvfirst.m a2, v0\nvmsbf.m v3, v0\nviota.m v10, v0\nvredsum.vs v5, v4, v4\nvslideup.vi v12, v4, 3\nvslide1down.vx v4, v4, a1\nvrgather.vv v14, v4, v6\nvcompress.vm v16, v4, v0\nret')
+      const states: string[] = []
+      const state = () => JSON.stringify([m.pc, [...m.r], [...m.v], m.settings, m.system.mstatus])
+      do states.push(state()); while (m.step())
+      expect([m.stopped?.kind, m.r[11], m.r[12]]).toEqual(['exit', 10, 6])
+      while (m.undo()) expect(state()).toBe(states.pop())
+      expect(states.length).toBe(0)
+    })
     it('stores several elements in one step, and shows where', () => {
       const m = load(`${type}vse32.v v1, (sp)`)
       m.step(); m.r[2] -= 32; m.step()
@@ -79,6 +88,11 @@ describe('RV32 machine', () => {
       expect(why('li t0, 0x600\ncsrc mstatus, t0\nvsetvli a0, zero, e8, m1, ta, ma')).toMatch(/vectors are off\. Bits 9 and 10/)
       expect(why('li t0, 0x600\ncsrc mstatus, t0\ncsrr a0, vl')).toMatch(/vectors are off/)
       expect(why('csrw vl, a0')).toMatch(/read-only/)
+      expect(why(`${type}vrgather.vv v1, v1, v2`)).toMatch(/cannot go to v1, since it would overwrite the source at v1/)
+      expect(why(`${type}vadc.vvm v0, v1, v2, v0`)).toMatch(/v0 holds the mask, so the result cannot go there/)
+      expect(why(`${type}vadc.vvm v1, v0, v2, v0`)).toMatch(/v0 holds the mask, so it cannot be a source/)
+      expect(why('vsetvli a0, zero, e8, m4, ta, ma\nvmseq.vv v5, v4, v8')).toMatch(/the mask cannot go to v5, which is inside the group of the source at v4/)
+      expect(why(`${type}csrwi vstart, 1\nvredsum.vs v1, v2, v3`)).toMatch(/cannot begin at element 1/)
     })
     it('lets user mode read vl, and notes changes in mstatus', () => {
       const m = run(`csrr a0, mstatus\n${type}csrr a1, mstatus\ncsrr a2, vl\nret`)
@@ -93,6 +107,9 @@ describe('RV32 machine', () => {
       expect(error('vle32.v v1, 4(a0)')).toBe('1: vle32.v takes no offset. Add it to the register first')
       expect(error('vadd.vv v1, v2, v3, v4')).toBe('1: "v4" is not a mask. The only one is v0.t: vadd.vv vd, vs2, vs1[, v0.t]')
       expect(error('vadd.vv v1, v2')).toBe('1: vadd.vv needs 3 operands: vadd.vv vd, vs2, vs1[, v0.t]')
+      expect(error('vmerge.vvm v1, v2, v3, v4')).toMatch(/vmerge\.vvm takes its mask from v0 only/)
+      expect(error('vmslt.vi v1, v2, 17')).toMatch(/17 does not fit: vmslt\.vi takes -15 to 16/)
+      expect(error('vmsge.vx v0, v1, a0, v0.t')).toMatch(/needs a spare register if the result goes to v0/)
       expect(error('vsetvli a0, a1, e24, m1')).toMatch(/^1: "e24, m1" is not a type of vectors\. It has a width e8, e16, e32 or e64/)
     })
   })

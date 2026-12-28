@@ -88,6 +88,23 @@ add('vmv.x.s', define('OPMVV', 'rd, vs2', calculation(0x10, 'vm=1', 'vs2', 'vs1=
 add('vmv.s.x', define('OPMVX', 'vd, rs1', calculation(0x10, 'vm=1', 'vs2=00000', 'rs1', '110')))
 for (const n of [1, 2, 4, 8]) add(`vmv${n}r.v`, define('OPIVI', 'vd, vs2', calculation(0x27, 'vm=1', 'vs2', `simm5=${bits(n - 1, 5)}`, '011')))
 
+// ---- comparisons and masks -------------------------------------------------
+family('vmseq', 0x18, 'vv vx vi'); family('vmsne', 0x19, 'vv vx vi'); family('vmsltu', 0x1a, 'vv vx'); family('vmslt', 0x1b, 'vv vx'); family('vmsleu', 0x1c, 'vv vx vi'); family('vmsle', 0x1d, 'vv vx vi'); family('vmsgtu', 0x1e, 'vx vi'); family('vmsgt', 0x1f, 'vx vi')
+// With v0 as the last operand, the mask is a carry or a choice for each element. All elements take part.
+for (const [name, f6, choices, alone] of [['vadc', 0x10, 'vv vx vi', ''], ['vmadc', 0x11, 'vv vx vi', 'vv vx vi'], ['vsbc', 0x12, 'vv vx', ''], ['vmsbc', 0x13, 'vv vx', 'vv vx'], ['vmerge', 0x17, 'vv vx vi', '']] as const) {
+  for (const kind of choices.split(' ')) add(`${name}.${kind}m`, define(TYPES[KINDS[kind][1]], `vd, vs2, ${KINDS[kind][0]}, v0`, calculation(f6, 'vm=0', 'vs2', KINDS[kind][0], KINDS[kind][1])))
+  for (const kind of alone.split(' ').filter(Boolean)) add(`${name}.${kind}`, define(TYPES[KINDS[kind][1]], `vd, vs2, ${KINDS[kind][0]}`, calculation(f6, 'vm=1', 'vs2', KINDS[kind][0], KINDS[kind][1])))
+}
+;['vmandn', 'vmand', 'vmor', 'vmxor', 'vmorn', 'vmnand', 'vmnor', 'vmxnor'].forEach((name, k) => add(`${name}.mm`, define('OPMVV', 'vd, vs2, vs1', calculation(0x18 + k, 'vm=1', 'vs2', 'vs1', '010'))))
+;['vcpop.m', 'vfirst.m'].forEach((name, k) => add(name, define('OPMVV', 'rd, vs2, vm', calculation(0x10, 'vm', 'vs2', `vs1=${bits(16 + k, 5)}`, '010', 'rd'))))
+for (const [name, k] of [['vmsbf.m', 1], ['vmsof.m', 2], ['vmsif.m', 3], ['viota.m', 16]] as const) add(name, define('OPMVV', 'vd, vs2, vm', calculation(0x14, 'vm', 'vs2', `vs1=${bits(k, 5)}`, '010')))
+// ---- reductions, and moving elements ---------------------------------------
+;['sum', 'and', 'or', 'xor', 'minu', 'min', 'maxu', 'max'].forEach((name, k) => add(`vred${name}.vs`, define('OPMVV', 'vd, vs2, vs1, vm', calculation(k, 'vm', 'vs2', 'vs1', '010'))))
+family('vslideup', 0x0e, 'vx vi', false, 'uimm'); family('vslidedown', 0x0f, 'vx vi', false, 'uimm')
+family('vslide1up', 0x0e, 'vx', true); family('vslide1down', 0x0f, 'vx', true)
+family('vrgather', 0x0c, 'vv vx vi', false, 'uimm'); family('vrgatherei16', 0x0e, 'vv')
+add('vcompress.vm', define('OPMVV', 'vd, vs2, vs1', calculation(0x17, 'vm=1', 'vs2', 'vs1', '010')))
+
 export const VECTOR_ISA: ReadonlyMap<string, VectorDefinition> = new Map(LIST)
 
 const byShape = new Map<number, [string, VectorDefinition][]>()

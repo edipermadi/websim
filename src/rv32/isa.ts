@@ -314,7 +314,7 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
       case 'vector': return VECTOR_ISA.get(i.op)!.operands.flatMap((name) => {
         const field = name.replace(/[()]/g, ''), slot = slotOf(field)
         if (slot === 'vm') return i.masked ? ['v0.t'] : []
-        const text = field === 'vtypei' ? formatType(i.imm) : /^[rv][ds]/.test(field) ? registerOf(i, field, i[slot]) : String(i[slot])
+        const text = field === 'v0' ? 'v0' : field === 'vtypei' ? formatType(i.imm) : /^[rv][ds]/.test(field) ? registerOf(i, field, i[slot]) : String(i[slot])
         return [name === field ? text : `(${text})`]
       }).join(', ')
       default: return ''

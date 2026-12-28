@@ -15,7 +15,7 @@ const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S:
 const GROUP_NAMES = ['mf8', 'mf4', 'mf2', 'm1', 'm2', 'm4', 'm8']
 /** Calculations with vectors by name, with the endings that each has. Copies and those with one source have more fixed bits. */
 const CALCULATIONS = new Map<string, string[]>()
-for (const [op, d] of VECTOR_ISA) { const m = /^(\w+)\.(v[vxi])$/.exec(op); if (m && d.type.startsWith('OP')) CALCULATIONS.set(m[1], [...(CALCULATIONS.get(m[1]) ?? []), m[2]]) }
+for (const [op, d] of VECTOR_ISA) { const m = /^(\w+)\.(v[vxi]m?|mm|vs|vm)$/.exec(op); if (m && d.type.startsWith('OP')) CALCULATIONS.set(m[1], [...(CALCULATIONS.get(m[1]) ?? []), m[2]]) }
 
 /** Who must keep a register, by number. */
 const USE = (n: number): [use: string, keeps: string] => {
@@ -301,6 +301,8 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'bits 31-27'], ...[...ISA].filter(([, d]) => d.extension === 'A').map(([op, d]) => [`[[${op}]]`, 'A', binary(d.opcode, 7), binary(d.f3!, 3), binary(d.f7!, 5)])] },
     'These are the calculations with [[vectors]]. All have the opcode `1010111`. From the top, their fields are `funct6`, `vm`, `vs2`, then `vs1`, `rs1` or a constant, `funct3` and `vd`. `vm` is 0 with a mask.',
     { table: [['Instruction', 'Forms', 'funct6', 'funct3'], ...[...CALCULATIONS].map(([name, ends]) => { const list = ends.map((e) => VECTOR_ISA.get(`${name}.${e}`)!); return [`[[${name}.${ends[0]}|${name}]]`, ends.map((e) => `\`.${e}\``).join(', '), binary(list[0].value >>> 26, 6), list.map((d) => binary(d.f3, 3)).join(', ')] })] },
+    'Those with a mask as their only source have funct3 010, and `vs1` tells which one it is. `vcpop.m` and `vfirst.m` have `rd` in place of `vd`.',
+    { table: [['Instruction', 'funct6', 'vs1'], ...[...VECTOR_ISA].filter(([op]) => /^\w+\.m$/.test(op)).map(([op, d]) => [`[[${op}]]`, binary(d.value >>> 26, 6), binary((d.value >>> 15) & 31, 5)])] },
     'Loads and stores of vectors have the opcodes of [[flw]] and [[fsw]], with other widths in funct3: 000 for 8 bits, 101 for 16, 110 for 32 and 111 for 64.',
   ] },
   { id: 'floating-point', title: 'Floating point', blocks: FLOATING_POINT },
@@ -340,7 +342,7 @@ export const CHAPTERS: Chapter[] = [
     'The result of such an instruction cannot go to `v0`, and `v0` cannot be one of its other operands.',
     '**Functions.** All vector registers, `vl` and `vtype` may be changed by any function that you call. Save what you need with [[vs1r.v]]. The arguments of ordinary functions are never vectors, but pointers and a count.',
     '**On real hardware**, vectors are off until bits 9 and 10 of `mstatus` are not 0. In the simulator they are on from the start. GNU `as` needs an option such as `-march=rv32imv`, and QEMU `-cpu rv32,v=true`.',
-    'The button **Vectors** above the registers shows them, with element 0 on the left. The simulator does not have all of V yet. Comparisons, sums over a vector, moving elements to other places, fixed point and floating point are missing.',
+    'The button **Vectors** above the registers shows them, with element 0 on the left. [[vector-masks]] has comparisons, sums and moving elements. The simulator does not have all of V yet: arithmetic that widens or narrows, fixed point and floating point are missing.',
   ] },
   { id: 'vector-types', title: 'Vector types and groups', blocks: [
     'A type such as `e32, m1, ta, ma` has four parts. [[vsetvli]] puts it into the control register `vtype`.',
@@ -357,6 +359,23 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Register', 'Contents'], ['`vl`', 'how many elements the instructions work on'], ['`vtype`', 'the type; bit 31 is 1 if there is none, as at the start'], ['`vlenb`', 'the size of a vector register in bytes'], ['`vstart`', 'the first element to work on, normally 0']] },
     program('li   a1, 100\nvsetvli zero, a1, e16, m2, ta, ma\ncsrr a0, vl             # a0 = 16\ncsrr a2, vtype          # a2 = 0xc9\ncsrr a3, vlenb          # a3 = 16\nret'),
     '**`vstart`** is for traps. If a load fails in the middle, for example because a page is missing, `vstart` has the number of the element that failed. After the handler has returned, the instruction goes on from there. Each vector instruction sets it back to 0 at its end.',
+  ] },
+  { id: 'vector-masks', title: 'Choosing and combining elements', blocks: [
+    'An `if` in a loop does not work for vectors, since all elements take the same way through a program. Instead, a comparison gives a **mask** with one bit for each element, and other instructions use it. [[vmseq.vv|vmseq]], [[vmslt.vv|vmslt]] and the others compare:',
+    program('la   a1, x\nvsetivli zero, 6, e16, m1, ta, mu\nvle16.v v1, (a1)\nvmslt.vx v0, v1, zero   # v0 = mask 0 1 0 0 1 0\nvrsub.vi v1, v1, 0, v0.t # v1 = 4 9 0 7 2 5\nret\n.data\n.align 1\nx: .half 4, -9, 0, 7, -2, 5'),
+    'This gives the absolute values. In comments such as `mask 0 1 0`, element 0 comes first. In the simulator, choose **Mask** below the vector registers to see them like this.',
+    '**Three ways to use a mask:**',
+    { table: [['Task', 'Instruction', 'The other elements'], ['change only some elements', 'any with `, v0.t`', 'stay, with `mu` in the type'], ['choose between two vectors', '[[vmerge.vvm]]', 'come from the first vector'], ['keep only some elements', '[[vcompress.vm]]', 'are left out']] },
+    '**Several conditions.** [[vmand.mm]], [[vmand.mm|vmor.mm]] and their relatives combine masks. This counts the numbers from 10 to 20:',
+    program('la   a1, x\nvsetivli zero, 6, e16, m1, ta, ma\nvle16.v v1, (a1)\nvmsge.vi v2, v1, 10     # v2 = mask 0 1 1 1 0 1\nli   t0, 20\nvmsle.vx v3, v1, t0     # v3 = mask 1 1 0 1 1 1\nvmand.mm v4, v2, v3     # v4 = mask 0 1 0 1 0 1\nvcpop.m a0, v4          # a0 = 3\nret\n.data\n.align 1\nx: .half 4, 10, 21, 20, -2, 15'),
+    'Another way is to calculate it: subtract 10, and compare once with 10 as unsigned numbers.',
+    '**One result for all.** [[vredsum.vs]] adds all elements of a vector, and its relatives find the largest or smallest. The start is element 0 of a second register, so the rounds of a loop can be chained:',
+    program('la   a0, x\nli   a1, 7\nvsetivli zero, 1, e32, m1, ta, ma\nvmv.s.x v2, zero        # the sum\n1:\nvsetvli t0, a1, e32, m1, ta, ma\nvle32.v v1, (a0)\nvredsum.vs v2, v1, v2\nslli t1, t0, 2\nadd  a0, a0, t1\nsub  a1, a1, t0\nbnez a1, 1b\nvmv.x.s a0, v2          # a0 = 28\nret\n.data\n.align 2\nx: .word 1, 2, 3, 4, 5, 6, 7'),
+    '**An end somewhere in the middle.** The length of a text is not known before its zero is found. Load many bytes, compare, and ask [[vcpop.m|vfirst.m]] for the first match. [[vle8ff.v]] makes sure that reading too far does no harm:',
+    program('la   a0, text\nmv   a1, a0\n1:\nvsetvli t0, zero, e8, m1, ta, ma\nvle8ff.v v1, (a1)\ncsrr t0, vl             # as many as were loaded\nvmseq.vi v0, v1, 0\nvfirst.m t1, v0\nadd  a1, a1, t0\nbltz t1, 1b             # no zero yet\nsub  a1, a1, t0\nadd  a1, a1, t1\nsub  a0, a1, a0         # a0 = 19\nret\n.data\ntext: .asciz "Vectors read faster"'),
+    '**Moving elements.** [[vslideup.vx|vslideup and vslidedown]] move all of them by the same distance. [[vslide1up.vx|vslide1up and vslide1down]] move by one, and take a number into the free place. [[vrgather.vv]] takes each from any place, such as in reverse order.',
+    '**No overlap.** Most of these instructions cannot write over their own source, since they would destroy what they still have to read. The simulator stops with an illegal instruction then. The mask of a comparison may go to the first register of a group, but not into the middle of it.',
+    '**From the start.** Instructions that need all elements, such as sums, `vcompress.vm` and `vfirst.m`, cannot go on from the middle. They are illegal unless `vstart` is 0, which it nearly always is.',
   ] },
   { id: 'syntax', title: 'Writing assembly', blocks: [
     'A line holds labels, one instruction or directive, and a comment, all optional. The simulator follows GNU `as`.',
@@ -393,7 +412,7 @@ export const CHAPTERS: Chapter[] = [
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
     'The simulator has the base and M, A from [[atomics]], and Zba, Zbb, Zbc, Zbs and Zicond from [[bit-manipulation]], C and Zcb from [[compressed]], F, D and Zfh from [[floating-point]], [[double-precision]] and [[half-precision]], and a part of V from [[vectors]]. It also has Zicsr, Zifencei from [[changing-code]], the modes [[machine-mode|machine]], [[supervisor-mode|supervisor]] and user, and [[paging]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
-    { table: [['Extension', 'Adds', 'For example'], ['V', 'the rest of vectors: comparisons, sums, moving elements, fixed and floating point', '`vmseq.vv`, `vredsum.vs`, `vfadd.vv`'], ['Zfa', 'more for floating point, such as constants', '`fli.s`, `fround.s`'], ['Zcmp', 'compressed instructions for the start and end of functions', '`cm.push`, `cm.popret`'], ['Zbkb', 'more bit work, for encryption', '`pack`, `brev8`']] },
+    { table: [['Extension', 'Adds', 'For example'], ['V', 'the rest of vectors: arithmetic that widens or narrows, fixed and floating point', '`vwmul.vv`, `vsadd.vv`, `vfadd.vv`'], ['Zfa', 'more for floating point, such as constants', '`fli.s`, `fround.s`'], ['Zcmp', 'compressed instructions for the start and end of functions', '`cm.push`, `cm.popret`'], ['Zbkb', 'more bit work, for encryption', '`pack`, `brev8`']] },
     '**G** is short for I, M, A, F, D, Zicsr and Zifencei together, so the simulator has all of it. A name such as `rv32imac` lists the extensions of many microcontrollers.',
     '**RV64** has the same instructions with 64-bit registers, and more with a `w` at the end, such as `addw`, for 32-bit calculations. Machine code for RV32 does not run on it unchanged.',
     '**RV32E** is the base for very small CPUs, with 16 registers instead of 32.',
