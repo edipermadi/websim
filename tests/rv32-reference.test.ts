@@ -5,13 +5,16 @@ import { EXPANSIONS } from '../src/rv32/book/articles'
 import { RV32_BOOK } from '../src/rv32/book'
 import { KIT, draw, exampleSource, runExample, wordsOf } from '../src/rv32/book/kit'
 import { ISA, REGISTERS, decode, encode, fieldsOf, floatNumber, regNumber } from '../src/rv32/isa'
-import { isBoxed, toNumber } from '../src/rv32/float'
+import { halfBits, halfValue } from '../src/core/vfp'
+import { SHORT } from '../src/rv32/compressed'
+import { precisionOf, toNumber } from '../src/rv32/float'
 import { Machine, typist } from '../src/rv32/machine'
 import atomicCases from './fixtures/encodings-rv32-a.json'
 import bitCases from './fixtures/encodings-rv32-bits.json'
 import doubleCases from './fixtures/encodings-rv32-d.json'
 import supervisorCases from './fixtures/encodings-rv32-s.json'
 import floatCases from './fixtures/encodings-rv32-f.json'
+import halfCases from './fixtures/encodings-rv32-h.json'
 import cases from './fixtures/encodings-rv32.json'
 
 const { articles, chapters, lookup, search } = RV32_BOOK
@@ -31,15 +34,15 @@ function checkComments(source: string, input = ''): number {
   const claims = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (\w+) = (-?\d[\w.-]*)$/.exec(t); return c && (regNumber(c[1]) >= 0 || floatNumber(c[1]) >= 0) ? [[k + 1, [c[1], Number(c[2].replace(/^-/, '')) * (c[2][0] === '-' ? -1 : 1)] as const] as const] : [] }))
   // A line in a loop counts when it is run for the last time; one that is several instructions, when all have run.
   const got = new Map<number, number>()
-  const singles = new Set<number>()
+  const kinds = new Map<number, string>()
   for (let n = 0; n < 10000 && !m.stopped; n++) {
     const line = program!.lineOf.get(m.pc)!
     step()
     const claim = claims.get(line)
-    if (claim && regNumber(claim[0]) < 0 && isBoxed(m.f[floatNumber(claim[0])])) singles.add(line)
+    if (claim && regNumber(claim[0]) < 0) kinds.set(line, precisionOf(m.f[floatNumber(claim[0])]))
     if (claim) got.set(line, regNumber(claim[0]) >= 0 ? m.r[regNumber(claim[0])] : toNumber(m.f[floatNumber(claim[0])]))
   }
-  for (const [line, [name, want]] of claims) expect(got.get(line), lines[line - 1]).toBe(regNumber(name) >= 0 ? want >>> 0 : singles.has(line) ? Math.fround(want) : want)
+  for (const [line, [name, want]] of claims) expect(got.get(line), lines[line - 1]).toBe(regNumber(name) >= 0 ? want >>> 0 : kinds.get(line) === 'half' ? halfValue(Number(halfBits(want))) : kinds.get(line) === 'single' ? Math.fround(want) : want)
   return claims.size
 }
 
@@ -55,7 +58,7 @@ describe('RV32 reference', () => {
       if (!extension || extension === 'M') expect(x.id).toBe(op)
       expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : / mode$/.test(extension ?? '') ? extension! : extension ? `${extension} extension` : 'RV32I base')
     }
-    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? 'C extension' : /^(csr|rd)/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^f.*\.d$/.test(x.id) ? 'Pseudo-instruction (D)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
+    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? (SHORT[x.id].zcb ? 'Zcb extension' : 'C extension') : /^(csr|rd)/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^f.*\.d$/.test(x.id) ? 'Pseudo-instruction (D)' : /^f.*\.h$/.test(x.id) ? 'Pseudo-instruction (Zfh)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
   })
   it('has working links and unique names', () => {
     const ids = [...chapters, ...articles].map((x) => x.id)
@@ -126,8 +129,8 @@ describe('RV32 reference', () => {
     const seen = new Set<string>()
     const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, KIT.drawings(lookup(op) as Article).find((d) => d.syntax.split(' ')[0] === op)!.parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
     let checked = 0
-    for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases, ...supervisorCases] as [string, string][]) {
-      if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes)) continue
+    for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases, ...halfCases, ...supervisorCases] as [string, string][]) {
+      if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes) || source.startsWith('.float')) continue
       const raw = parseInt(bytes.match(/../g)!.reverse().join(''), 16)
       const { op } = decode(raw)
       if (op === 'illegal' || both.includes(op)) continue
@@ -164,14 +167,14 @@ describe('RV32 reference', () => {
       if (f7) expect(plain(f7)).toBe(bits.slice(0, 7))
     }
     const added = tables('encoding-table')[1].slice(1)
-    expect(added.length).toBe(31)
+    expect(added.length).toBe(34)
     for (const [link, name, opcode, f3, top] of added) {
       const op = /\[([\w.]+)/.exec(link)![1]
       const bits = encode(op, {}).toString(2).padStart(32, '0')
       expect([ISA.get(op)!.extension, bits.slice(25), bits.slice(17, 20), bits.slice(0, plain(top).length)]).toEqual([name, plain(opcode), plain(f3), plain(top)])
     }
     const real = tables('encoding-table')[2].slice(1)
-    expect(real.length).toBe(58)
+    expect(real.length).toBe(88)
     for (const [link, name, opcode, f3, top] of real) {
       const op = /\[([\w.]+)/.exec(link)![1]
       const bits = encode(op, {}).toString(2).padStart(32, '0')
@@ -206,7 +209,7 @@ describe('RV32 reference', () => {
   it('limits in the text hold', () => {
     const ok = (s: string) => assemble(`${s}\n`).errors.length === 0
     for (const s of ['addi a0, a1, -2048', 'addi a0, a1, 2047', 'slli a0, a1, 31', 'lui a0, 0xfffff', 'li a0, -2147483648', 'li a0, 4294967295', 'andi a0, a1, 0xfffff800', 'add a0, a1, 5', 'sltu a0, a1, 5', 'sra a0, a1, 5']) expect(ok(s), s).toBe(true)
-    for (const s of ['addi a0, a1, 2048', 'addi a0, a1, -2049', 'slli a0, a1, 32', 'lui a0, 0x100000', 'li a0, 4294967296', 'subi a0, a1, 1', 'sub a0, a1, 1', 'mul a0, a1, 3', 'ori a0, a1, 0x800', 'fence.i', 'andn a0, a1, 1', 'bseti a0, a1, 32', 'rol a0, a1, 1', 'sw a0, a1', 'lw a0, a1']) expect(ok(s), s).toBe(false)
+    for (const s of ['addi a0, a1, 2048', 'addi a0, a1, -2049', 'slli a0, a1, 32', 'lui a0, 0x100000', 'li a0, 4294967296', 'subi a0, a1, 1', 'sub a0, a1, 1', 'mul a0, a1, 3', 'ori a0, a1, 0x800', 'fence.i a0', 'clmul a0, a1, 1', 'andn a0, a1, 1', 'bseti a0, a1, 32', 'rol a0, a1, 1', 'sw a0, a1', 'lw a0, a1']) expect(ok(s), s).toBe(false)
     // A branch beyond its reach becomes the pair that the text shows.
     const words = wordsOf(`beq a0, a1, far\n.space 8192\nfar: nop`)
     expect([decode(words[0]).op, decode(words[1]).op]).toEqual(['bne', 'jal'])

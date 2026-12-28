@@ -9,7 +9,8 @@ import { RV32 } from '../src/rv32/arch'
 import { assemble } from '../src/rv32/assembler'
 import { RV32_BOOK } from '../src/rv32/book'
 import { floatRegisters } from '../src/rv32/learn/reproduce'
-import { isBoxed, toNumber } from '../src/rv32/float'
+import { halfBits, halfValue } from '../src/core/vfp'
+import { precisionOf, toNumber } from '../src/rv32/float'
 import { floatNumber, regNumber } from '../src/rv32/isa'
 import { check } from '../src/rv32/learn/check'
 import { RV32_COURSE, UNITS } from '../src/rv32/learn/course'
@@ -101,7 +102,7 @@ describe('RV32 course', () => {
         seen.add(line)
         const v = c[2].startsWith('-') ? -c[2].slice(1) : +c[2]
         const f = m.f[floatNumber(c[1])]
-        if (f !== undefined) expect(toNumber(f), lines[line - 1].trim()).toBe(isBoxed(f) ? Math.fround(v) : v)
+        if (f !== undefined) expect(toNumber(f), lines[line - 1].trim()).toBe({ half: halfValue(Number(halfBits(v))), single: Math.fround(v), double: v }[precisionOf(f)])
         else expect(m.r[regNumber(c[1])], lines[line - 1].trim()).toBe(v >>> 0)
       }, input)
       claims.forEach((c, k) => { if (c) expect(seen.has(k + 1), `never checked: ${lines[k].trim()}`).toBe(true) })

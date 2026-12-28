@@ -1,4 +1,4 @@
-// Differential test: random instructions of RV32IMAFDC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
+// Differential test: random instructions of RV32IMAFDC, Zfh, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb and Zicond run on this simulator and on QEMU.
 // Skipped when qemu-system-riscv32 is not installed.
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -30,7 +30,7 @@ function randomInstruction(next: () => number): string {
   const d = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a5', 'zero'])
   const r = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'zero'])
   const imm = () => pick([0, 1, -1, 2047, -2048, n(4096) - 2048])
-  switch (n(21)) {
+  switch (n(23)) {
     case 0: case 1: return `${pick(['add', 'sub', 'sll', 'slt', 'sltu', 'xor', 'srl', 'sra', 'or', 'and'])} ${d()}, ${r()}, ${r()}`
     case 2: case 3: case 4: return `${pick(['mul', 'mulh', 'mulhsu', 'mulhu', 'div', 'divu', 'rem', 'remu'])} ${d()}, ${r()}, ${r()}`
     case 5: case 6: return `${pick(['addi', 'slti', 'sltiu', 'xori', 'ori', 'andi'])} ${d()}, ${r()}, ${imm()}`
@@ -39,6 +39,9 @@ function randomInstruction(next: () => number): string {
     case 9: { const [m, size] = pick([['sb', 1], ['sh', 2], ['sw', 4]] as const); return `${m} ${r()}, ${n(8 / size) * size}(a6)` }
     case 10: return `${pick(['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu', 'bgt', 'ble', 'bgtu', 'bleu'])} ${r()}, ${r()}, 1f\naddi a0, a0, 1\n1: xori a1, a1, 1`
     case 12: case 13: return `${pick(['sh1add', 'sh2add', 'sh3add', 'andn', 'orn', 'xnor', 'min', 'minu', 'max', 'maxu', 'rol', 'ror'])} ${d()}, ${r()}, ${r()}`
+    case 21: return `${pick(['clmul', 'clmulh', 'clmulr'])} ${d()}, ${r()}, ${r()}`
+    // Those that Zcb makes shorter.
+    case 22: { const x = d(); return pick([`mv a5, a6\n${pick([`${pick(['lbu', 'sb'])} ${d()}, ${n(5)}`, `${pick(['lhu', 'lh', 'sh'])} ${d()}, ${2 * n(3)}`])}(a5)`, `mul ${x}, ${x}, ${r()}`, `.option push\n.option arch, +zbb\n${pick(['zext.b', 'sext.b', 'zext.h', 'sext.h', 'not'])} ${x}, ${x}\n.option pop`]) }
     case 14: return `${pick(['clz', 'ctz', 'cpop', 'orc.b', 'rev8'])} ${d()}, ${r()}`
     case 15: return pick([`${pick(['bset', 'bclr', 'binv', 'bext', 'czero.eqz', 'czero.nez'])} ${d()}, ${r()}, ${r()}`, `${pick(['rori', 'bseti', 'bclri', 'binvi', 'bexti'])} ${d()}, ${r()}, ${n(32)}`])
     case 16: return `.option arch, +zbb\n${pick(['sext.b', 'sext.h', 'zext.h'])} ${d()}, ${r()}\n.option arch, -zbb`
@@ -49,7 +52,7 @@ function randomInstruction(next: () => number): string {
     case 17: return `mv a5, a6\n${pick(['lw', 'sw'])} ${d()}, ${4 * n(2)}(a5)`
     case 18: return `addi sp, a6, -64\n${pick([`addi sp, sp, ${pick([32, -48, 16, -16, 64])}\nmv ${d()}, sp`, `addi ${d()}, sp, ${4 * n(200)}`, `lw ${d()}, ${64 + 4 * n(2)}(sp)`, `sw ${r()}, ${64 + 4 * n(2)}(sp)`])}`
     default: return pick([`lui ${d()}, ${n(0x100000)}`, `auipc ${d()}, ${n(0x100000)}`, `jal ${d()}, 1f\naddi a0, a0, 1\n1:`, `la a5, 1f\njalr ${d()}, 4(a5)\n1: addi a0, a0, 1\naddi a1, a1, 1`, `${pick(['seqz', 'snez', 'sltz', 'sgtz', 'neg', 'not', 'mv', 'sext.b', 'sext.h', 'zext.b', 'zext.h'])} ${d()}, ${r()}`,
-      'fence', `sw a0, 0(a6)\nlbu a1, ${n(4)}(a6)`, `li ${d()}, ${next()}`])
+      'fence', 'fence.i', `sw a0, 0(a6)\nlbu a1, ${n(4)}(a6)`, `li ${d()}, ${next()}`])
   }
 }
 
@@ -113,15 +116,52 @@ function randomDouble(next: () => number): string {
   return `${load}\nfsrmi ${n(5)}\nfsflagsi ${pick([0, 0, 0, n(32)])}\n${op}\nfrflags a1\n${store}\nfrcsr a5`
 }
 
+const HALF = [0, 0x8000, 0x3c00, 0xbc00, 0x3bff, 0x3c01, 0x4000, 0x3800, 0x0400, 0x8400, 0x03ff, 0x0001, 0x8001, 0x7bff, 0xfbff, 0x7c00, 0xfc00, 0x7e00, 0xfe12, 0x7c01, 0xfd23, 0x6400, 0x5bff, 0x3555, 0x3e00, 0x4100, 0x7800]
+/** The same with half precision, and conversions between it and the others. */
+function randomHalf(next: () => number): string {
+  const n = (k: number) => next() % k
+  const pick = <T>(xs: T[]) => xs[n(xs.length)]
+  const near = next() & 0xffff
+  const boxed = (v: number) => 0xffffffffffff0000n | BigInt(v & 0xffff)
+  const single = (v: number) => 0xffffffff00000000n | BigInt(v >>> 0)
+  const number = (): bigint => {
+    switch (n(12)) {
+      case 0: case 1: case 2: return boxed(next())
+      case 3: case 4: case 5: return boxed(pick(HALF))
+      case 6: return boxed(near ^ n(16))
+      case 7: return boxed(near ^ 0x8000 ^ n(4))
+      // Their products are close to the smallest normal number.
+      case 8: case 9: return boxed(pick([0x1c00, 0x2000, 0x2200]) + n(0x400))
+      // Registers that hold something else.
+      case 10: return single(pick([next(), pick(REAL)]))
+      default: return (BigInt(next()) << 32n) | BigInt(next())
+    }
+  }
+  const rm = pick(['', '', ', rne', ', rtz', ', rdn', ', rup', ', rmm'])
+  const values = [number(), number(), number()]
+  const op = pick([
+    ...['fadd', 'fsub', 'fmul', 'fmul', 'fdiv', 'fdiv'].map((m) => `${m}.h fa0, fa1, fa2${rm}`), ...['fmadd', 'fmsub', 'fnmsub', 'fnmadd', 'fmadd', 'fnmadd'].map((m) => `${m}.h fa0, fa1, fa2, fa3${rm}`), `fsqrt.h fa0, fa1${rm}`, `fsqrt.h fa0, fa1${rm}`,
+    ...['fsgnj', 'fsgnjn', 'fsgnjx', 'fmin', 'fmax'].map((m) => `${m}.h fa0, fa1, fa2`), ...['feq', 'flt', 'fle'].map((m) => `${m}.h a0, fa1, fa2`), 'fclass.h a0, fa1',
+    `fcvt.w.h a0, fa1${rm}`, `fcvt.wu.h a0, fa1${rm}`, `fcvt.h.w fa0, a2${rm}`, `fcvt.h.wu fa0, a2${rm}`, `li a2, ${n(0x40000) - 0x20000}\nfcvt.h.w fa0, a2${rm}`, `li a2, ${n(0x20000)}\nfcvt.h.wu fa0, a2${rm}`,
+    'fcvt.s.h fa0, fa1', 'fcvt.d.h fa0, fa1', 'fmv.x.h a0, fa1', 'fmv.h.x fa0, a2', 'fsh fa1, 2(a6)\nflh fa0, 2(a6)', 'fadd.s fa0, fa1, fa2',
+    ...Array<string>(3).fill(`fcvt.h.s fa0, fa1${rm}`), ...Array<string>(3).fill(`fcvt.h.d fa0, fa1${rm}`),
+  ])
+  // Within the range of half precision, or just outside, some of them halfway between two such numbers.
+  if (op.startsWith('fcvt.h.s') && n(5)) values[0] = single(((n(2) << 31) | ((100 + n(46)) << 23) | (pick([next(), n(1 << 11) << 12, (n(1 << 11) << 12) + 1, -1]) & 0x7fffff)) >>> 0)
+  if (op.startsWith('fcvt.h.d') && n(5)) values[0] = (BigInt(n(2)) << 63n) | (BigInt(996 + n(46)) << 52n) | (pick([(BigInt(next()) << 20n) | 1n, BigInt(n(1 << 11)) << 41n, (BigInt(n(1 << 11)) << 41n) + 1n, -1n]) & 0xfffffffffffffn)
+  const load = values.map((v, k) => `li a2, ${v & 0xffffffffn}\nsw a2, 0(a6)\nli a3, ${v >> 32n}\nsw a3, 4(a6)\nfld fa${k + 1}, 0(a6)`).join('\n')
+  return `${load}\nfsrmi ${n(5)}\nfsflagsi ${pick([0, 0, 0, n(32)])}\n${op}\nfrflags a1\n${/ fa0/.test(op) ? pick(['fsd fa0, 0(a6)', 'fsd fa0, 0(a6)', 'fsh fa0, 0(a6)\nfmv.x.h a4, fa0']) : ''}\nfrcsr a5`
+}
+
 function buildSource(seed: number, how: string): { source: string; blocks: string[] } {
   const next = rng(seed)
   const special = [0, 1, 2, 31, 32, 33, 0x7fffffff, 0x80000000, 0xffffffff, 0xfffffffe, 0xff, 0x8000]
   const value = () => (next() % 3 === 0 ? special[next() % special.length] : next() >>> next() % 28)
   // QEMU recognises these three only within one page of memory.
   const host = ['.option push', '.option norvc', '.balign 16', 'slli zero, zero, 31', 'ebreak', 'srai zero, zero, 7', '.option pop']
-  const random = how.includes('double') ? randomDouble : how.includes('floating') ? randomFloat : randomInstruction
+  const random = how.includes('half') ? randomHalf : how.includes('double') ? randomDouble : how.includes('floating') ? randomFloat : randomInstruction
   // The third instruction makes room for turning on floating point, which QEMU needs.
-  const lines = ['_start: nop', 'lui t0, 2', 'nop', /^with /.test(how) ? '.option rvc' : '', 'li s2, 0x20000100', 'li a6, 0x20000040']
+  const lines = ['_start: nop', 'lui t0, 2', 'nop', /^with /.test(how) ? '.option arch, +zcb' : '', 'li s2, 0x20000100', 'li a6, 0x20000040']
   const blocks: string[] = []
   for (let b = 0; b < BLOCKS; b++) {
     const ins = random(next)
@@ -140,7 +180,8 @@ function buildSource(seed: number, how: string): { source: string; blocks: strin
 }
 
 describe.skipIf(!hasQemu)('RV32 execution matches QEMU', () => {
-  it.concurrent.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].map((seed) => [seed, `${(seed > 5 && seed < 12) || seed > 16 ? 'with' : 'without'} compressed instructions${seed > 13 ? ', double precision' : seed > 9 ? ', floating point' : ''}`] as const))('random program %i, %s', async (seed, how) => {
+  const kindOf = (seed: number) => `${(seed > 5 && seed < 12) || seed > 16 ? 'with' : 'without'} compressed instructions${seed > 18 ? ', half precision' : seed > 13 ? ', double precision' : seed > 9 ? ', floating point' : ''}`
+  it.concurrent.each(Array.from({ length: 22 }, (_, k) => [k + 1, kindOf(k + 1)] as const))('random program %i, %s', async (seed, how) => {
     const { source, blocks } = buildSource(seed, how)
     const { program, errors } = assemble(source)
     expect(errors).toEqual([])
@@ -151,7 +192,7 @@ describe.skipIf(!hasQemu)('RV32 execution matches QEMU', () => {
     new DataView(image.buffer).setUint32(8, 0x3002a073, true)
     writeFileSync(file, image)
     // An empty board with flat RAM from address 0. QEMU exits cleanly on SIGTERM, which would make a timeout look like a short run.
-    const q = await promisify(execFile)('qemu-system-riscv32', ['-M', 'none', '-cpu', 'rv32,zba=true,zbb=true,zbs=true,zicond=true', '-m', '600M', '-device', `loader,file=${file},addr=${CODE_BASE},force-raw=on`, '-device', `loader,addr=${CODE_BASE},cpu-num=0`,
+    const q = await promisify(execFile)('qemu-system-riscv32', ['-M', 'none', '-cpu', 'rv32,zba=true,zbb=true,zbc=true,zbs=true,zicond=true,zfh=true,zcb=true', '-m', '600M', '-device', `loader,file=${file},addr=${CODE_BASE},force-raw=on`, '-device', `loader,addr=${CODE_BASE},cpu-num=0`,
       '-display', 'none', '-monitor', 'none', '-serial', 'none', '-semihosting-config', 'enable=on,target=native'], { encoding: 'utf8', timeout: 45000, killSignal: 'SIGKILL' })
     rmSync(dir, { recursive: true })
     const m = new Machine()

@@ -29,6 +29,7 @@ const ALIASES: Record<string, string> = {
   bgt: 'blt $1, $0, $2', ble: 'bge $1, $0, $2', bgtu: 'bltu $1, $0, $2', bleu: 'bgeu $1, $0, $2',
   j: 'jal zero, $0', tail: 'jal zero, $0',
   'fmv.d': 'fsgnj.d $0, $1, $1', 'fneg.d': 'fsgnjn.d $0, $1, $1', 'fabs.d': 'fsgnjx.d $0, $1, $1', 'fgt.d': 'flt.d $0, $2, $1', 'fge.d': 'fle.d $0, $2, $1',
+  'fmv.h': 'fsgnj.h $0, $1, $1', 'fneg.h': 'fsgnjn.h $0, $1, $1', 'fabs.h': 'fsgnjx.h $0, $1, $1', 'fgt.h': 'flt.h $0, $2, $1', 'fge.h': 'fle.h $0, $2, $1',
   'fmv.s': 'fsgnj.s $0, $1, $1', 'fneg.s': 'fsgnjn.s $0, $1, $1', 'fabs.s': 'fsgnjx.s $0, $1, $1', 'fgt.s': 'flt.s $0, $2, $1', 'fge.s': 'fle.s $0, $2, $1', 'fmv.x.s': 'fmv.x.w $0, $1', 'fmv.s.x': 'fmv.w.x $0, $1',
   csrr: 'csrrs $0, $1, zero', csrw: 'csrrw zero, $0, $1', csrs: 'csrrs zero, $0, $1', csrc: 'csrrc zero, $0, $1', csrwi: 'csrrwi zero, $0, $1', csrsi: 'csrrsi zero, $0, $1', csrci: 'csrrci zero, $0, $1',
   frcsr: 'csrrs $0, fcsr, zero', frrm: 'csrrs $0, frm, zero', frflags: 'csrrs $0, fflags, zero',
@@ -50,7 +51,8 @@ export const MNEMONICS = new Set([...ISA.keys(), ...ORDERED.keys(), ...Object.ke
 const ALIAS_COUNT = new Map(Object.entries(ALIASES).map(([name, to]) => [name, Math.max(-1, ...[...to.matchAll(/\$(\d)/g)].map((m) => +m[1])) + 1]))
 const hasZbb = (arch: string) => /zbb|_b(?![a-z])/i.test(arch)
 /** The letter c among those of the base, or an extension of its own. */
-const hasC = (arch: string) => /^"?rv32[^_]*c|_c(\d|_|"|$)|_zca/i.test(arch)
+const hasC = (arch: string) => /^"?rv32[^_]*c|_c(\d|_|"|$)|_zc[ab]/i.test(arch)
+const hasZcb = (arch: string) => /_zcb/i.test(arch)
 const HI = (v: number) => (v + 0x800) & 0xfffff000
 const LOW = (v: number) => (v << 20) >> 20
 /** Constants up to 0xffffffff stand for the negative number with the same bits. */
@@ -109,12 +111,13 @@ export function assemble(source: string, short?: boolean, library = true): { pro
     const lineOf = new Map<number, number>()
     let section: Section = 'text'
     let zbb = false
+    let zcb = false
     let rvc = short === true
     /** Whether instructions may now be at any even address. */
     let halves = false
     let privileged = false
     let supervisor = false
-    const archStack: [zbb: boolean, rvc: boolean][] = []
+    const archStack: [zbb: boolean, zcb: boolean, rvc: boolean][] = []
 
     const here = () => bases[section] + bytes[section].length
     const place = (): Place => ({ at: here(), before: newLocals })
@@ -174,17 +177,19 @@ export function assemble(source: string, short?: boolean, library = true): { pro
         case '.balign': align(num(0, 1), args[1] ? num(1, 0) : undefined); return
         // Every extension is always there. This only decides about names that have another meaning without Zbb, as in GNU as.
         case '.option':
-          if (args[0] === 'push') archStack.push([zbb, rvc])
+          if (args[0] === 'push') archStack.push([zbb, zcb, rvc])
           else if (args[0] === 'pop') {
             if (!archStack.length) throw new AsmError('.option pop has no .option push before it')
-            ;[zbb, rvc] = archStack.pop()!
+            ;[zbb, zcb, rvc] = archStack.pop()!
           } else if (args[0] === 'rvc' || args[0] === 'norvc') rvc = args[0] === 'rvc'
           else if (args[0] === 'arch') for (const a of args.slice(1)) {
             zbb = /^\+(zbb|b)$/i.test(a) || (/^rv/i.test(a) ? hasZbb(a) : !/^-(zbb|b)$/i.test(a) && zbb)
-            rvc = /^\+(c|zca)$/i.test(a) || (/^rv/i.test(a) ? hasC(a) : !/^-(c|zca)$/i.test(a) && rvc)
+            zcb = /^\+zcb$/i.test(a) || (/^rv/i.test(a) ? hasZcb(a) : !/^-zcb$/i.test(a) && zcb)
+            // Zcb needs the others, so they stay as long as it does.
+            rvc = /^\+(c|zc[ab])$/i.test(a) || (/^rv/i.test(a) ? hasC(a) : (zcb || !/^-(c|zca)$/i.test(a)) && rvc)
           }
           return
-        case '.attribute': if (/^(arch|5)$/i.test(args[0] ?? '')) { zbb = hasZbb(args[1] ?? ''); rvc = hasC(args[1] ?? '') } return
+        case '.attribute': if (/^(arch|5)$/i.test(args[0] ?? '')) { zbb = hasZbb(args[1] ?? ''); zcb = hasZcb(args[1] ?? ''); rvc = hasC(args[1] ?? '') } return
         default: if (!IGNORED.has(st.op)) throw new AsmError(`Unknown directive "${st.op}"`)
       }
     }
@@ -201,7 +206,11 @@ export function assemble(source: string, short?: boolean, library = true): { pro
         const word = encode('addi', { imm: v })
         return [short === false ? word : pack(op, word)!]
       }
-      const long = instruction(op, args, size)
+      // c.sext.b and so on are one instruction, whatever sext.b is.
+      const outside = zbb
+      zbb ||= explicit !== undefined
+      let long: number[]
+      try { long = instruction(op, args, size) } finally { zbb = outside }
       if (explicit) {
         const refuse = () => new AsmError(`${op} cannot do this. It takes: ${`${op} ${explicit.syntax}`.trim()}${explicit.limits ? `, with ${explicit.limits.replaceAll('`', '')}` : ''}`)
         // Jumps that are too far away become longer.
@@ -219,7 +228,8 @@ export function assemble(source: string, short?: boolean, library = true): { pro
       if (op === 'jal' && args.length > 1) return long
       if ((op === 'jalr' || op === 'jr') && (args.length > 1 || regNumber(args[0]) < 0)) return long
       if (['beq', 'bne'].includes(op) && regNumber(args[1]) !== 0) return long
-      const words = long.map((w) => (w & 3) === 3 ? compress(w) ?? w : w)
+      if (zcb && op === 'not') { const w = pack('c.not', long[0]); if (w !== null) return [w] }
+      const words = long.map((w) => (w & 3) === 3 ? compress(w, zcb) ?? w : w)
       return bytesOf(words) < size ? long : words
     }
     const bytesOf = (words: number[]) => words.reduce((n, w) => n + ((w & 3) === 3 ? 4 : 2), 0)
@@ -284,7 +294,7 @@ export function assemble(source: string, short?: boolean, library = true): { pro
 
       if (op in ALIASES) {
         const n = ALIAS_COUNT.get(op)!
-        count(n, ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
+        count(n, SHORT[op]?.syntax ?? ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
         const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
         return instruction(name, !operands ? [] : operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), size)
       }
@@ -336,7 +346,7 @@ export function assemble(source: string, short?: boolean, library = true): { pro
           return [encode('jalr', { rd, rs1, imm: all[2] ? imm12(all[2]) : 0 })]
         }
         case 'unimp': count(0, ''); return [shrink ? 0 : 0xc0001073]
-        case 'ecall': case 'ebreak': case 'mret': case 'sret': case 'wfi': count(0, ''); return [encode(op, {})]
+        case 'ecall': case 'ebreak': case 'mret': case 'sret': case 'wfi': case 'fence.i': count(0, ''); return [encode(op, {})]
         case 'sfence.vma':
           if (args.length > 1) count(2, 'address, number of the address space')
           return [encode(op, { rs1: args.length ? reg(0) : 0, rs2: args.length > 1 ? reg(1) : 0 })]

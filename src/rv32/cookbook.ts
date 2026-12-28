@@ -883,6 +883,45 @@ end:    .byte   0
 `,
   },
   {
+    id: 'crc', group: 'bits and numbers', title: 'CRC-32',
+    output: '0x317f05ed\n',
+    source: String.raw`# Computes the checksum of ZIP files, PNG pictures and network packets, one bit at a time.
+
+${START}
+        la      a0, text
+        li      a1, 32
+        call    crc
+        li      a7, 34
+        ecall
+${NEWLINE}
+${EXIT}
+
+# a0 = CRC-32 of the a1 bytes at a0, a multiple of 4 and at least 4
+crc:
+        add     a1, a0, a1              # end
+        li      a2, -1
+        li      a5, 0xedb88320
+1:      lbu     a3, 0(a0)
+        addi    a0, a0, 1
+        xor     a2, a2, a3
+        li      a4, 8
+2:      andi    a3, a2, 1               # the bit that falls out
+        neg     a3, a3                  # as a mask
+        and     a3, a3, a5
+        srli    a2, a2, 1
+        xor     a2, a2, a3
+        addi    a4, a4, -1
+        bnez    a4, 2b
+        bne     a0, a1, 1b
+        not     a0, a2
+        ret
+
+        .data
+        .balign 4
+text:   .ascii  "Was this text damaged? Find out."
+`,
+  },
+  {
     id: 'list', group: 'structures', title: 'linked list',
     output: '9 5 1 4 1 3 \n3 1 4 1 5 9 \n',
     source: String.raw`# A list in which each entry has a value and the address of the next entry. New entries go to
@@ -1449,6 +1488,41 @@ root:
 2:      srli    a2, a2, 2
         bnez    a2, 1b
         ret
+`,
+  },
+  {
+    id: 'crc-zb', group: 'Zb', title: 'CRC-32',
+    output: '0x317f05ed\n',
+    source: String.raw`# Two multiplications without carries (Zbc) divide 32 bits at once: by the inverse, and back.
+# It takes 67 instructions, and the plain recipe 1969.
+
+${START}
+        la      a0, text
+        li      a1, 32
+        call    crc
+        li      a7, 34
+        ecall
+${NEWLINE}
+${EXIT}
+
+# a0 = CRC-32 of the a1 bytes at a0, a multiple of 4 and at least 4
+crc:
+        add     a1, a0, a1              # end
+        li      a2, -1
+        li      a4, 0xf7011641          # the inverse of the next number
+        li      a5, 0xedb88320
+1:      lw      a3, 0(a0)
+        addi    a0, a0, 4
+        xor     a2, a2, a3
+        clmul   a2, a2, a4
+        clmulr  a2, a2, a5
+        bne     a0, a1, 1b
+        not     a0, a2
+        ret
+
+        .data
+        .balign 4
+text:   .ascii  "Was this text damaged? Find out."
 `,
   },
 ]

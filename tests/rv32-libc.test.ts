@@ -142,6 +142,7 @@ describe('RV32 project for QEMU', () => {
     ['printf in many ways', `${IN}la a0, f\nla a1, s\n${pair('x', 2)}li a4, 0x12345678\ncall printf\nla a0, p\nla a1, s\nla a2, printf\nmv a3, sp\ncall printf\nli a0, 9${OUT}.data\n.balign 8\nx: .double 3.141592653589793\nf: .asciz "%s %.10f %lx|\\n"\ns: .asciz "naïve"\np: .asciz "%p %p %p"`, ''],
     ['services after printf', `la a0, f\nli a1, 1\ncall printf\nli a0, -5\n${say(1)}la a0, f\nli a1, 2\ncall printf${EXIT}.data\nf: .asciz "<%d>"`, ''],
     ['atomics and conditional zeros', `la a1, n\nli a2, 3\namoadd.w a0, a2, (a1)\n${say(1)}lw a0, 0(a1)\nczero.eqz a0, a0, a2\n${say(1)}sh1add a0, a0, a0\nrev8 a0, a0\n${say(34)}${EXIT}.data\nn: .word 4`, ''],
+    ['half precision, and the short forms of Zcb', `.option arch, +zcb\nflh fa0, h, t0\nfsqrt.h fa0, fa0\nfcvt.s.h fa0, fa0\n${say(2)}la a1, h\nlbu a0, 1(a1)\nnot a0, a0\nc.sext.b a0\nclmul a0, a0, a0\n${say(1)}${EXIT}.data\n.align 1\nh: .float16 3`, ''],
     ['compressed instructions and a breakpoint', `.option rvc\nli a0, 5\nebreak\nc.ebreak\naddi a0, a0, 1\n${say(1)}${EXIT}`, ''],
     ['sorting', SORT, ''],
     ['heap and rand', `${IN}li a0, 3000\ncall malloc\nmv s0, a0\nli a1, 0\nli a2, 3000\ncall memset\nla a1, s\naddi a0, s0, 1\ncall strcpy\naddi a0, s0, 1\ncall puts\ncall rand\nmv a2, a0\nla a0, f\nmv a1, s0\ncall printf\nmv a0, s0\ncall free\nli a0, 0${OUT}.data\ns: .asciz "unaligned"\nf: .asciz "%p %d\\n"`, ''],

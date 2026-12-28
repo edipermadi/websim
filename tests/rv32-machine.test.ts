@@ -18,6 +18,25 @@ const run = (source: string) => { const m = load(source); for (let n = 0; n < 1e
 const error = (source: string) => assemble(source).errors.map((e) => `${e.line}: ${e.message}`).join('\n')
 
 describe('RV32 machine', () => {
+  it('runs instructions that the program has written, and changed again', () => {
+    const m = run('la s0, buffer\nli t0, 0x00550513\nsw t0, 0(s0)\nli t0, 0x00008067\nsw t0, 4(s0)\nfence.i\nmv s1, ra\nli a0, 1\njalr s0\nli t0, 0x00750513\nsw t0, 0(s0)\nfence.i\njalr s0\njr s1\n.data\n.align 2\nbuffer: .space 8')
+    expect(m.stopped?.message).toBe('Program returned. a0 = 13')
+  })
+  it('keeps half-precision numbers apart from others', () => {
+    const m = run('la a1, x\nflh fa0, 0(a1)\nfcvt.s.h fa1, fa0\nfadd.h fa2, fa0, fa1\nfadd.s fa3, fa0, fa1\nfsh fa1, 2(a1)\nlhu a0, 2(a1)\nfmv.x.h a2, fa1\nret\n.data\nx: .float16 -1.5, 0')
+    expect([10, 11, 12, 13].map((k) => m.f[k])).toEqual([0xffffffffffffbe00n, 0xffffffffbfc00000n, 0xffffffffffff7e00n, 0xffffffff7fc00000n])
+    // Storing takes the lowest bits, whatever they are.
+    expect([m.r[10], m.r[12]]).toEqual([0, 0])
+    expect(run('flh fa0, 1(sp)').stopped?.message).toMatch(/not a multiple of 2/)
+    expect(run('.option norvc\nli t0, 0x6000\ncsrc mstatus, t0\nflh fa0, -4(sp)').stopped?.message).toMatch(/floating point is off/)
+  })
+  it('explains what the short forms of Zcb take', () => {
+    expect(error('c.lbu a0, 4(a1)')).toMatch(/imm from 0 to 3; registers s0, s1, a0-a5/)
+    expect(error('c.not a0, a1')).toMatch(/c\.not needs 1 operand: c\.not rd/)
+    expect(error('c.sext.b t0')).toMatch(/registers s0, s1, a0-a5/)
+    // Without C, they are their long forms, also those that are two shifts elsewhere.
+    expect(assemble('c.sext.b a0\nsext.b a0, a0', false).program!.code.length).toBe(12)
+  })
   it.each(examples.map((e) => [e.id, e] as const))('example %s', (_id, e) => {
     const m = run(e.source)
     if (e.input) {

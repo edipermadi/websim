@@ -2,7 +2,7 @@ import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
 import { doubleBits, singleBits } from '../core/vfp'
 import { CAUSE, DELEGABLE, EXTERNAL, FS, MIE, MPIE, MPP, MPRV, MXR, SIE, SOFTWARE, SPIE, SPP, SSTATUS, SUM, S_EXTERNAL, S_INTERRUPTS, S_SOFTWARE, S_TIMER, TIMER, TSR, TVM, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isReadOnly, modeName, modeOf, permits, rulesOf, type Mode, type Rule } from './csr'
-import { DYNAMIC, ROUNDING, box, calculate, formatDouble, formatSingle } from './float'
+import { DYNAMIC, ROUNDING, box, boxHalf, calculate, formatDouble, formatSingle } from './float'
 import { decode, isShort, type Instr } from './isa'
 import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, LIBC_THREAD, libcAddress, libcImage, libcName } from './libc'
 import { isPaged, rangesOf, walk, type Range } from './paging'
@@ -110,6 +110,13 @@ function mulhu(a: number, b: number): number {
   return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) >>> 0
 }
 
+/** Multiplies as if by hand in binary, but without carries. The lower and the upper half. */
+function clmul(a: number, b: number): [low: number, high: number] {
+  let low = 0, high = 0
+  for (let k = 0; k < 32; k++) if ((b >>> k) & 1) { low ^= a << k; if (k) high ^= a >>> (32 - k) }
+  return [low, high]
+}
+
 /** What an atomic instruction stores, from the old value and the register. */
 function combine(op: string, old: number, b: number): number {
   switch (op) {
@@ -128,7 +135,7 @@ function combine(op: string, old: number, b: number): number {
 /** Where a page is, and all that this depends on. The two entries are the same for a superpage. */
 interface Translation { page: number; satp: number; mode: number; flags: number; rules: Rule[]; first: number; firstValue: number; second: number; secondValue: number; base: number }
 
-/** An RV32IM hart with A, F, D, C, Zba, Zbb, Zbs and Zicond with machine, supervisor and user mode, and Sv32. */
+/** An RV32IM hart with A, F, D, C, Zfh, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb and Zicond with machine, supervisor and user mode, and Sv32. */
 export class Machine implements CoreMachine {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
@@ -861,6 +868,10 @@ export class Machine implements CoreMachine {
       case 'zext.h': r[rd] = a & 0xffff; return
       case 'rev8': r[rd] = (a << 24) | ((a & 0xff00) << 8) | ((a >>> 8) & 0xff00) | (a >>> 24); return
       case 'orc.b': { let v = 0; for (let k = 0; k < 32; k += 8) if ((a >>> k) & 0xff) v |= 0xff << k; r[rd] = v; return }
+      case 'clmul': r[rd] = clmul(a, b)[0]; return
+      case 'clmulh': r[rd] = clmul(a, b)[1]; return
+      // Bits 31 to 62 of the 63.
+      case 'clmulr': { const [low, high] = clmul(a, b); r[rd] = (high << 1) | (low >>> 31); return }
       case 'bset': r[rd] = a | (1 << (b & 31)); return
       case 'bseti': r[rd] = a | (1 << imm); return
       case 'bclr': r[rd] = a & ~(1 << (b & 31)); return
@@ -875,6 +886,10 @@ export class Machine implements CoreMachine {
         if (i.raw === PAUSE && !this.unread && this.inLibrary(pc) && this.idle(false) !== 'ready') throw new NeedsInput()
         return
       case 'lr.w': case 'sc.w': case 'amoswap.w': case 'amoadd.w': case 'amoxor.w': case 'amoand.w': case 'amoor.w': case 'amomin.w': case 'amomax.w': case 'amominu.w': case 'amomaxu.w': this.atomic(i); return
+      // Code from RAM is read again each time, so new instructions are always seen.
+      case 'fence.i': return
+      case 'flh': this.checkFloat(i); this.f[rd] = boxHalf(this.read((a + imm) >>> 0, 2)); this.markFloat(); return
+      case 'fsh': this.checkFloat(i); this.write((a + imm) >>> 0, 2, Number(this.f[i.rs2] & 0xffffn)); return
       case 'flw': this.checkFloat(i); this.f[rd] = box(this.read((a + imm) >>> 0, 4)); this.markFloat(); return
       case 'fsw': this.checkFloat(i); this.write((a + imm) >>> 0, 4, Number(this.f[i.rs2] & 0xffffffffn)); return
       case 'fld': {

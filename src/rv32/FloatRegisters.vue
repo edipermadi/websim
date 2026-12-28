@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
-import { EXCEPTIONS, ROUNDING, formatRegister, isBoxed } from './float'
+import { EXCEPTIONS, ROUNDING, formatRegister, precisionOf } from './float'
 import { FLOATS } from './isa'
 import type { Machine } from './machine'
 
@@ -15,7 +15,7 @@ const regs = computed(() => {
     const bits = machine.f[n]
     const [low, high] = [Number(bits & 0xffffffffn), Number(bits >> 32n)]
     const value = formatRegister(bits)
-    return { name, value, title: `${name} is f${n} = ${value}, ${isBoxed(bits) ? 'single' : 'double'} precision, 0x${hex(high)}${hex(low)}`, changed: low !== old[2 * n] || high !== old[2 * n + 1] }
+    return { name, value, title: `${name} is f${n} = ${value}, ${precisionOf(bits)} precision, 0x${hex(high)}${hex(low)}`, changed: low !== old[2 * n] || high !== old[2 * n + 1] }
   })
 })
 const MODES = ['to nearest', 'toward zero', 'down', 'up', 'to nearest, ties away from zero']

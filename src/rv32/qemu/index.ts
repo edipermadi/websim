@@ -1,6 +1,7 @@
 import type { Files } from '../../arch'
 import type { Program } from '../assembler'
-import { decode } from '../isa'
+import { SHORT } from '../compressed'
+import { ISA, decode } from '../isa'
 import { INTERNAL, shiftedImage } from '../libc'
 import { ADDRESSES } from '../libc/image'
 import { CODE_BASE } from '../machine'
@@ -26,10 +27,21 @@ function mainSource(source: string, p: Program): { text: string; entry: string }
 /** A program for machine mode finds the memory protection as it is after a reset. For all others, the code is read-only. */
 const startCode = (privileged: boolean): string => (privileged ? START.replace(/^.*# protect:[^]*# end of protect\n/m, '') : START)
 
-/** QEMU has the conditional zeros only if asked, and not before version 8. */
+/** QEMU has these only if asked, and not before version 8. */
 function cpuFor(p: Program): string {
   const code = new DataView(p.code.buffer, p.code.byteOffset, p.code.length)
-  return p.listing.some((e) => e.kind === 'code' && e.size === 4 && decode(code.getUint16(e.address - CODE_BASE, true) + code.getUint16(e.address - CODE_BASE + 2, true) * 65536).op.startsWith('czero')) ? 'rv32,zicond=true' : 'rv32'
+  const used = new Set<string>()
+  for (const { kind, size, address } of p.listing) {
+    // A line may be several instructions.
+    for (let at = address - CODE_BASE, end = at + size, next = at; kind === 'code' && next < end; at = next) {
+      const { op, short, size: bytes } = decode(code.getUint16(at, true) + (at + 2 < end ? code.getUint16(at + 2, true) * 65536 : 0))
+      const extension = ISA.get(op)?.extension
+      if (short && SHORT[short].zcb) used.add('zcb')
+      if (extension === 'Zicond' || extension === 'Zfh') used.add(extension.toLowerCase())
+      next = at + bytes
+    }
+  }
+  return ['rv32', ...[...used].sort().map((name) => `${name}=true`)].join(',')
 }
 
 const address = (n: number) => `0x${(n + SHIFT).toString(16)}`

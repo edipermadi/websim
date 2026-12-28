@@ -34,7 +34,7 @@ function rows(p: Program): Row[] {
 
 export const RV32: Arch<Machine, Program> = {
   title: 'RV32 simulator',
-  subtitle: 'RV32IMAFDC, Zb, Zicond, supervisor mode',
+  subtitle: 'RV32GC, Zfh, Zb, Zcb, Zicond, supervisor mode',
   storageKey: 'websim.rv32.source',
   course: RV32_KEY,
   examples,

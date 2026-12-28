@@ -1,4 +1,4 @@
-// Regenerates fixtures/encodings-rv32.json, encodings-rv32-a.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json, encodings-rv32-d.json and encodings-rv32-s.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Regenerates fixtures/encodings-rv32.json, encodings-rv32-a.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json, encodings-rv32-d.json, encodings-rv32-h.json, encodings-rv32-zcb.json and encodings-rv32-s.json: [source, hex bytes from GNU as + ld], or the error from as.
 // Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs [file ...]
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -63,8 +63,9 @@ const bits = []
 for (const m of ['sh1add', 'sh2add', 'sh3add', 'andn', 'orn', 'xnor', 'min', 'minu', 'max', 'maxu', 'rol', 'ror', 'bset', 'bclr', 'binv', 'bext', 'czero.eqz', 'czero.nez']) bits.push(`${m} a0, a1, a2`, `${m} x31, x1, x16`, `${m} zero, t6, s0`, `${m} a0, a1, 5`, `${m} a0, a1`)
 for (const m of ['rori', 'bseti', 'bclri', 'binvi', 'bexti']) bits.push(`${m} a0, a1, 0`, `${m} s11, t6, 31`, `${m} a0, a1, 32`, `${m} a0, a1, -1`, `${m} a0, a1, a2`)
 for (const m of ['clz', 'ctz', 'cpop', 'sext.b', 'sext.h', 'zext.h', 'orc.b', 'rev8', 'zext.b']) bits.push(`${m} a0, a1`, `${m} t6, s0`, `${m} a0, a1, a2`, `${m} a0, 5`)
+for (const m of ['clmul', 'clmulh', 'clmulr']) bits.push(`${m} a0, a1, a2`, `${m} x31, x1, x16`, `${m} zero, t6, s0`, `${m} a0, a1, 5`, `${m} a0, a1`)
 bits.push('.option arch, -zbb; sext.b a0, a1; .option arch, +zbb; sext.b a0, a1', '.option push; .option arch, -zbb; zext.h a0, a1; .option pop; zext.h a0, a1', '.option arch, rv32im; sext.h a0, a1', '.option arch, rv32im_zbb; sext.h a0, a1', '.option pop; nop')
-await generate('encodings-rv32-bits.json', bits, 'rv32im_zba_zbb_zbs_zicond')
+await generate('encodings-rv32-bits.json', bits, 'rv32im_zba_zbb_zbc_zbs_zicond')
 
 // Atomic instructions.
 const atomic = []
@@ -76,7 +77,7 @@ for (const m of ['lr.w', 'sc.w', 'amoswap.w', 'amoadd.w', 'amoxor.w', 'amoand.w'
 await generate('encodings-rv32-a.json', atomic, 'rv32ima')
 
 // With compressed instructions: those written as such, and those that as chooses itself.
-const short = ['nop', 'ret', 'ebreak', 'ecall', 'fence', 'jr a0', 'jr 0(a0)', 'jr 4(a0)', 'jalr a0', 'jalr ra', 'jalr ra, a0', 'jalr ra, 0(a0)', 'jalr zero, 0(ra)', 'jalr 0(a0)', 'c.nop', 'c.nop 5', 'c.nop -32', 'c.nop 0', 'c.nop 32', 'c.ebreak', 'c.jr ra', 'c.jr zero', 'c.jalr t0', 'c.jalr zero', 'c.jr a0, a1', 'c.not a0']
+const short = ['nop', 'ret', 'ebreak', 'ecall', 'fence', 'jr a0', 'jr 0(a0)', 'jr 4(a0)', 'jalr a0', 'jalr ra', 'jalr ra, a0', 'jalr ra, 0(a0)', 'jalr zero, 0(ra)', 'jalr 0(a0)', 'c.nop', 'c.nop 5', 'c.nop -32', 'c.nop 0', 'c.nop 32', 'c.ebreak', 'c.jr ra', 'c.jr zero', 'c.jalr t0', 'c.jalr zero', 'c.jr a0, a1', 'c.neg a0']
 const few = ['a0, a1', 'a0, a0', 'a0, zero', 'zero, a0', 't0, a1', 'a0, t0', 's0, a5', 'sp, sp', 'a0, 3']
 for (const m of ['c.mv', 'c.add', 'c.sub', 'c.and', 'c.or', 'c.xor', 'mv', 'not', 'neg', 'seqz', 'sext.b', 'zext.h', 'zext.b']) short.push(...few.map((x) => `${m} ${x}`))
 for (const m of ['add', 'sub', 'and', 'or', 'xor', 'sll', 'slt', 'mul']) short.push(...['a0, a0, a1', 'a0, a1, a0', 'a0, a1, a2', 'a0, zero, a1', 'a0, a1, zero', 'a0, a0, zero', 'a0, zero, a0', 'a0, zero, zero', 'zero, a0, a1', 'zero, zero, a0', 't0, t0, a0', 't0, a0, t0', 'a0, a0, t0', 'a0, a0, a0', 'a0, a0, 5'].filter((x) => m !== 'mul' || !/5/.test(x)).map((x) => `${m} ${x}`))
@@ -130,6 +131,29 @@ for (const m of ['fld', 'fsd']) double.push(...['fa0, 8(a1)', 'ft0, (sp)', 'fs11
 double.push('.double 1.5, -2, 1e10, 0.1, -0.0, .5, 3., 5e-324, 1.7976931348623157e308, 2.2250738585072014e-308', '.double inf, -inf', '.option arch, +d; fmv.d fa0, fa1')
 for (const m of ['fld', 'fsd', 'c.fld', 'c.fsd', 'c.fldsp', 'c.fsdsp']) for (const r of ['fa0', 'ft0', 'fs1']) for (const b of ['a1', 'sp', 't1']) double.push(...[0, 4, 8, 248, 256, 504, 512].map((n) => `.option rvc; ${m} ${r}, ${n}(${b}); ecall`))
 await generate('encodings-rv32-d.json', double, 'rv32imfd_zicsr')
+
+const half = ['fence.i', 'fence.i; ecall', 'fence.i a0', 'fence.i zero, zero']
+for (const m of ['fadd.h', 'fsub.h', 'fmul.h', 'fdiv.h']) half.push(...modes.map((r) => `${m} fa0, fa1, fa2${r}`), `${m} f31, ft0, fs11`, `${m} fa0, a1, fa2`, `${m} fa0, fa1`)
+for (const m of ['fmadd.h', 'fmsub.h', 'fnmsub.h', 'fnmadd.h']) half.push(...modes.map((r) => `${m} fa0, fa1, fa2, fa3${r}`), `${m} ft11, ft10, ft9, ft8`, `${m} fa0, fa1, fa2, a3`, `${m} fa0, fa1, fa2`)
+for (const m of ['fsqrt.h', 'fcvt.s.h', 'fcvt.h.s', 'fcvt.d.h', 'fcvt.h.d', 'fcvt.w.h', 'fcvt.wu.h', 'fcvt.h.w', 'fcvt.h.wu']) for (const r of ['fa0, fa1', 'fa0, a1', 'a0, fa1', 'a0, a1']) half.push(...modes.map((x) => `${m} ${r}${x}`))
+for (const m of ['fsgnj.h', 'fsgnjn.h', 'fsgnjx.h', 'fmin.h', 'fmax.h', 'feq.h', 'flt.h', 'fle.h', 'fgt.h', 'fge.h']) for (const r of ['fa0, fa1, fa2', 'a0, fa1, fa2', 't6, ft11, fs11', 'fa0, fa1', 'fa0, fa1, fa2, rtz', 'a0, fa1, 1']) half.push(`${m} ${r}`)
+for (const m of ['fmv.h', 'fneg.h', 'fabs.h', 'fclass.h', 'fmv.x.h', 'fmv.h.x']) for (const r of ['fa0, fa1', 'fa0, a1', 'a0, fa1', 'a0, a1', 'fa0']) half.push(`${m} ${r}`)
+for (const m of ['flh', 'fsh']) half.push(...['fa0, 2(a1)', 'ft0, (sp)', 'fs11, -2048(t6)', 'fa0, 2048(a1)', 'a0, 0(a1)', 'fa0, 0(fa1)', 'fa0, x', 'fa0, x, t0; .data; .half 1; x: .float16 1.5', 'fa0, x, ft0; .data; x: .float16 1.5'].map((r) => `${m} ${r}`))
+half.push('.float16 1.5, -2, 65504, 0.1, -0.0, .5, 3., 6e-8, 6.1e-5', '.float16 inf, -inf', '.option arch, +zfh; fmv.h fa0, fa1')
+await generate('encodings-rv32-h.json', half, 'rv32imfd_zicsr_zifencei_zfh')
+
+// The line at the end keeps as from filling up the code.
+const later = []
+for (const m of ['c.lbu', 'c.lhu', 'c.lh', 'c.sb', 'c.sh', 'lbu', 'lhu', 'lh', 'lb', 'sb', 'sh']) for (const r of ['a0', 't0', 'zero']) for (const b of ['a5', 's0', 'sp', 't1']) later.push(...[0, 1, 2, 3, 4, -1, -2].map((n) => `${m} ${r}, ${n}(${b}); ecall`))
+later.push('c.lbu a0, (a1); ecall', 'c.lbu a0, a1', 'c.sh a0, (a1); ecall')
+for (const m of ['c.zext.b', 'c.sext.b', 'c.zext.h', 'c.sext.h', 'c.not']) later.push(...['a0', 's1', 't0', 'zero', 'a0, a0', '5'].map((r) => `${m} ${r}; ecall`))
+for (const m of ['zext.b', 'sext.b', 'zext.h', 'sext.h', 'not']) later.push(...['a0, a0', 's1, s1', 'a0, a1', 't0, t0', 'zero, zero'].map((r) => `${m} ${r}; ecall`))
+later.push(...['a0, a1', 'a0, a0', 'a0, t0', 't0, a0', 'a0', 'a0, 5'].map((r) => `c.mul ${r}; ecall`), ...['a0, a0, a1', 'a0, a1, a0', 'a0, a1, a2', 'a0, a0, a0', 'a0, a0, t0', 't0, t0, a0'].map((r) => `mul ${r}; ecall`))
+later.push(...['a0, a0, 255', 'a0, a1, 255', 't0, t0, 255', 'a0, a0, 254', 'a0, a0, 15'].map((r) => `andi ${r}; ecall`), 'xori a0, a0, -1; ecall', 'lbu a0, x; x: ecall', 'lui a0, %hi(d); lbu a0, %lo(d)(a0); ecall; .data; d: .word 1')
+const both = 'lbu a0, 0(a1); addi a0, a0, 1; ecall'
+later.push(both, ...['.option arch, -zbb; sext.b a0, a0; zext.h a0, a0; ecall', `.option arch, -c; ${both}`, `.option arch, -zca; ${both}`, `.option arch, -zcb; ${both}`, `.option norvc; ${both}`, `.option norvc; nop; .option rvc; ${both}`, `.option arch, rv32im; ${both}`,
+  `.option arch, rv32imc; ${both}`, `.option arch, rv32im; .option arch, +zcb; ${both}`, `.option arch, rv32im_zcb; ${both}`, `.option arch, rv32im_zcb; .option norvc; nop; .option rvc; ${both}`, `.option push; .option arch, rv32im; nop; .option pop; ${both}`])
+await generate('encodings-rv32-zcb.json', later, 'rv32imc_zbb_zcb')
 
 // Supervisor mode.
 const supervisor = ['sret', 'mret', 'wfi', 'sret a0', 'sfence.vma', 'sfence.vma a0', 'sfence.vma zero, a1', 'sfence.vma a0, a1', 'sfence.vma t6, x31', 'sfence.vma a0, a1, a2', 'sfence.vma 5', 'sfence.vma a0, 5', 'sfence.vma fa0', '.option rvc; sfence.vma a0; sret; ecall']

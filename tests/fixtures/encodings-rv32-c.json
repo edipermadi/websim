@@ -24,7 +24,7 @@
 ["c.jalr t0","8292"],
 ["c.jalr zero","error: illegal operands `c.jalr zero'"],
 ["c.jr a0, a1","error: illegal operands `c.jr a0,a1'"],
-["c.not a0","error: unrecognized opcode `c.not a0', extension `zcb' required"],
+["c.neg a0","error: unrecognized opcode `c.neg a0'"],
 ["c.mv a0, a1","2e85"],
 ["c.mv a0, a0","2a85"],
 ["c.mv a0, zero","error: illegal operands `c.mv a0,zero'"],

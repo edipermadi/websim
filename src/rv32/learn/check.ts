@@ -4,7 +4,7 @@ import type { Case, Exercise, Report, Result, Trial } from '../../learn/types'
 import { bytesOf, describe, list, quote, unpack } from '../../learn/values'
 import { assemble, type Program } from '../assembler'
 import { RV32_BOOK } from '../book'
-import { formatRegister, isBoxed, toNumber } from '../float'
+import { formatRegister, precisionOf, toNumber } from '../float'
 import { FLOATS, REGISTERS } from '../isa'
 import { Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP, typist } from '../machine'
 import { IN_REGISTERS, floatRegisters, junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
@@ -78,7 +78,7 @@ function checkCase(program: Program, x: Exercise, c: Case): Result {
     const single = c.float !== undefined
     const got = m.f[A0]
     const kind = single ? 'single' : 'double'
-    if (isBoxed(got) !== single) return fail(`should return fa0 = ${real(number, single)} in ${kind} precision, but fa0 holds ${formatRegister(got)} in ${single ? 'double' : 'single'} precision.`)
+    if (precisionOf(got) !== kind) return fail(`should return fa0 = ${real(number, single)} in ${kind} precision, but fa0 holds ${formatRegister(got)} in ${precisionOf(got)} precision.`)
     const wanted = single ? Math.fround(number) : number
     if (!Object.is(toNumber(got), wanted) && !(Math.abs(toNumber(got) - number) <= Math.abs(number) * (single ? 1e-6 : 1e-14))) return fail(`should return fa0 = ${real(number, single)}, but returned ${formatRegister(got)}.`)
     want.push(`returns fa0 = ${real(number, single)}`)

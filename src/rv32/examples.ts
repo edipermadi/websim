@@ -752,6 +752,101 @@ four:   .float  4
 `,
   },
   {
+    id: 'generate', title: 'Zifencei: a program that writes code', output: '12 * 10 = 120, with 7 instructions\n12 * 255 = 3060, with 18 instructions\n12 * 1024 = 12288, with 5 instructions\n',
+    source: String.raw`# Writes a function that multiplies by a fixed number with shifts and additions, and calls it.
+# Try other factors. The new code is in RAM, at the label buffer.
+
+        .globl  _start
+_start:
+        la      s0, factors
+next:
+        lw      s1, 0(s0)
+        addi    s0, s0, 4
+        beqz    s1, done
+
+        la      a0, buffer
+        mv      a1, s1
+        call    make_multiplier
+        mv      s2, a0                  # number of instructions
+
+        li      a0, 12
+        la      t0, buffer
+        jalr    t0                      # call the new function
+        mv      s3, a0
+
+        li      a0, 12
+        call    number
+        la      a0, times
+        call    string
+        mv      a0, s1
+        call    number
+        la      a0, equals
+        call    string
+        mv      a0, s3
+        call    number
+        la      a0, with
+        call    string
+        mv      a0, s2
+        call    number
+        la      a0, end
+        call    string
+        j       next
+done:
+        li      a7, 10                  # exit
+        ecall
+
+# Writes a function to a0 that returns a0 * a1. a0 = number of its instructions.
+# The function adds up copies of its argument, shifted to the place of each 1 in the factor.
+make_multiplier:
+        mv      t0, a0
+        li      t1, 0x00050593          # mv a1, a0
+        sw      t1, 0(t0)
+        li      t1, 0x00000513          # li a0, 0
+        sw      t1, 4(t0)
+        addi    t0, t0, 8
+        li      t2, 0                   # places since the last 1
+1:      beqz    a1, 3f
+        andi    t1, a1, 1
+        beqz    t1, 2f
+        beqz    t2, 4f                  # no shift needed
+        slli    t2, t2, 20              # the distance is in bits 24 to 20
+        li      t1, 0x00059593          # slli a1, a1, 0
+        or      t1, t1, t2
+        sw      t1, 0(t0)
+        addi    t0, t0, 4
+        li      t2, 0
+4:      li      t1, 0x00b50533          # add a0, a0, a1
+        sw      t1, 0(t0)
+        addi    t0, t0, 4
+2:      srli    a1, a1, 1
+        addi    t2, t2, 1
+        j       1b
+3:      li      t1, 0x00008067          # ret
+        sw      t1, 0(t0)
+        addi    t0, t0, 4
+        fence.i                         # the CPU may still know what was here before
+        sub     a0, t0, a0
+        srli    a0, a0, 2
+        ret
+
+number: li      a7, 1
+        ecall
+        ret
+string: li      a7, 4
+        ecall
+        ret
+
+        .data
+        .balign 4
+factors: .word  10, 255, 1024, 0        # 0 is the end
+buffer: .space  4 * 67                  # the longest function: 32 ones
+times:  .asciz  " * "
+equals: .asciz  " = "
+with:   .asciz  ", with "
+end:    .asciz  " instructions\n"
+`,
+  },
+  {
     id: 'kernel', title: 'A small kernel', output: 'The kernel runs in machine mode.\nHello from user mode! 6 * 7 = 42.\nProgram 1 ended with code 0.\nLet me look into the kernel.\nProgram 2 was stopped. mcause = 5.\nNothing left to run.\n',
     source: `# A kernel in machine mode runs two programs in user mode, one after the other. It gives them
 # three system calls, with the number in a7, and survives the second program, which breaks a rule.

@@ -15,13 +15,13 @@ There is one simulator per architecture, and more are planned. `index.html` is t
 
 The ARM course is at `arm-v7/learn/`: 86 lessons in three levels, from beginner to advanced, that cover every instruction of both references: Thumb-2, ARM state, DSP, floating point and NEON. They come with exercises that are checked in the page, including bug hunts in broken code. Lessons and exercises are data in `src/learn/lessons.ts` and the `*-lessons.ts` files beside it, and the tests check that no instruction is left out and that the values in the comments are right. `check.ts` runs a learner's code on the simulator core. For a failed check, `reproduce.ts` builds a program that repeats it in the simulator, and a button there brings the fixed code back to the exercise. Progress stays in the browser. `src/learn/qemu` holds the files that the course offers for running a program with newlib's `printf` in QEMU and debugging it with GDB.
 
-The RV32 course at `rv32/learn/` has 63 lessons in the same three levels and 132 exercises, and covers all of RV32IM, atomic instructions, floating point (F and D), bit manipulation, compressed instructions, writing a small kernel in machine mode, and virtual memory. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts`, `kernel.ts`, `virtual.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
+The RV32 course at `rv32/learn/` has 66 lessons in the same three levels and 138 exercises, and covers all of RV32IM, atomic instructions, floating point (F, D and Zfh), bit manipulation, compressed instructions, code that writes code, writing a small kernel in machine mode, and virtual memory. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts`, `kernel.ts`, `virtual.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
 
 The A64 course at `arm-v8/learn/` has 60 lessons and 119 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
-The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions A, F, D, C, Zba, Zbb, Zbs and Zicond, and chapters on topics such as the calling convention, instruction formats, working without flags, traps, memory protection and interrupts. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
+The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions A, F, D, C, Zfh, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb and Zicond, and chapters on topics such as the calling convention, instruction formats, working without flags, traps, memory protection and interrupts. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
 
 The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/book/`. It has articles for every instruction and alias that the assembler knows, floating point and NEON included, with chapters on topics such as constants, addressing, vectors, rounding and sharing memory between cores. Its syntax lines are filled in and assembled to draw the encodings, so a line that the assembler does not accept fails the tests. The syntax of vector instructions is made from the assembler's own table by `vector-forms.ts`.
 
@@ -40,7 +40,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
 - On ARM v7, a cookbook of 15 small tasks, each solved in pure Thumb-2 and in pure ARM code
 - On ARM v8, a cookbook of 22 small tasks with text, arrays, numbers and data structures; six of them are also solved with NEON, to compare the number of instructions
-- On RV32, a cookbook of the same 22 tasks, and multiplication and division for chips without the M extension; six are also solved with the bit manipulation extensions
+- On RV32, a cookbook of the same 22 tasks, CRC-32, and multiplication and division for chips without the M extension; seven are also solved with the bit manipulation extensions
 - Format lines up labels, instructions, operands and comments without changing the program
 - The editor and the pane with memory and machine code can be maximized
 - Panes can be resized with the dividers between them; the page remembers it, and "Reset layout" undoes it
@@ -175,13 +175,15 @@ The **QEMU** button downloads the program as a project for the `virt` board (fro
 
 The base integer instruction set (RV32I) with multiplication and division (M), and the usual pseudo-instructions of GNU `as`, such as `li`, `la`, `call` and `beqz`.
 
-The extensions Zba, Zbb, Zbs (bit manipulation) and Zicond (conditional zero) are always available, while GNU `as` needs `-march` or `.option arch, +zbb`. As there, `sext.b`, `sext.h` and `zext.h` are two shifts unless the program turns on Zbb with `.option arch` or `.attribute arch`.
+The extensions Zba, Zbb, Zbs (bit manipulation), Zbc (multiplication without carries) and Zicond (conditional zero) are always available, while GNU `as` needs `-march` or `.option arch, +zbb`. As there, `sext.b`, `sext.h` and `zext.h` are two shifts unless the program turns on Zbb with `.option arch` or `.attribute arch`.
 
-Floating point (F and D) has single and double precision, all five rounding modes and the exception flags. It works without being turned on in `mstatus` first, unlike on real hardware. A switch above the registers shows `f0` to `f31`. As on hardware, a single-precision number has ones in the upper half of its register, and is NaN to instructions for doubles.
+Floating point (F, D and Zfh) has single, double and half precision, all five rounding modes and the exception flags. It works without being turned on in `mstatus` first, unlike on real hardware. A switch above the registers shows `f0` to `f31`. As on hardware, a number that is smaller than its register has ones above it, and is NaN to instructions for a larger precision. The services print singles and doubles, so convert halves first.
 
 Atomic instructions (A) are `lr.w`, `sc.w` and the nine `amo` instructions, with the endings `.aq`, `.rl` and `.aqrl`. There is one hart that keeps the order of its accesses, so the endings change nothing. The reservation of `lr.w` covers one word. It ends with `sc.w`, a store to that word, a trap or `mret`. Atomic instructions on devices fault.
 
-Compressed instructions (C) are used after `.option rvc` or `.option arch, +c`, with the same choices as GNU `as`. Names such as `c.addi` always work. The Compare tab shows a program as RV32IM and as RV32IMC side by side, with the size of each.
+Compressed instructions (C) are used after `.option rvc` or `.option arch, +c`, with the same choices as GNU `as`. Names such as `c.addi` always work. The later short forms of Zcb, such as `c.lbu`, are used after `.option arch, +zcb`. The Compare tab shows a program as RV32IM and as RV32IMC side by side, with the size of each.
+
+A program can write instructions to RAM and run them. `fence.i` (Zifencei) has no effect, since every instruction from RAM is read again each time.
 
 | Address | Contents |
 | --- | --- |

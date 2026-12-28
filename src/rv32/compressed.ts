@@ -1,4 +1,4 @@
-/** The C extension: instructions of 16 bits. Each does the same as one of 32 bits, its long form. */
+/** The extensions C and Zcb: instructions of 16 bits. Each does the same as one of 32 bits, its long form. */
 
 interface Short {
   /** The layout's name in the manual. */
@@ -10,8 +10,11 @@ interface Short {
   layout: string
   limits: string
   signed?: boolean
+  zcb?: true
 }
 const s = (type: string, syntax: string, long: string, layout: string, limits: string, signed = false): Short => ({ type, syntax, long, layout, limits, signed })
+/** The same for the later extension Zcb. */
+const z = (type: string, syntax: string, long: string, layout: string, limits = SMALL): Short => ({ type, syntax, long, layout, limits, zcb: true })
 
 const SMALL = 'registers `s0`, `s1`, `a0`-`a5`'
 const SIX = 'imm from -32 to 31'
@@ -19,6 +22,8 @@ const DISTANCE = 'shamt from 1 to 31'
 const WORDS = `imm a multiple of 4 from 0 to 124; ${SMALL}`
 const FLOAT_WORDS = 'imm a multiple of 4 from 0 to 124; registers `fs0`, `fs1`, `fa0`-`fa5` and `s0`, `s1`, `a0`-`a5`'
 const DOUBLES = FLOAT_WORDS.replace('4 from 0 to 124', '8 from 0 to 248')
+const BYTES = `imm from 0 to 3; ${SMALL}`
+const HALVES = `imm 0 or 2; ${SMALL}`
 const STACK = 'imm a multiple of 4 from 0 to 252'
 const WIDE_STACK = 'imm a multiple of 8 from 0 to 504'
 const JUMP = 'imm[11|4|9:8|10|6|7|3:1|5]'
@@ -59,6 +64,17 @@ export const SHORT: Record<string, Short> = {
   'c.beqz': s('CB', 'rs1, label', 'beq $0, zero, $1', "funct3=110 imm[8|4:3] rs1' imm[7:6|2:1|5] op=01", `label within about 256 bytes; ${SMALL}`, true),
   'c.bnez': s('CB', 'rs1, label', 'bne $0, zero, $1', "funct3=111 imm[8|4:3] rs1' imm[7:6|2:1|5] op=01", `label within about 256 bytes; ${SMALL}`, true),
   'c.ebreak': s('CR', '', 'ebreak', 'funct4=1001 rd/rs1=00000 rs2=00000 op=10', ''),
+  'c.lbu': z('CLB', 'rd, imm(rs1)', 'lbu $0, $1', "funct6=100000 rs1' imm[0|1] rd' op=00", BYTES),
+  'c.lhu': z('CLH', 'rd, imm(rs1)', 'lhu $0, $1', "funct6=100001 rs1' funct1=0 imm[1] rd' op=00", HALVES),
+  'c.lh': z('CLH', 'rd, imm(rs1)', 'lh $0, $1', "funct6=100001 rs1' funct1=1 imm[1] rd' op=00", HALVES),
+  'c.sb': z('CSB', 'rs2, imm(rs1)', 'sb $0, $1', "funct6=100010 rs1' imm[0|1] rs2' op=00", BYTES),
+  'c.sh': z('CSH', 'rs2, imm(rs1)', 'sh $0, $1', "funct6=100011 rs1' funct1=0 imm[1] rs2' op=00", HALVES),
+  'c.zext.b': z('CU', 'rd', 'andi $0, $0, 255', "funct6=100111 rd'/rs1' funct5=11000 op=01"),
+  'c.sext.b': z('CU', 'rd', 'sext.b $0, $0', "funct6=100111 rd'/rs1' funct5=11001 op=01"),
+  'c.zext.h': z('CU', 'rd', 'zext.h $0, $0', "funct6=100111 rd'/rs1' funct5=11010 op=01"),
+  'c.sext.h': z('CU', 'rd', 'sext.h $0, $0', "funct6=100111 rd'/rs1' funct5=11011 op=01"),
+  'c.not': z('CU', 'rd', 'xori $0, $0, -1', "funct6=100111 rd'/rs1' funct5=11101 op=01"),
+  'c.mul': z('CA', 'rd, rs2', 'mul $0, $0, $1', "funct6=100111 rd'/rs1' funct2=10 rs2' op=01"),
 }
 
 export interface Operands { rd: number; rs1: number; rs2: number; imm: number }
@@ -76,8 +92,8 @@ const LAYOUTS = new Map(Object.entries(SHORT).map(([name, { layout, long }]): [s
   })
   let mask = 0, value = 0
   for (const p of parts) { mask = (mask << p.width) | (p.value === undefined ? 0 : 2 ** p.width - 1); value = (value << p.width) | (p.value ?? 0) }
-  // Registers that the short form does not name.
-  const given: Partial<Operands> = /^c\.(f?lwsp|f?swsp|fldsp|fsdsp|addi4spn)$/.test(name) ? { rs1: 2 } : name === 'c.addi16sp' ? { rd: 2, rs1: 2 } : /^c\.jal/.test(name) ? { rd: 1 } : {}
+  // Registers and constants that the short form does not name.
+  const given: Partial<Operands> = /^c\.(f?lwsp|f?swsp|fldsp|fsdsp|addi4spn)$/.test(name) ? { rs1: 2 } : name === 'c.addi16sp' ? { rd: 2, rs1: 2 } : /^c\.jal/.test(name) ? { rd: 1 } : name === 'c.zext.b' ? { imm: 255 } : name === 'c.not' ? { imm: -1 } : {}
   return [name, { name, op: long.split(' ')[0], parts, mask, value, given, top: Math.max(0, ...parts.flatMap((p) => p.places ?? [])) }]
 }))
 /** Those with the most fixed bits come first, since they are special cases of others. */

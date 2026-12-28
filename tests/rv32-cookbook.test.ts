@@ -1,3 +1,4 @@
+import { crc32 } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/rv32/assembler'
 import { cookbook } from '../src/rv32/cookbook'
@@ -33,7 +34,7 @@ describe('RV32 cookbook', () => {
     // The comments have to fit into the editor.
     for (const l of e.source.split('\n')) expect(l.length, l).toBeLessThanOrEqual(100)
     // Only the Zb recipes need these instructions.
-    expect(/\b(orc\.b|orn|ctz|clz|cpop|min|max|sh[123]add|bset)\b +a/.test(e.source)).toBe(e.group === 'Cookbook: Zb')
+    expect(/\b(orc\.b|orn|ctz|clz|cpop|min|max|sh[123]add|bset|clmul)\b +a/.test(e.source)).toBe(e.group === 'Cookbook: Zb')
   })
   it.each(cookbook.filter((e) => e.id.endsWith('-zb')).map((e) => [e.id, e] as const))('%s says how many instructions it saves', (id, e) => {
     const plain = cookbook.find((x) => x.id === id.replace('-zb', ''))!
@@ -76,6 +77,10 @@ describe('RV32 cookbook', () => {
       for (const [key, at] of [[2, 0], [89, 8], [1, -1], [90, -1], [13, 4], [-5, -1]]) expect(first(swap(id, ['a2, 21', `a2, ${key}`]))).toBe(String(at))
       expect(first(swap(id, ['a1, 9', 'a1, 0']))).toBe('-1')
     }
+  })
+  it('computes checksums like zlib', () => {
+    const text = 'The quick brown fox jumps over the lazy dog, twice a day.....'
+    for (let n = 4; n <= 60; n += 4) for (const id of both('crc')) expect(swap(id, [/"Was .*"/, `"${text.slice(0, n)}"`], ['a1, 32', `a1, ${n}`]), `${id} ${n}`).toBe(`0x${crc32(text.slice(0, n)).toString(16).padStart(8, '0')}\n`)
   })
   it('calculates with other numbers', () => {
     const numbers = [0, 1, 2, 3, 4, 7, 10, 15, 16, 17, 99, 1000, 65535, 65536, 0x7fffffff, 0x80000000, 0xfffe0001, 0xfffe0000, 0xffffffff]

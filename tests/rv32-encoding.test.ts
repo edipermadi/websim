@@ -7,7 +7,9 @@ import bits from './fixtures/encodings-rv32-bits.json'
 import compressed from './fixtures/encodings-rv32-c.json'
 import doubles from './fixtures/encodings-rv32-d.json'
 import floats from './fixtures/encodings-rv32-f.json'
+import halves from './fixtures/encodings-rv32-h.json'
 import supervisor from './fixtures/encodings-rv32-s.json'
+import later from './fixtures/encodings-rv32-zcb.json'
 import cases from './fixtures/encodings-rv32.json'
 
 const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('').replace(/(00){64,}/g, (z) => `<${z.length / 2}>`)
@@ -25,7 +27,7 @@ describe('RV32IM', () => {
     else expect(trim(source, build(source))).toBe(trim(source, expected))
   })
   it.each(bits as [string, string][])('with bit manipulation: %s', (source, expected) => {
-    const got = build(`.option arch, +zba, +zbb, +zbs, +zicond; ${source}`)
+    const got = build(`.option arch, +zba, +zbb, +zbc, +zbs, +zicond; ${source}`)
     if (expected.startsWith('error')) expect(got).toMatch(/^error/)
     else expect(got).toBe(expected)
     if (expected.length !== 8) return
@@ -37,8 +39,8 @@ describe('RV32IM', () => {
     // GNU as also fills the end with nops.
     const end = (b: string) => b.replace(/(0100|13000000)+$/, '')
     const bad: string[] = []
-    for (const [source, expected] of compressed as [string, string][]) {
-      const got = build(`.option rvc; ${source}`)
+    for (const [source, expected, turnOn] of [...compressed.map((x) => [...x, '.option rvc']), ...later.map((x) => [...x, '.option arch, +zcb, +zbb'])]) {
+      const got = build(`${turnOn}; ${source}`)
       if (expected.startsWith('error') ? !got.startsWith('error') : end(got) !== end(expected)) bad.push(`${source}: ${got}, not ${expected}`)
     }
     expect(bad).toEqual([])
@@ -60,7 +62,7 @@ describe('RV32IM', () => {
   it('assembles floating point like GNU as', () => {
     const end = (b: string) => b.replace(/(0100|13000000)+$/, '')
     const bad: string[] = []
-    for (const [source, expected] of [...floats, ...doubles, ...supervisor] as [string, string][]) {
+    for (const [source, expected] of [...floats, ...doubles, ...halves, ...supervisor] as [string, string][]) {
       const got = build(source)
       if (expected.startsWith('error') ? !got.startsWith('error') : end(got) !== end(expected)) bad.push(`${source}: ${got}, not ${expected}`)
       if (expected.length !== 8 || source.startsWith('.')) continue
@@ -85,7 +87,7 @@ describe('RV32IM', () => {
   })
   it('disassembles compressed instructions to text that assembles to the same code', () => {
     let checked = 0
-    for (const [source, bytes] of compressed as [string, string][]) {
+    for (const [source, bytes] of [...compressed, ...later.map(([s, b]) => [s.replace(/; ecall$/, ''), b.replace(/73000000(0100)?$/, '')])]) {
       if (bytes.length !== 4 || /unimp|[.%]\w+ /.test(source.replace(/^c\./, ''))) continue
       const { mnemonic, operands } = disassemble(decode(word(bytes)), 0x10000, () => undefined)
       expect(mnemonic).toMatch(/^c\./)
@@ -107,9 +109,12 @@ describe('RV32IM', () => {
     for (const [, bytes] of cases as [string, string][]) if (bytes.length === 8) expect(fieldsOf(decode(word(bytes))).map((f) => f.bits).join('')).toBe(word(bytes).toString(2).padStart(32, '0'))
   })
   it('rejects bit patterns that are not defined', () => {
-    for (const raw of [0, 0xffffffff, 0xc0001073, 0x02051513, 0x40051513, 0x00003003, 0x00003023, 0x00002063, 0x00001067, 0x04000033, 0x40001033, 0x60351513, 0x28855513, 0x69955513, 0x0815c533, 0x0a001033, 0x00c5d553, 0x00c5e553, 0x04c5f553, 0x6cc5f543, 0x68c5d543, 0x6ac5e543, 0xd205d553, 0xe2058553, 0xf2058553, 0xc025f553, 0x20c5b553, 0xe005a553]) expect(decode(raw).op, raw.toString(16)).toBe('illegal')
+    for (const raw of [0, 0xffffffff, 0xc0001073, 0x02051513, 0x40051513, 0x00003003, 0x00003023, 0x00002063, 0x00001067, 0x04000033, 0x40001033, 0x60351513, 0x28855513, 0x69955513, 0x0815c533, 0x0a000033, 0x00c5d553, 0x00c5e553, 0x06c5f553, 0x6ec5f543, 0x0000200f, 0x4405d553, 0x40359553, 0x68c5d543, 0x6ac5e543, 0xd205d553, 0xe2058553, 0xf2058553, 0xc025f553, 0x20c5b553, 0xe005a553]) expect(decode(raw).op, raw.toString(16)).toBe('illegal')
     // Exact conversions may name a rounding mode.
     expect(decode(0xd205f553)).toMatchObject({ op: 'fcvt.d.w', rm: 7 })
+    expect(decode(0x4025f553)).toMatchObject({ op: 'fcvt.s.h', rm: 7 })
+    // The other fields of fence.i are to be ignored.
+    expect(decode(0x0ff5158f).op).toBe('fence.i')
     expect(decode(encode('addi', { rd: 1, rs1: 2, imm: -5 }))).toMatchObject({ op: 'addi', rd: 1, rs1: 2, imm: -5 })
   })
 })

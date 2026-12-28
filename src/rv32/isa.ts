@@ -1,12 +1,12 @@
 import { signExtend } from '../core/bits'
 
-/** RV32I and the extensions M, A, F, D, C, Zicsr, Zba, Zbb, Zbs and Zicond: names, encodings and bit layouts. */
+/** RV32I and the extensions M, A, F, D, C, Zicsr, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb, Zfh and Zicond: names, encodings and bit layouts. */
 import { SHORT, packBits, shortFields, unpack } from './compressed'
 import { CSRS, csrName, modeOf } from './csr'
 import { DYNAMIC, ROUNDING } from './float'
 
 export type Format = 'R' | 'I' | 'shift' | 'load' | 'S' | 'B' | 'U' | 'J' | 'fence' | 'system' | 'sfence' | 'unary' | 'round' | 'roundUnary' | 'R4' | 'csr' | 'csrImm' | 'amo' | 'reserve'
-export type Extension = 'M' | 'A' | 'F' | 'D' | 'Zicsr' | 'Zba' | 'Zbb' | 'Zbs' | 'Zicond' | 'Machine mode' | 'Supervisor mode'
+export type Extension = 'M' | 'A' | 'F' | 'D' | 'Zfh' | 'Zicsr' | 'Zifencei' | 'Zba' | 'Zbb' | 'Zbc' | 'Zbs' | 'Zicond' | 'Machine mode' | 'Supervisor mode'
 interface Definition { format: Format; opcode: number; f3?: number; /** For fmadd.s and so on, only the lowest two bits, which tell the precision. For atomic instructions, only the upper five. */ f7?: number; /** In place of funct7 and rs2, for instructions with one operand. */ f12?: number; extension?: Extension; /** Which registers are floating-point ones: d, 1 and 2 for rd, rs1 and rs2. */ floats?: string }
 
 export const REGISTERS = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6']
@@ -50,6 +50,7 @@ export const ISA = new Map<string, Definition>([
     }),
   ]),
   ...group('fence', 0x0f, { fence: [0] }),
+  ['fence.i', { format: 'system', opcode: 0x0f, f3: 1, extension: 'Zifencei' }],
   ['ecall', { format: 'system', opcode: 0x73 }],
   ['ebreak', { format: 'system', opcode: 0x73 }],
   ['mret', { format: 'system', opcode: 0x73, extension: 'Machine mode' }],
@@ -78,6 +79,17 @@ export const ISA = new Map<string, Definition>([
     ...floats('d1', unary(0x53, { 'fcvt.d.s': [0, 0x420] })), ...floats('d', unary(0x53, { 'fcvt.d.w': [0, 0xd20], 'fcvt.d.wu': [0, 0xd21] })),
     ...floats('1', unary(0x53, { 'fclass.d': [1, 0xe20] })),
   ]),
+  ...extension('Zfh', [
+    ...floats('d', group('load', 0x07, { flh: [1] })), ...floats('2', group('S', 0x27, { fsh: [1] })),
+    ...floats('d12', Object.entries({ 'fadd.h': 2, 'fsub.h': 6, 'fmul.h': 0xa, 'fdiv.h': 0xe }).map(([op, f7]): [string, Definition] => [op, { format: 'round', opcode: 0x53, f7 }])),
+    ...floats('d1', roundUnary({ 'fsqrt.h': 0x5c0 })),
+    ...floats('d12', Object.entries({ 'fmadd.h': 0x43, 'fmsub.h': 0x47, 'fnmsub.h': 0x4b, 'fnmadd.h': 0x4f }).map(([op, opcode]): [string, Definition] => [op, { format: 'R4', opcode, f7: 2 }])),
+    ...floats('d12', group('R', 0x53, { 'fsgnj.h': [0, 0x12], 'fsgnjn.h': [1, 0x12], 'fsgnjx.h': [2, 0x12], 'fmin.h': [0, 0x16], 'fmax.h': [1, 0x16] })),
+    ...floats('12', group('R', 0x53, { 'feq.h': [2, 0x52], 'flt.h': [1, 0x52], 'fle.h': [0, 0x52] })),
+    ...floats('d1', roundUnary({ 'fcvt.h.s': 0x440, 'fcvt.h.d': 0x441 })), ...floats('d1', unary(0x53, { 'fcvt.s.h': [0, 0x402], 'fcvt.d.h': [0, 0x422] })),
+    ...floats('1', roundUnary({ 'fcvt.w.h': 0xc40, 'fcvt.wu.h': 0xc41 })), ...floats('d', roundUnary({ 'fcvt.h.w': 0xd40, 'fcvt.h.wu': 0xd41 })),
+    ...floats('1', unary(0x53, { 'fmv.x.h': [0, 0xe40], 'fclass.h': [1, 0xe40] })), ...floats('d', unary(0x53, { 'fmv.h.x': [0, 0xf40] })),
+  ]),
   ...extension('Zicsr', [...group('csr', 0x73, { csrrw: [1], csrrs: [2], csrrc: [3] }), ...group('csrImm', 0x73, { csrrwi: [5], csrrsi: [6], csrrci: [7] })]),
   ...extension('Zba', group('R', 0x33, { sh1add: [2, 0x10], sh2add: [4, 0x10], sh3add: [6, 0x10] })),
   ...extension('Zbb', [
@@ -86,6 +98,7 @@ export const ISA = new Map<string, Definition>([
     ...unary(0x13, { clz: [1, 0x600], ctz: [1, 0x601], cpop: [1, 0x602], 'sext.b': [1, 0x604], 'sext.h': [1, 0x605], 'orc.b': [5, 0x287], rev8: [5, 0x698] }),
     ...unary(0x33, { 'zext.h': [4, 0x080] }),
   ]),
+  ...extension('Zbc', group('R', 0x33, { clmul: [1, 5], clmulr: [2, 5], clmulh: [3, 5] })),
   ...extension('Zbs', [
     ...group('R', 0x33, { bset: [1, 0x14], bclr: [1, 0x24], binv: [1, 0x34], bext: [5, 0x24] }),
     ...group('shift', 0x13, { bseti: [1, 0x14], bclri: [1, 0x24], binvi: [1, 0x34], bexti: [5, 0x24] }),
@@ -122,7 +135,7 @@ export const ORDERS = ['', '.rl', '.aq', '.aqrl']
 export const ORDERED = new Map([...ISA].filter(([, d]) => d.extension === 'A').flatMap(([op]) => ORDERS.slice(1).map((end, k) => [`${op}${end}`, [op, k + 1] as const] as const)))
 
 /** The whole encoding of instructions without operands. */
-const SYSTEM: Record<string, number> = { ecall: 0x00000073, ebreak: 0x00100073, wfi: 0x10500073, sret: 0x10200073, mret: 0x30200073 }
+const SYSTEM: Record<string, number> = { ecall: 0x00000073, ebreak: 0x00100073, wfi: 0x10500073, sret: 0x10200073, mret: 0x30200073, 'fence.i': 0x0000100f }
 const usesCsr = (i: Instr): boolean => i.format === 'csr' || i.format === 'csrImm'
 /** Whether a program with this instruction uses supervisor mode. */
 export const isSupervisor = (i: Instr): boolean => i.op === 'sret' || i.op === 'sfence.vma' || (usesCsr(i) && (modeOf(i.imm) === 1 || i.imm === CSRS.medeleg || i.imm === CSRS.mideleg))
@@ -181,13 +194,13 @@ export function pack(name: string, word: number): number | null {
   return back && encode(back.op, back) === word ? raw : null
 }
 
-/** The names that each operation may have, the preferred one first. */
+/** The names that each operation may have, the preferred one first. c.not is missing, since GNU as makes it of not, but not of xori. */
 const SHORTER: Record<string, string[]> = {
-  addi: ['c.addi', 'c.addi16sp', 'c.addi4spn', 'c.li'], add: ['c.mv', 'c.add'], sub: ['c.sub'], and: ['c.and'], or: ['c.or'], xor: ['c.xor'], andi: ['c.andi'], lui: ['c.lui'],
+  addi: ['c.addi', 'c.addi16sp', 'c.addi4spn', 'c.li'], add: ['c.mv', 'c.add'], sub: ['c.sub'], and: ['c.and'], or: ['c.or'], xor: ['c.xor'], andi: ['c.andi', 'c.zext.b'], lbu: ['c.lbu'], lhu: ['c.lhu'], lh: ['c.lh'], sb: ['c.sb'], sh: ['c.sh'], 'sext.b': ['c.sext.b'], 'sext.h': ['c.sext.h'], 'zext.h': ['c.zext.h'], mul: ['c.mul'], lui: ['c.lui'],
   slli: ['c.slli'], srli: ['c.srli'], srai: ['c.srai'], lw: ['c.lwsp', 'c.lw'], sw: ['c.swsp', 'c.sw'], jal: ['c.j', 'c.jal'], jalr: ['c.jr', 'c.jalr'], flw: ['c.flwsp', 'c.flw'], fsw: ['c.fswsp', 'c.fsw'], fld: ['c.fldsp', 'c.fld'], fsd: ['c.fsdsp', 'c.fsd'], beq: ['c.beqz'], bne: ['c.bnez'], ebreak: ['c.ebreak'],
 }
-/** The compressed form of an instruction where GNU as would use one, or null. */
-export function compress(word: number): number | null {
+/** The compressed form of an instruction where GNU as would use one, or null. Those of Zcb are only for CPUs that have it. */
+export function compress(word: number, zcb = false): number | null {
   const { op, format, rd, rs1, rs2, imm, floats } = decodeLong(word)
   if (word === 0x13) return pack('c.nop', word)
   const writes = ['I', 'R', 'U', 'shift', 'load'].includes(format) && op !== 'jalr' && !floats
@@ -196,7 +209,7 @@ export function compress(word: number): number | null {
   if (op === 'addi' && !imm && rs1) return pack('c.mv', encode('add', { rd, rs2: rs1 }))
   const forms = [word]
   if (['add', 'and', 'or', 'xor'].includes(op) && rs1 && rs2) forms.push(encode(op, { rd, rs1: rs2, rs2: rs1 }))
-  for (const w of forms) for (const name of SHORTER[op] ?? []) { const raw = pack(name, w); if (raw !== null) return raw }
+  for (const w of forms) for (const name of SHORTER[op] ?? []) if (zcb || !SHORT[name].zcb) { const raw = pack(name, w); if (raw !== null) return raw }
   return null
 }
 
@@ -212,6 +225,8 @@ function decodeLong(raw: number): Instr {
     // unimp writes a counter that is read-only. It is meant to be illegal.
     if (raw >>> 0 === 0xc0001073) return i
   }
+  // The other fields of fence.i have no meaning yet, and are to be ignored.
+  if (opcode === 0x0f && f3 === 1) return { ...i, op: 'fence.i', format: 'system' }
   if (opcode === 0x53 || (opcode & 0x73) === 0x43) {
     const op = (opcode === 0x53 ? rounded.get(roundKey(opcode, raw >>> 20, true)) ?? rounded.get(roundKey(opcode, f7)) : rounded.get(roundKey(opcode, f7 & 3)))
     if (op) {
@@ -232,7 +247,7 @@ function decodeLong(raw: number): Instr {
   if (single) { i.op = single; i.format = 'unary'; i.floats = ISA.get(single)!.floats; return i }
   // Other compilers may write a rounding mode where none is needed.
   const widening = opcode === 0x53 && f3 !== 5 && f3 !== 6 ? unaryByBits.get(key(opcode, 0, raw >>> 20)) : undefined
-  if (widening?.startsWith('fcvt.d')) return { ...i, op: widening, format: 'unary', floats: ISA.get(widening)!.floats, rm: f3 }
+  if (widening?.startsWith('fcvt')) return { ...i, op: widening, format: 'unary', floats: ISA.get(widening)!.floats, rm: f3 }
   const found = byBits.get(key(opcode, upper ? 0 : f3, hasF7 ? f7 : 0))
   if (!found) return i
   ;[i.op, i.format] = found

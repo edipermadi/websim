@@ -54,6 +54,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     rev8: 'Reverse the order of the bytes', 'orc.b': 'Set each byte that is not 0 to 0xff',
     'sext.b': 'Extend the sign of the low byte', 'sext.h': 'Extend the sign of the low halfword', 'zext.h': 'Keep the low halfword and clear the upper bits',
   } },
+  { title: 'Carry-less multiplication (Zbc)', entries: { clmul: 'Multiply without carries, and keep the lower 32 bits', clmulh: 'Multiply without carries, and keep the upper bits', clmulr: 'Multiply without carries, and keep bits 31 to 62' } },
   { title: 'Single bits (Zbs)', entries: {
     bset: 'Set the bit that rs2 gives', bseti: 'Set one bit', bclr: 'Clear the bit that rs2 gives', bclri: 'Clear one bit', binv: 'Invert the bit that rs2 gives', binvi: 'Invert one bit', bext: 'Get the bit that rs2 gives, as 0 or 1', bexti: 'Get one bit, as 0 or 1',
   } },
@@ -76,6 +77,16 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'fcvt.s.d': 'Convert from double to single precision', 'fcvt.d.s': 'Convert from single to double precision',
     'fcvt.w.d': 'Convert to a signed integer', 'fcvt.wu.d': 'Convert to an unsigned integer', 'fcvt.d.w': 'Convert from a signed integer', 'fcvt.d.wu': 'Convert from an unsigned integer',
   } },
+  { title: 'Half precision (Zfh)', entries: {
+    flh: 'Load a half', fsh: 'Store a half',
+    'fadd.h': 'Add', 'fsub.h': 'Subtract', 'fmul.h': 'Multiply', 'fdiv.h': 'Divide', 'fsqrt.h': 'Square root',
+    'fmadd.h': 'rs1 * rs2 + rs3, rounded once', 'fmsub.h': 'rs1 * rs2 - rs3, rounded once', 'fnmsub.h': '-(rs1 * rs2) + rs3, rounded once', 'fnmadd.h': '-(rs1 * rs2) - rs3, rounded once',
+    'fmin.h': 'Smaller of two numbers', 'fmax.h': 'Larger of two numbers', 'fsgnj.h': 'Copy rs1 with the sign of rs2', 'fsgnjn.h': 'Copy rs1 with the opposite of the sign of rs2', 'fsgnjx.h': 'Copy rs1, and change its sign if rs2 is negative',
+    'feq.h': 'Set rd to 1 if equal, otherwise to 0', 'flt.h': 'Set rd to 1 if rs1 < rs2, otherwise to 0', 'fle.h': 'Set rd to 1 if rs1 ≤ rs2, otherwise to 0', 'fclass.h': 'Tell what kind of number it is, as one of ten bits',
+    'fcvt.h.s': 'Convert from single to half precision', 'fcvt.s.h': 'Convert from half to single precision', 'fcvt.h.d': 'Convert from double to half precision', 'fcvt.d.h': 'Convert from half to double precision',
+    'fcvt.w.h': 'Convert to a signed integer', 'fcvt.wu.h': 'Convert to an unsigned integer', 'fcvt.h.w': 'Convert from a signed integer', 'fcvt.h.wu': 'Convert from an unsigned integer',
+    'fmv.x.h': 'Copy the bits to an integer register, and extend the sign', 'fmv.h.x': 'Copy the bits from an integer register',
+  } },
   { title: 'Control and status registers (Zicsr)', entries: {
     csrrw: 'Read the register and write rs1 to it', csrrs: 'Read the register and set the bits that are 1 in rs1', csrrc: 'Read the register and clear the bits that are 1 in rs1',
     csrrwi: 'Read the register and write a constant to it', csrrsi: 'Read the register and set the bits of a constant', csrrci: 'Read the register and clear the bits of a constant',
@@ -91,8 +102,13 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'c.j': 'Jump', 'c.jal': 'Jump, and put the address of the next instruction in ra', 'c.jr': 'Jump to the address in a register', 'c.jalr': 'Jump to the address in a register, and put the address of the next instruction in ra',
     'c.beqz': 'Branch if a register is 0', 'c.bnez': 'Branch if a register is not 0', 'c.ebreak': 'Stop at a breakpoint',
   } },
+  { title: 'Compressed (Zcb)', entries: {
+    'c.lbu': 'Load a byte and clear the upper bits', 'c.lhu': 'Load a halfword and clear the upper bits', 'c.lh': 'Load a halfword and extend its sign', 'c.sb': 'Store the low byte', 'c.sh': 'Store the low halfword',
+    'c.zext.b': 'Keep the low byte of rd and clear the upper bits', 'c.sext.b': 'Extend the sign of the low byte of rd', 'c.zext.h': 'Keep the low halfword of rd and clear the upper bits', 'c.sext.h': 'Extend the sign of the low halfword of rd',
+    'c.not': 'Invert all bits of rd', 'c.mul': 'Multiply rd by rs2, and keep the lower 32 bits',
+  } },
   { title: 'System', entries: {
-    ecall: 'Ask the system for a service, chosen by a7', ebreak: 'Stop at a breakpoint', fence: 'Order memory accesses; no effect here',
+    ecall: 'Ask the system for a service, chosen by a7', ebreak: 'Stop at a breakpoint', fence: 'Order memory accesses; no effect here', 'fence.i': 'Make new instructions in memory count; no effect here',
   } },
   { title: 'Machine mode', entries: {
     mret: 'Return from a trap: go to mepc, in the mode that mstatus tells', wfi: 'Sleep until an interrupt comes',
@@ -105,7 +121,7 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'not, neg': 'Invert all bits: xori with -1; negate: sub from zero', 'seqz, snez': 'Set rd to 1 if rs is zero, or not zero', 'sltz, sgtz': 'Set rd to 1 if rs is negative, or positive',
     'j label': 'Jump: jal zero', 'jr rs': 'Jump to an address: jalr zero', 'call label': 'Call a function: jal ra', 'ret': 'Return: jalr zero, 0(ra)', 'tail label': 'Jump to a function that returns to your caller',
     'beqz, bnez': 'Compare with zero and branch; also blez, bgez, bltz, bgtz', 'bgt, ble': 'blt and bge with the registers swapped; also bgtu, bleu', 'lw rd, label': 'Load from a label: auipc and lw', 'sw rs, label, t0': 'Store to a label, using t0 for the address',
-    'fmv.s, fneg.s, fabs.s': 'Copy a floating-point number, change its sign, or remove it; also with .d', 'fgt.s, fge.s': 'flt.s and fle.s with the registers swapped; also with .d', 'csrr, csrw': 'Read or write a control and status register; also csrs, csrc', 'frflags, fsflags': 'Read or write the exception flags; also frrm, fsrm, frcsr, fscsr', 'rdcycle, rdtime': 'Read a counter; also rdinstret, and with h at the end the upper half',
+    'fmv.s, fneg.s, fabs.s': 'Copy a floating-point number, change its sign, or remove it; also with .d and .h', 'fgt.s, fge.s': 'flt.s and fle.s with the registers swapped; also with .d and .h', 'csrr, csrw': 'Read or write a control and status register; also csrs, csrc', 'frflags, fsflags': 'Read or write the exception flags; also frrm, fsrm, frcsr, fscsr', 'rdcycle, rdtime': 'Read a counter; also rdinstret, and with h at the end the upper half',
     'sext.b, zext.b': 'Extend a byte to 32 bits, signed or unsigned; also sext.h, zext.h',
   } },
 ]
