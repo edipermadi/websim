@@ -51,7 +51,7 @@ function kernel(seed: number, compressed: boolean): string {
     const status = () => (pick([0, 0x1800]) | pick([0, 0x80]) | pick([0, 0, 0, 0x200000]) | pick([0, 0, 0x20000]) | 0x2000) >>> 0
     const csr = () => pick(['mscratch', 'mepc', 'mcause', 'mtval', 'mie', 'mip', 'mhartid', 'mvendorid', 'mstatush', 'misa', 'mcounteren', 'pmpaddr0', 'pmpaddr2', 'pmpcfg0', 'pmpcfg1', 'pmpaddr5', 'pmpaddr6', 'fcsr', 'frm'])
     const place = () => `la t2, buffer + ${8 * imm(9) - 4 * imm(2)}`
-    const access = () => pick([`lw ${reg()}, 0(t2)`, `lh ${reg()}, 2(t2)`, `lbu ${reg()}, 3(t2)`, `sw ${reg()}, 0(t2)`, `sb ${reg()}, 1(t2)`, `sh ${reg()}, 0(t2)`, 'flw fa0, 0(t2)', 'fsw fa0, 0(t2)', 'andi t2, t2, -8\nfld fa1, 0(t2)', 'andi t2, t2, -8\nfsd fa1, 0(t2)'])
+    const access = () => pick([`lw ${reg()}, 0(t2)`, `lh ${reg()}, 2(t2)`, `lbu ${reg()}, 3(t2)`, `sw ${reg()}, 0(t2)`, `sb ${reg()}, 1(t2)`, `sh ${reg()}, 0(t2)`, 'flw fa0, 0(t2)', 'fsw fa0, 0(t2)', 'andi t2, t2, -8\nfld fa1, 0(t2)', 'andi t2, t2, -8\nfsd fa1, 0(t2)', `amoadd.w ${reg()}, ${reg()}, (t2)`, `amomaxu.w ${reg()}, ${reg()}, (t2)`, `lr.w ${reg()}, (t2)`, `lr.w a2, (t2)\nsc.w ${reg()}, ${reg()}, (t2)`])
     const plain = () => pick([
       () => `addi ${reg()}, ${reg()}, ${imm(2000)}`, () => `xor ${reg()}, ${reg()}, ${reg()}`, () => `${place()}\n${access()}`, () => `${place()}\n${access()}`, () => 'fadd.s fa0, fa0, fa1',
       () => `csrr ${reg()}, fcsr`, () => `rdcycle a3\nli a3, 0`, () => 'rdtime a3\nli a3, 0', () => 'rdinstret a3\nli a3, 0',
@@ -240,6 +240,61 @@ describe('RV32 machine mode against QEMU', () => {
     }
     expect(bad.length ? `${bad.length} cases\n${bad.slice(0, Number(process.env.SHOW ?? 1)).join('\n----\n')}` : '').toBe('')
     expect([got.length, want.length]).toEqual([CASES * NAMES.length, CASES * NAMES.length])
+  }, 60000)
+})
+
+/** Prints the outcome of sc.w after a trap or mret, and mcause for atomic instructions that fail. The handler goes on after the instruction. */
+const TRAPS = `
+        .option norvc
+        .globl _start
+_start: la t0, handler
+        csrw mtvec, t0
+        li s2, 0x10000000
+        la s0, x
+        li t1, 9
+        lr.w t2, (s0)
+        ecall
+        sc.w s1, t1, (s0)
+        call digit
+        la t0, 1f
+        csrw mepc, t0
+        li t0, 0x1800
+        csrs mstatus, t0
+        lr.w t2, (s0)
+        mret
+1:      sc.w s1, t1, (s0)
+        call digit
+        lr.w t2, (s0)
+        sc.w s1, t2, (s0)
+        call digit
+        addi s0, s0, 2
+${['lr.w t2, (s0)', 'amoadd.w t2, t1, (s0)', 'amoswap.w.aqrl t2, t1, (s0)', 'lr.w t2, (zero)', 'amoor.w t2, t1, (zero)'].map((s) => `        ${s}\n        call digit`).join('\n')}
+        li t0, 0x100000
+        li t1, 0x5555
+        sw t1, 0(t0)
+        j .
+digit:  addi s1, s1, 48
+        sb s1, 0(s2)
+        ret
+        .balign 4
+handler: csrr s1, mcause
+        csrr t6, mepc
+        addi t6, t6, 4
+        csrw mepc, t6
+        mret
+        .data
+        .balign 4
+x:      .word 7, 0`
+describe('RV32 atomic instructions around traps', () => {
+  it.skipIf(!hasVirt)('behave as in QEMU', async () => {
+    const { program, errors } = assemble(TRAPS)
+    expect(errors).toEqual([])
+    const m = new Machine()
+    m.load(program!)
+    for (let k = 0; k < 1e4 && m.step(); k++);
+    expect(m.stopped?.message).toBe('Program exited.')
+    expect(m.output).toBe('11046657')
+    expect(await runOnVirt(TRAPS, false)).toBe(m.output)
   }, 60000)
 })
 

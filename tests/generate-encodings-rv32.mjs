@@ -1,4 +1,4 @@
-// Regenerates fixtures/encodings-rv32.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json and encodings-rv32-d.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Regenerates fixtures/encodings-rv32.json, encodings-rv32-a.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json and encodings-rv32-d.json: [source, hex bytes from GNU as + ld], or the error from as.
 // Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs [file ...]
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -65,6 +65,15 @@ for (const m of ['rori', 'bseti', 'bclri', 'binvi', 'bexti']) bits.push(`${m} a0
 for (const m of ['clz', 'ctz', 'cpop', 'sext.b', 'sext.h', 'zext.h', 'orc.b', 'rev8', 'zext.b']) bits.push(`${m} a0, a1`, `${m} t6, s0`, `${m} a0, a1, a2`, `${m} a0, 5`)
 bits.push('.option arch, -zbb; sext.b a0, a1; .option arch, +zbb; sext.b a0, a1', '.option push; .option arch, -zbb; zext.h a0, a1; .option pop; zext.h a0, a1', '.option arch, rv32im; sext.h a0, a1', '.option arch, rv32im_zbb; sext.h a0, a1', '.option pop; nop')
 await generate('encodings-rv32-bits.json', bits, 'rv32im_zba_zbb_zbs_zicond')
+
+// Atomic instructions.
+const atomic = []
+for (const m of ['lr.w', 'sc.w', 'amoswap.w', 'amoadd.w', 'amoxor.w', 'amoand.w', 'amoor.w', 'amomin.w', 'amomax.w', 'amominu.w', 'amomaxu.w']) for (const end of ['', '.aq', '.rl', '.aqrl', '.rlaq']) {
+  const values = m === 'lr.w' ? ['a0', 't6', 'zero'] : ['a0, a1', 't6, s0', 'zero, x16']
+  atomic.push(`${m}${end} ${values[0]}, (a2)`, `${m}${end} ${values[1]}, (x31)`, `${m}${end} ${values[2]}, 0(sp)`)
+  if (!end) atomic.push(`${m} ${values[0]}, 4(a2)`, `${m} ${values[0]}, a2`, `${m} ${values[0]}`, `${m} ${values[0]}, a1, (a2)`, `${m} (a2)`, `${m} ${values[0]}, x`, `${m} fa0, (a2)`, `.option rvc; ${m} ${values[0]}, (a2); ecall`)
+}
+await generate('encodings-rv32-a.json', atomic, 'rv32ima')
 
 // With compressed instructions: those written as such, and those that as chooses itself.
 const short = ['nop', 'ret', 'ebreak', 'ecall', 'fence', 'jr a0', 'jr 0(a0)', 'jr 4(a0)', 'jalr a0', 'jalr ra', 'jalr ra, a0', 'jalr ra, 0(a0)', 'jalr zero, 0(ra)', 'jalr 0(a0)', 'c.nop', 'c.nop 5', 'c.nop -32', 'c.nop 0', 'c.nop 32', 'c.ebreak', 'c.jr ra', 'c.jr zero', 'c.jalr t0', 'c.jalr zero', 'c.jr a0, a1', 'c.not a0']

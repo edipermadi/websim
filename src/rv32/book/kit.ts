@@ -14,7 +14,7 @@ import { EXPANSIONS } from './articles'
 const OPERANDS: Record<Format, string[]> = {
   R: ['rd', 'rs1', 'rs2'], I: ['rd', 'rs1', 'imm'], shift: ['rd', 'rs1', 'imm'], load: ['rd', 'imm', 'rs1'], S: ['rs2', 'imm', 'rs1'],
   B: ['rs1', 'rs2', 'imm'], U: ['rd', 'imm'], J: ['rd', 'imm'], fence: ['pred', 'succ'], system: [], unary: ['rd', 'rs1'],
-  round: ['rd', 'rs1', 'rs2', 'rm'], roundUnary: ['rd', 'rs1', 'rm'], R4: ['rd', 'rs1', 'rs2', 'rs3', 'rm'], csr: ['rd', 'csr', 'rs1'], csrImm: ['rd', 'csr', 'uimm'],
+  round: ['rd', 'rs1', 'rs2', 'rm'], roundUnary: ['rd', 'rs1', 'rm'], R4: ['rd', 'rs1', 'rs2', 'rs3', 'rm'], csr: ['rd', 'csr', 'rs1'], csrImm: ['rd', 'csr', 'uimm'], amo: ['rd', 'rs2', 'rs1'], reserve: ['rd', 'rs1'],
 }
 
 const isRegister = (name: string) => regNumber(name) >= 0 || floatNumber(name) >= 0
@@ -37,6 +37,8 @@ export function draw(pattern: string, raw: number): { type: string; fields: BitF
   const slots = i.op === 'jalr' ? OPERANDS.load : OPERANDS[i.format]
   if (given.length !== slots.length) throw new Error(`${pattern} should have ${slots.length} operands`)
   const fields = fieldsOf(i).map(({ name, bits }): BitField => {
+    // Set by an ending of the name, which the syntax leaves out.
+    if (name === 'aq' || name === 'rl') return { text: name, width: 1, fixed: false, name }
     const operand = given[slots.indexOf(/^(imm|shamt)/.test(name) ? 'imm' : name)]
     const fixed = operand === undefined || isRegister(operand) || operand in CSRS || /^-?\d/.test(operand)
     // A register goes by its name in the syntax, and a constant by the bits that this field holds.

@@ -1,13 +1,13 @@
 import { signExtend } from '../core/bits'
 
-/** RV32I and the extensions M, F, D, C, Zicsr, Zba, Zbb, Zbs and Zicond: names, encodings and bit layouts. */
+/** RV32I and the extensions M, A, F, D, C, Zicsr, Zba, Zbb, Zbs and Zicond: names, encodings and bit layouts. */
 import { SHORT, packBits, shortFields, unpack } from './compressed'
 import { csrName, isMachine } from './csr'
 import { DYNAMIC, ROUNDING } from './float'
 
-export type Format = 'R' | 'I' | 'shift' | 'load' | 'S' | 'B' | 'U' | 'J' | 'fence' | 'system' | 'unary' | 'round' | 'roundUnary' | 'R4' | 'csr' | 'csrImm'
-export type Extension = 'M' | 'F' | 'D' | 'Zicsr' | 'Zba' | 'Zbb' | 'Zbs' | 'Zicond' | 'Machine mode'
-interface Definition { format: Format; opcode: number; f3?: number; /** For fmadd.s and so on, only the lowest two bits, which tell the precision. */ f7?: number; /** In place of funct7 and rs2, for instructions with one operand. */ f12?: number; extension?: Extension; /** Which registers are floating-point ones: d, 1 and 2 for rd, rs1 and rs2. */ floats?: string }
+export type Format = 'R' | 'I' | 'shift' | 'load' | 'S' | 'B' | 'U' | 'J' | 'fence' | 'system' | 'unary' | 'round' | 'roundUnary' | 'R4' | 'csr' | 'csrImm' | 'amo' | 'reserve'
+export type Extension = 'M' | 'A' | 'F' | 'D' | 'Zicsr' | 'Zba' | 'Zbb' | 'Zbs' | 'Zicond' | 'Machine mode'
+interface Definition { format: Format; opcode: number; f3?: number; /** For fmadd.s and so on, only the lowest two bits, which tell the precision. For atomic instructions, only the upper five. */ f7?: number; /** In place of funct7 and rs2, for instructions with one operand. */ f12?: number; extension?: Extension; /** Which registers are floating-point ones: d, 1 and 2 for rd, rs1 and rs2. */ floats?: string }
 
 export const REGISTERS = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6']
 const numbers = new Map([...REGISTERS.map((n, k) => [n, k] as const), ...REGISTERS.map((_, k) => [`x${k}`, k] as const), ['fp', 8] as const])
@@ -42,6 +42,13 @@ export const ISA = new Map<string, Definition>([
   ...extension('M', group('R', 0x33, {
     mul: [0, 1], mulh: [1, 1], mulhsu: [2, 1], mulhu: [3, 1], div: [4, 1], divu: [5, 1], rem: [6, 1], remu: [7, 1],
   })),
+  ...extension('A', [
+    ...group('reserve', 0x2f, { 'lr.w': [2, 2] }),
+    ...group('amo', 0x2f, {
+      'sc.w': [2, 3], 'amoswap.w': [2, 1], 'amoadd.w': [2, 0], 'amoxor.w': [2, 4], 'amoand.w': [2, 0xc], 'amoor.w': [2, 8],
+      'amomin.w': [2, 0x10], 'amomax.w': [2, 0x14], 'amominu.w': [2, 0x18], 'amomaxu.w': [2, 0x1c],
+    }),
+  ]),
   ...group('fence', 0x0f, { fence: [0] }),
   ['ecall', { format: 'system', opcode: 0x73 }],
   ['ebreak', { format: 'system', opcode: 0x73 }],
@@ -96,6 +103,8 @@ export interface Instr {
   rs3?: number
   /** The rounding mode, for instructions that have one. */
   rm?: number
+  /** Only for atomic instructions: 2 for .aq, 1 for .rl, and 3 for both. */
+  order?: number
   /** Which registers are floating-point ones, as in the definition. */
   floats?: string
   raw: number
@@ -105,17 +114,23 @@ export interface Instr {
   short?: string
 }
 
+/** What may follow the name of an atomic instruction, by the two bits that it sets. */
+export const ORDERS = ['', '.rl', '.aq', '.aqrl']
+/** Atomic instructions with one of these endings: their name without it, and its bits. */
+export const ORDERED = new Map([...ISA].filter(([, d]) => d.extension === 'A').flatMap(([op]) => ORDERS.slice(1).map((end, k) => [`${op}${end}`, [op, k + 1] as const] as const)))
+
 /** The whole encoding of instructions without operands. */
 const SYSTEM: Record<string, number> = { ecall: 0x00000073, ebreak: 0x00100073, wfi: 0x10500073, mret: 0x30200073 }
 /** Whether a program with this instruction uses machine mode. */
 export const isPrivileged = (i: Instr): boolean => i.op === 'mret' || i.op === 'wfi' || ((i.format === 'csr' || i.format === 'csrImm') && isMachine(i.imm))
 
-export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number; imm?: number; rs3?: number; rm?: number }): number {
+export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number; imm?: number; rs3?: number; rm?: number; order?: number }): number {
   const { format, opcode, f3 = 0, f7 = 0, f12 = 0 } = ISA.get(op)!
-  const { rd = 0, rs1 = 0, rs2 = 0, imm = 0, rs3 = 0, rm = DYNAMIC } = f
+  const { rd = 0, rs1 = 0, rs2 = 0, imm = 0, rs3 = 0, rm = DYNAMIC, order = 0 } = f
   const low = opcode | (rd << 7) | (f3 << 12) | (rs1 << 15)
   switch (format) {
     case 'R': return (low | (rs2 << 20) | (f7 << 25)) >>> 0
+    case 'amo': case 'reserve': return (low | (rs2 << 20) | (order << 25) | (f7 << 27)) >>> 0
     case 'round': return (low | (rm << 12) | (rs2 << 20) | (f7 << 25)) >>> 0
     case 'roundUnary': return (low | (rm << 12) | (f12 << 20)) >>> 0
     case 'R4': return (low | (rm << 12) | (rs2 << 20) | (f7 << 25) | (rs3 << 27)) >>> 0
@@ -201,6 +216,10 @@ function decodeLong(raw: number): Instr {
     }
     if (opcode !== 0x53) return i
   }
+  if (opcode === 0x2f) {
+    const [op, format] = byBits.get(key(opcode, f3, f7 >> 2)) ?? []
+    return !op || (format === 'reserve' && i.rs2) ? i : { ...i, op, format: format!, order: f7 & 3 }
+  }
   const upper = opcode === 0x37 || opcode === 0x17 || opcode === 0x6f
   const hasF7 = opcode === 0x33 || opcode === 0x53 || (opcode === 0x13 && (f3 === 1 || f3 === 5))
   const single = hasF7 && unaryByBits.get(key(opcode, f3, raw >>> 20))
@@ -247,6 +266,8 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
       case 'round': return `${d}, ${a}, ${b}${mode}`
       case 'roundUnary': return `${d}, ${a}${mode}`
       case 'R4': return `${d}, ${a}, ${b}, ${FLOATS[i.rs3!]}${mode}`
+      case 'amo': return `${d}, ${b}, (${a})`
+      case 'reserve': return `${d}, (${a})`
       case 'csr': return `${d}, ${csrText(i.imm)}, ${a}`
       case 'csrImm': return `${d}, ${csrText(i.imm)}, ${i.rs1}`
       case 'I': return i.op === 'jalr' ? `${d}, ${i.imm}(${a})` : `${d}, ${a}, ${i.imm}`
@@ -270,7 +291,7 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
   }
   if (i.format === 'illegal' && i.size === 2) return { mnemonic: '.half', operands: `0x${i.raw.toString(16).padStart(4, '0')}` }
   if (i.format === 'illegal') return { mnemonic: '.word', operands: `0x${i.raw.toString(16).padStart(8, '0')}` }
-  return { mnemonic: i.op, operands: operands() }
+  return { mnemonic: i.op + ORDERS[i.order ?? 0], operands: operands() }
 }
 
 export interface Field { name: string; bits: string; kind: 'reg' | 'imm' | 'ctl' | 'fixed' }
@@ -282,6 +303,8 @@ const LAYOUTS: Record<Format, [name: string, width: number][]> = {
   round: [['funct7', 7], ['rs2', 5], ['rs1', 5], ['rm', 3], ['rd', 5], ['opcode', 7]],
   roundUnary: [['funct12', 12], ['rs1', 5], ['rm', 3], ['rd', 5], ['opcode', 7]],
   R4: [['rs3', 5], ['fmt', 2], ['rs2', 5], ['rs1', 5], ['rm', 3], ['rd', 5], ['opcode', 7]],
+  amo: [['funct5', 5], ['aq', 1], ['rl', 1], ['rs2', 5], ['rs1', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
+  reserve: [['funct5', 5], ['aq', 1], ['rl', 1], ['rs2', 5], ['rs1', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
   csr: [['csr', 12], ['rs1', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
   csrImm: [['csr', 12], ['uimm', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
   unary: [['funct12', 12], ['rs1', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
@@ -311,5 +334,5 @@ export const nameOf = (i: Instr) => i.short ?? i.op
 export function typeOf(i: Instr): string {
   if (i.format === 'illegal') return 'unknown'
   if (i.short) return `${SHORT[i.short].type}-type`
-  return `${i.op === 'zext.h' ? 'R' : ['load', 'shift', 'fence', 'system', 'csr', 'csrImm'].includes(i.format) || (i.format === 'unary' && !i.floats) ? 'I' : ['round', 'roundUnary', 'unary'].includes(i.format) ? 'R' : i.format}-type`
+  return `${i.op === 'zext.h' ? 'R' : ['load', 'shift', 'fence', 'system', 'csr', 'csrImm'].includes(i.format) || (i.format === 'unary' && !i.floats) ? 'I' : ['round', 'roundUnary', 'unary', 'amo', 'reserve'].includes(i.format) ? 'R' : i.format}-type`
 }

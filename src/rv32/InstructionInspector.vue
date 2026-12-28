@@ -19,6 +19,7 @@ const info = computed(() => {
   return {
     pc, text: disassemble(i, pc, (a) => [...p.symbols].find(([, v]) => v === a)?.[0]), form: typeOf(i), about: describeOp(nameOf(i)), top: 8 * i.size - 1, article: i.format === 'illegal' ? '' : `./reference/#${nameOf(i)}`,
     fields: fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) })),
+    reserved: i.op === 'sc.w' ? { holds: machine.system.reserved === machine.r[i.rs1] } : null,
     branch: i.format === 'B' ? { taken: machine.taken(i) } : null,
   }
 })
@@ -35,6 +36,7 @@ const info = computed(() => {
         {{ info.about }}.
         <a v-if="info.article" :href="info.article" target="_blank">Read more</a>
         <span v-if="info.branch" :class="info.branch.taken ? 'pass' : 'skip'">{{ info.branch.taken ? 'The condition is true, so it jumps.' : 'The condition is false, so it goes on.' }}</span>
+        <span v-if="info.reserved" :class="info.reserved.holds ? 'pass' : 'skip'">{{ info.reserved.holds ? 'The word is still reserved, so it stores.' : 'The word is not reserved, so it stores nothing.' }}</span>
       </p>
       <InstructionBits :rows="[info.fields]" :tops="[info.top]" unnamed="Not an instruction" />
     </template>

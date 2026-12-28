@@ -15,11 +15,11 @@ export async function runOnVirt(source: string, compressed: boolean): Promise<st
   const [s, o, elf, out] = ['main.s', 'main.o', 'main.elf', 'out'].map((n) => join(dir, n))
   try {
     writeFileSync(s, `${source}\n`)
-    await run('riscv64-unknown-elf-as', [`-march=rv32imfd${compressed ? 'c' : ''}_zicsr_zba_zbs_zicond`, '-mabi=ilp32d', '-mno-relax', '-o', o, s])
+    await run('riscv64-unknown-elf-as', [`-march=rv32imafd${compressed ? 'c' : ''}_zicsr_zba_zbs_zicond`, '-mabi=ilp32d', '-mno-relax', '-o', o, s])
     await run('riscv64-unknown-elf-ld', ['-m', 'elf32lriscv', '--no-relax', '--no-warn-rwx-segments', '-e', '_start', `-Ttext=0x${VIRT_CODE.toString(16)}`, `-Tdata=0x${VIRT_DATA.toString(16)}`, '-o', elf, o])
-    // Without S mode and atomics, as here. QEMU exits cleanly on SIGTERM, which would make a timeout look like a short run.
+    // Without S mode, as here. QEMU exits cleanly on SIGTERM, which would make a timeout look like a short run.
     // The output goes to a file, since QEMU loses the end of it in a pipe when the program ends.
-    await run('qemu-system-riscv32', ['-M', 'virt', '-cpu', `rv32,a=false,s=false,h=false,zawrs=false,c=${compressed},zcd=${compressed},zcf=${compressed},zba=true,zbb=true,zbs=true,zicond=true`, '-bios', 'none', '-kernel', elf, '-display', 'none', '-monitor', 'none', '-serial', `file:${out}`], { timeout: 15000, killSignal: 'SIGKILL' })
+    await run('qemu-system-riscv32', ['-M', 'virt', '-cpu', `rv32,a=true,s=false,h=false,zawrs=false,c=${compressed},zcd=${compressed},zcf=${compressed},zba=true,zbb=true,zbs=true,zicond=true`, '-bios', 'none', '-kernel', elf, '-display', 'none', '-monitor', 'none', '-serial', `file:${out}`], { timeout: 15000, killSignal: 'SIGKILL' })
     return readFileSync(out, 'utf8')
   } finally { rmSync(dir, { recursive: true }) }
 }

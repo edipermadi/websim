@@ -35,7 +35,7 @@ const M64 = (1n << 64n) - 1n
 /** The bits of mstatus that exist here. */
 const STATUS = MIE | MPIE | MPP | FS | MPRV | TW
 
-/** The state of machine mode and its devices. It is replaced as a whole when it changes. */
+/** The state of machine mode, the devices and the reservation of lr.w. It is replaced as a whole when it changes. */
 export interface System {
   /** Whether the program is in user mode. All programs start in machine mode. */
   user: boolean
@@ -62,9 +62,11 @@ export interface System {
   retired: bigint
   /** The first bytes of a character in UTF-8 that is not complete. */
   partial: readonly number[]
+  /** The address of the word that lr.w has reserved, or -1. */
+  reserved: number
 }
 /** Floating point is on from the start, unlike on a real CPU. The timer interrupt waits from the start, as in QEMU: mtimecmp is 0. */
-const START: System = { user: false, mstatus: 1 << 13, mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [] }
+const START: System = { user: false, mstatus: 1 << 13, mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [], reserved: -1 }
 
 export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; /** Whether it uses machine mode. */ privileged: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
@@ -79,7 +81,22 @@ function mulhu(a: number, b: number): number {
   return (ah * bh + Math.floor(mid / 65536) + Math.floor(low / 65536)) >>> 0
 }
 
-/** An RV32IM hart with F, D, C, Zba, Zbb, Zbs and Zicond with machine and user mode. */
+/** What an atomic instruction stores, from the old value and the register. */
+function combine(op: string, old: number, b: number): number {
+  switch (op) {
+    case 'amoadd.w': return old + b
+    case 'amoxor.w': return old ^ b
+    case 'amoand.w': return old & b
+    case 'amoor.w': return old | b
+    case 'amomin.w': return Math.min(old | 0, b | 0)
+    case 'amomax.w': return Math.max(old | 0, b | 0)
+    case 'amominu.w': return Math.min(old, b)
+    case 'amomaxu.w': return Math.max(old, b)
+    default: return b
+  }
+}
+
+/** An RV32IM hart with A, F, D, C, Zba, Zbb, Zbs and Zicond with machine and user mode. */
 export class Machine implements CoreMachine {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
@@ -224,7 +241,7 @@ export class Machine implements CoreMachine {
   private enter({ cause, value }: Cause, pc: number, interrupt = false): void {
     const s = this.system, { mstatus, mtvec } = s
     this.system = {
-      ...s, user: false, mepc: pc, mcause: (interrupt ? cause + 2 ** 31 : cause), mtval: value >>> 0, trapped: s.trapped + 1,
+      ...s, user: false, mepc: pc, mcause: (interrupt ? cause + 2 ** 31 : cause), mtval: value >>> 0, reserved: -1, trapped: s.trapped + 1,
       mstatus: (mstatus & ~(MIE | MPIE | MPP)) | (mstatus & MIE ? MPIE : 0) | (s.user ? 0 : MPP),
     }
     this.next = ((mtvec & ~3) + (interrupt && mtvec & 1 ? 4 * cause : 0)) >>> 0
@@ -253,7 +270,7 @@ export class Machine implements CoreMachine {
     const s = this.system, { mstatus } = s
     if (s.user) throw this.illegal(i, 'mret works only in machine mode')
     const machine = (mstatus & MPP) !== 0
-    this.system = { ...s, user: !machine, mstatus: (mstatus & ~(MIE | MPP | (machine ? 0 : MPRV))) | (mstatus & MPIE ? MIE : 0) | MPIE }
+    this.system = { ...s, user: !machine, reserved: -1, mstatus: (mstatus & ~(MIE | MPP | (machine ? 0 : MPRV))) | (mstatus & MPIE ? MIE : 0) | MPIE }
     this.next = this.returnAddress
   }
   private get returnAddress(): number { return (this.system.mepc & (this.compressed ? ~1 : ~3)) >>> 0 }
@@ -303,8 +320,8 @@ export class Machine implements CoreMachine {
       case CSRS.timeh: return high(this.time)
       // Bit 31 tells that floating-point registers have changed.
       case CSRS.mstatus: return (s.mstatus | ((s.mstatus & FS) === FS ? 1 << 31 : 0)) >>> 0
-      // 32 bits, and the letters F, D, I, M, U and perhaps C.
-      case CSRS.misa: return 0x40101128 + (this.compressed ? 4 : 0)
+      // 32 bits, and the letters A, F, D, I, M, U and perhaps C.
+      case CSRS.misa: return 0x40101129 + (this.compressed ? 4 : 0)
       case CSRS.mie: return s.mie
       case CSRS.mtvec: return s.mtvec
       case CSRS.mcounteren: return s.mcounteren
@@ -434,9 +451,44 @@ export class Machine implements CoreMachine {
       const code = address >= CODE_BASE && address < CODE_BASE + CODE_SIZE
       throw new Fault(`Store access fault: ${code ? `0x${hex(address)} is in the program, which is read-only` : `nothing is mapped at 0x${hex(address)}`}`, { cause: CAUSE.store, value: address })
     }
+    const { reserved } = this.system
+    if (reserved >= 0 && address < reserved + 4 && address + size > reserved) this.system = { ...this.system, reserved: -1 }
     const o = address - RAM_BASE
     this.writes = [{ address, old: this.ram.slice(o, o + size) }]
     for (let k = 0; k < size; k++) this.ram[o + k] = (k < 4 ? value : high) >>> (8 * (k & 3))
+  }
+
+  /** Loads a word that an atomic instruction is going to replace. All that can go wrong counts as a failed store. */
+  private readForStore(address: number): number {
+    this.aligned(address, 4, 'Store')
+    this.protect(address, 4, WRITE)
+    if (!this.checkRules(address, 4, READ)) throw new Fault(`Store access fault: an atomic instruction also loads, which the memory protection does not allow at 0x${hex(address)}`, { cause: CAUSE.store, value: address })
+    if (this.isDevice(address)) throw new Fault(`Store access fault: 0x${hex(address)} belongs to a device, and atomic instructions work only in memory`, { cause: CAUSE.store, value: address })
+    if (address < RAM_BASE || address >= STACK_TOP) this.write(address, 4, 0)
+    return this.word(address)
+  }
+  /** lr.w, sc.w, and the instructions that load, calculate and store in one step. */
+  private atomic(i: Instr): void {
+    const { r } = this, address = r[i.rs1], b = r[i.rs2]
+    if (i.op === 'lr.w') {
+      this.aligned(address, 4, 'Load')
+      this.protect(address, 4, READ)
+      if (this.isDevice(address)) throw new Fault(`Load access fault: 0x${hex(address)} belongs to a device, and lr.w works only in memory`, { cause: CAUSE.load, value: address })
+      r[i.rd] = this.read(address, 4)
+      this.system = { ...this.system, reserved: address }
+      return
+    }
+    const old = this.readForStore(address)
+    if (i.op === 'sc.w') {
+      const holds = this.system.reserved === address
+      if (holds) this.write(address, 4, b)
+      // It ends the reservation, whether it stores or not.
+      if (this.system.reserved >= 0) this.system = { ...this.system, reserved: -1 }
+      r[i.rd] = holds ? 0 : 1
+      return
+    }
+    this.write(address, 4, combine(i.op, old, b) >>> 0)
+    r[i.rd] = old
   }
 
   private fetch(pc: number): Instr {
@@ -569,6 +621,7 @@ export class Machine implements CoreMachine {
       case 'czero.eqz': r[rd] = b ? a : 0; return
       case 'czero.nez': r[rd] = b ? 0 : a; return
       case 'fence': return
+      case 'lr.w': case 'sc.w': case 'amoswap.w': case 'amoadd.w': case 'amoxor.w': case 'amoand.w': case 'amoor.w': case 'amomin.w': case 'amomax.w': case 'amominu.w': case 'amomaxu.w': this.atomic(i); return
       case 'flw': this.checkFloat(i); this.f[rd] = box(this.read((a + imm) >>> 0, 4)); this.markFloat(); return
       case 'fsw': this.checkFloat(i); this.write((a + imm) >>> 0, 4, Number(this.f[i.rs2] & 0xffffffffn)); return
       case 'fld': {

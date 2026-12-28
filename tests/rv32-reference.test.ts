@@ -7,6 +7,7 @@ import { KIT, draw, exampleSource, runExample, wordsOf } from '../src/rv32/book/
 import { ISA, REGISTERS, decode, encode, fieldsOf, floatNumber, regNumber } from '../src/rv32/isa'
 import { isBoxed, toNumber } from '../src/rv32/float'
 import { Machine } from '../src/rv32/machine'
+import atomicCases from './fixtures/encodings-rv32-a.json'
 import bitCases from './fixtures/encodings-rv32-bits.json'
 import doubleCases from './fixtures/encodings-rv32-d.json'
 import floatCases from './fixtures/encodings-rv32-f.json'
@@ -123,7 +124,7 @@ describe('RV32 reference', () => {
     const seen = new Set<string>()
     const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, KIT.drawings(lookup(op) as Article).find((d) => d.syntax.split(' ')[0] === op)!.parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
     let checked = 0
-    for (const [source, bytes] of [...cases, ...bitCases, ...floatCases, ...doubleCases] as [string, string][]) {
+    for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases] as [string, string][]) {
       if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes)) continue
       const raw = parseInt(bytes.match(/../g)!.reverse().join(''), 16)
       const { op } = decode(raw)
@@ -173,6 +174,13 @@ describe('RV32 reference', () => {
       const op = /\[([\w.]+)/.exec(link)![1]
       const bits = encode(op, {}).toString(2).padStart(32, '0')
       expect([ISA.get(op)!.extension, bits.slice(25), f3 === '`rm`' ? 'rm' : bits.slice(17, 20), bits.slice(0, plain(top).length)]).toEqual([name, plain(opcode), plain(f3), plain(top)])
+    }
+    const atomic = tables('encoding-table')[3].slice(1)
+    expect(atomic.length).toBe(11)
+    for (const [link, name, opcode, f3, top] of atomic) {
+      const op = /\[([\w.]+)/.exec(link)![1]
+      const bits = encode(op, {}).toString(2).padStart(32, '0')
+      expect([ISA.get(op)!.extension, bits.slice(25), bits.slice(17, 20), bits.slice(0, 5)]).toEqual([name, plain(opcode), plain(f3), plain(top)])
     }
     // The layout table against the core: each field, bit by bit.
     for (const [type, ...cells] of tables('formats')[0].slice(1)) {

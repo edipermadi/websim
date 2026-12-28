@@ -3,7 +3,7 @@
 > [!NOTE]
 > This project is 100% vibe coded using [Claude Code](https://claude.com/claude-code).
 
-Instruction set simulators for 32-bit ARM (ARM and Thumb-2), 64-bit ARM (A64) and RISC-V (RV32IMFDC with bit manipulation) that run entirely in the browser. Write assembly, step through it, and inspect every register, flag, memory byte and encoded bit.
+Instruction set simulators for 32-bit ARM (ARM and Thumb-2), 64-bit ARM (A64) and RISC-V (RV32IMAFDC with bit manipulation) that run entirely in the browser. Write assembly, step through it, and inspect every register, flag, memory byte and encoded bit.
 
 **Try it online: <https://edipermadi.github.io/websim/>**
 
@@ -15,13 +15,13 @@ There is one simulator per architecture, and more are planned. `index.html` is t
 
 The ARM course is at `arm-v7/learn/`: 86 lessons in three levels, from beginner to advanced, that cover every instruction of both references: Thumb-2, ARM state, DSP, floating point and NEON. They come with exercises that are checked in the page, including bug hunts in broken code. Lessons and exercises are data in `src/learn/lessons.ts` and the `*-lessons.ts` files beside it, and the tests check that no instruction is left out and that the values in the comments are right. `check.ts` runs a learner's code on the simulator core. For a failed check, `reproduce.ts` builds a program that repeats it in the simulator, and a button there brings the fixed code back to the exercise. Progress stays in the browser. `src/learn/qemu` holds the files that the course offers for running a program with newlib's `printf` in QEMU and debugging it with GDB.
 
-The RV32 course at `rv32/learn/` has 55 lessons in the same three levels and 113 exercises, and covers all of RV32IM, floating point (F and D), bit manipulation, compressed instructions, and writing a small kernel in machine mode. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts`, `kernel.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
+The RV32 course at `rv32/learn/` has 57 lessons in the same three levels and 118 exercises, and covers all of RV32IM, atomic instructions, floating point (F and D), bit manipulation, compressed instructions, and writing a small kernel in machine mode. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts`, `kernel.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
 
 The A64 course at `arm-v8/learn/` has 60 lessons and 119 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
 
 Two instruction references come with the ARM simulator: ARM (A32) at `arm-v7/arm/` and Thumb-2 at `arm-v7/thumb-2/`. Each has one article per instruction, NEON included, with syntax, operation, flags, encodings and a runnable example. The text is in `src/thumb2/`; `src/arm/` holds what differs in ARM state. Encodings and example results are computed by the simulator core.
 
-The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions F, D, C, Zba, Zbb, Zbs and Zicond, and chapters on topics such as the calling convention, instruction formats, working without flags, traps, memory protection and interrupts. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
+The RV32 reference at `rv32/reference/` has an article for every RV32IM instruction and pseudo-instruction and for the extensions A, F, D, C, Zba, Zbb, Zbs and Zicond, and chapters on topics such as the calling convention, instruction formats, working without flags, traps, memory protection and interrupts. Its text is in `src/rv32/book/`, and it uses the same page as the ARM references: `kit.ts` there supplies the assembler and CPU.
 
 The A64 reference at `arm-v8/reference/` is built the same way in `src/arm-v8/book/`. It has articles for every instruction and alias that the assembler knows, floating point and NEON included, with chapters on topics such as constants, addressing, vectors, rounding and sharing memory between cores. Its syntax lines are filled in and assembled to draw the encodings, so a line that the assembler does not accept fails the tests. The syntax of vector instructions is made from the assembler's own table by `vector-forms.ts`.
 
@@ -178,6 +178,8 @@ The extensions Zba, Zbb, Zbs (bit manipulation) and Zicond (conditional zero) ar
 
 Floating point (F and D) has single and double precision, all five rounding modes and the exception flags. It works without being turned on in `mstatus` first, unlike on real hardware. A switch above the registers shows `f0` to `f31`. As on hardware, a single-precision number has ones in the upper half of its register, and is NaN to instructions for doubles.
 
+Atomic instructions (A) are `lr.w`, `sc.w` and the nine `amo` instructions, with the endings `.aq`, `.rl` and `.aqrl`. There is one hart that keeps the order of its accesses, so the endings change nothing. The reservation of `lr.w` covers one word. It ends with `sc.w`, a store to that word, a trap or `mret`. Atomic instructions on devices fault.
+
 Compressed instructions (C) are used after `.option rvc` or `.option arch, +c`, with the same choices as GNU `as`. Names such as `c.addi` always work. The Compare tab shows a program as RV32IM and as RV32IMC side by side, with the size of each.
 
 | Address | Contents |
@@ -201,7 +203,7 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 
 `ebreak` pauses the program. Between `slli zero, zero, 0x1f` and `srai zero, zero, 7` it is a semihosting call instead, so the same program can run in QEMU.
 
-Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: atomics, supervisor mode, the PLIC and timing.
+Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: supervisor mode, the PLIC and timing.
 
 Programs start in machine mode. Once a program writes the address of a handler to `mtvec`, all traps go there: `ecall`, `ebreak`, faults and interrupts. Until then, the simulator answers `ecall` and stops at faults. `mret` goes to user mode, which can use only the memory that `pmpcfg0` to `pmpcfg3` and `pmpaddr0` to `pmpaddr15` allow. The devices are at the addresses of QEMU's `virt` board:
 

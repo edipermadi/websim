@@ -279,8 +279,8 @@ export const ADVANCED: Unit[] = [
       ['Why does `ecall` not print anything here?', 'There is no operating system to answer it. The CPU jumps to the address for traps, and nothing useful is there.'],
     ], exercises: [] },
     { id: 'next', title: 'Where to go from here', goal: 'Know what else there is.', blocks: [
-      'You now know the whole of RV32IM, and the extensions for floating point (F and D), bit manipulation (Zba, Zbb, Zbs and Zicond) and short instructions (C). RISC-V grows by adding such **extensions**. What you learned stays valid in all of them. [[extensions|The reference]] has the list.',
-      { table: [['Name', 'Adds'], ['A', 'atomic instructions, for several cores that share data'], ['Zicsr', 'all control registers, for timers, interrupts and modes. You have met those for floating point'], ['V', 'vectors: one instruction for many elements']] },
+      'You now know the whole of RV32IM, and the extensions for atomic instructions (A), floating point (F and D), bit manipulation (Zba, Zbb, Zbs and Zicond) and short instructions (C). RISC-V grows by adding such **extensions**. What you learned stays valid in all of them. [[extensions|The reference]] has the list.',
+      { table: [['Name', 'Adds'], ['Zicsr', 'all control registers, for timers, interrupts and modes. You have met those for floating point'], ['V', 'vectors: one instruction for many elements']] },
       '**64 bits.** RV64 is the same instruction set with wider registers. `ld` and `sd` load and store 8 bytes, and names with a `w` at the end, such as `addw`, calculate with 32 bits. Computers that run Linux use this version.',
       '**Things to do next:**',
       { list: ['Read the output of a compiler. Write a small C function and build it with `-O2 -S`. You can now follow every line.', 'Get a small board with a RISC-V microcontroller, and let a lamp blink without any library.', 'Take the interpreter from this course, and extend it until it runs a few RV32 instructions. You know all of their fields.', 'If you know ARM or want to, [[from-arm|compare the two]].'] },

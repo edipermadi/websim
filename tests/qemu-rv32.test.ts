@@ -1,4 +1,4 @@
-// Differential test: random instructions of RV32IMFDC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
+// Differential test: random instructions of RV32IMAFDC, Zba, Zbb, Zbs and Zicond run on this simulator and on QEMU.
 // Skipped when qemu-system-riscv32 is not installed.
 import { execFile, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -30,7 +30,7 @@ function randomInstruction(next: () => number): string {
   const d = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a5', 'zero'])
   const r = () => pick(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'zero'])
   const imm = () => pick([0, 1, -1, 2047, -2048, n(4096) - 2048])
-  switch (n(19)) {
+  switch (n(21)) {
     case 0: case 1: return `${pick(['add', 'sub', 'sll', 'slt', 'sltu', 'xor', 'srl', 'sra', 'or', 'and'])} ${d()}, ${r()}, ${r()}`
     case 2: case 3: case 4: return `${pick(['mul', 'mulh', 'mulhsu', 'mulhu', 'div', 'divu', 'rem', 'remu'])} ${d()}, ${r()}, ${r()}`
     case 5: case 6: return `${pick(['addi', 'slti', 'sltiu', 'xori', 'ori', 'andi'])} ${d()}, ${r()}, ${imm()}`
@@ -42,6 +42,9 @@ function randomInstruction(next: () => number): string {
     case 14: return `${pick(['clz', 'ctz', 'cpop', 'orc.b', 'rev8'])} ${d()}, ${r()}`
     case 15: return pick([`${pick(['bset', 'bclr', 'binv', 'bext', 'czero.eqz', 'czero.nez'])} ${d()}, ${r()}, ${r()}`, `${pick(['rori', 'bseti', 'bclri', 'binvi', 'bexti'])} ${d()}, ${r()}, ${n(32)}`])
     case 16: return `.option arch, +zbb\n${pick(['sext.b', 'sext.h', 'zext.h'])} ${d()}, ${r()}\n.option arch, -zbb`
+    // t5 is one of the two words. A store in between ends the reservation, unless it is to the other word.
+    case 19: return `addi t5, a6, ${4 * n(2)}\n${pick(['amoswap.w', 'amoadd.w', 'amoxor.w', 'amoand.w', 'amoor.w', 'amomin.w', 'amomax.w', 'amominu.w', 'amomaxu.w'])}${pick(['', '.aq', '.rl', '.aqrl'])} ${d()}, ${r()}, (t5)`
+    case 20: return `addi t5, a6, ${4 * n(2)}\n${pick(['', `lr.w${pick(['', '.aq', '.aqrl'])} ${d()}, (t5)\n`, `lr.w ${d()}, (t5)\n`, `lr.w ${d()}, (t5)\n`])}${pick(['', '', `sw a6, ${4 * n(2)}(a6)\n`, 'lr.w a3, (a6)\n', `sc.w a4, ${r()}, (a6)\n`])}sc.w${pick(['', '.rl'])} ${d()}, ${r()}, (t5)`
     // Registers and offsets for which loads and stores can be compressed.
     case 17: return `mv a5, a6\n${pick(['lw', 'sw'])} ${d()}, ${4 * n(2)}(a5)`
     case 18: return `addi sp, a6, -64\n${pick([`addi sp, sp, ${pick([32, -48, 16, -16, 64])}\nmv ${d()}, sp`, `addi ${d()}, sp, ${4 * n(200)}`, `lw ${d()}, ${64 + 4 * n(2)}(sp)`, `sw ${r()}, ${64 + 4 * n(2)}(sp)`])}`

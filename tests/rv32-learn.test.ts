@@ -73,11 +73,11 @@ describe('RV32 course', () => {
       for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) for (const line of source.split('\n')) { const w = /^\s+([a-z][\w.]*)/.exec(line); if (w) { used.add(RV32_BOOK.lookup(w[1])?.id ?? ''); named.add(w[1]) } }
       for (const t of blocksOf(l).flatMap(strings)) for (const x of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (x[1] ?? x[2]).match(/[a-z][a-z0-9.]*/g) ?? []) named.add(w)
     }
-    const taught = RV32_BOOK.articles.filter((x) => !/^(Z|C |F |D )|\(/.test(x.since ?? ''))
+    const taught = RV32_BOOK.articles.filter((x) => !/^(Z|A |C |F |D )|\(/.test(x.since ?? ''))
     // The extensions: every article is named, and all but some of the compressed instructions, which the assembler chooses, and rare ones are used.
     const added = RV32_BOOK.articles.filter((x) => !taught.includes(x))
     expect(added.filter((x) => !x.names.some((n) => named.has(n)) && !x.id.startsWith('c.')).map((x) => x.id)).toEqual([])
-    expect(added.filter((x) => /^Z(b|icond)|^F /.test(x.since ?? '') && !used.has(x.id)).map((x) => x.id)).toEqual([])
+    expect(added.filter((x) => /^Z(b|icond)|^[AF] /.test(x.since ?? '') && !used.has(x.id)).map((x) => x.id)).toEqual([])
     expect(taught.map((x) => x.id).filter((id) => !used.has(id) && !onlyExplained.includes(id))).toEqual([])
     expect(taught.flatMap((x) => x.names).filter((n) => !named.has(n))).toEqual([])
   })

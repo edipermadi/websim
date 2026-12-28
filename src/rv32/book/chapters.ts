@@ -6,7 +6,7 @@ import { SERVICES } from '../reference'
 
 const program = (code: string): Block => ({ code: code.split('\n').map((l) => (!l || /^(\w+:|\.|#)/.test(l) ? l : `        ${l}`)).join('\n'), run: true })
 const binary = (n: number, width: number) => `\`${n.toString(2).padStart(width, '0')}\``
-const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I', round: 'R', roundUnary: 'R', R4: 'R4', csr: 'I', csrImm: 'I' }
+const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I', round: 'R', roundUnary: 'R', R4: 'R4', csr: 'I', csrImm: 'I', amo: 'R', reserve: 'R' }
 
 /** Who must keep a register, by number. */
 const USE = (n: number): [use: string, keeps: string] => {
@@ -263,10 +263,30 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'funct7, or bits 31-20'], ...[...ISA].filter(([, d]) => /^Z(b|icond)/.test(d.extension ?? '')).map(([op, d]) => [`[[${op}]]`, d.extension!, binary(d.opcode, 7), binary(d.f3!, 3), d.f12 === undefined ? binary(d.f7!, 7) : binary(d.f12, 12)])] },
     'These are the instructions of [[floating-point]] and [[double-precision]], and for control registers. Those that round have the mode in place of funct3, shown as `rm`. Those that multiply and add have `frs3` in bits 31 to 27, and in bits 26 and 25 the precision: 00 for single and 01 for double.',
     { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'funct7, or bits 31-20'], ...[...ISA].filter(([, d]) => ['F', 'D', 'Zicsr'].includes(d.extension ?? '')).map(([op, d]) => [`[[${op}]]`, d.extension!, binary(d.opcode, 7), d.f3 === undefined ? '`rm`' : binary(d.f3, 3), d.f12 !== undefined ? binary(d.f12, 12) : d.f7 !== undefined && d.format !== 'R4' ? binary(d.f7, 7) : ''])] },
+    'These are the [[atomics|atomic instructions]]. The upper five bits select one. Bit 26 is `aq` and bit 25 is `rl`. For [[lr.w]], `rs2` is 0.',
+    { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'bits 31-27'], ...[...ISA].filter(([, d]) => d.extension === 'A').map(([op, d]) => [`[[${op}]]`, 'A', binary(d.opcode, 7), binary(d.f3!, 3), binary(d.f7!, 5)])] },
   ] },
   { id: 'floating-point', title: 'Floating point', blocks: FLOATING_POINT },
   { id: 'double-precision', title: 'Double precision', blocks: DOUBLE_PRECISION },
   { id: 'rounding', title: 'Rounding and flags', blocks: ROUNDING_AND_FLAGS },
+  { id: 'atomics', title: 'Atomic instructions', blocks: [
+    'Adding 1 to a counter in memory takes a load, an addition and a store. If another core, or the handler of an interrupt, changes the counter in between, its change is lost. The **A** extension has instructions that change memory in one step.',
+    program('la   a1, x\nli   a2, 5\namoadd.w a0, a2, (a1)   # a0 = 10\nlw   a3, x              # a3 = 15\nret\n.data\nx: .word 10'),
+    { table: [['Instruction', 'What memory becomes'], ['[[amoadd.w]]', 'the sum'], ['[[amoswap.w]]', 'the register, whatever was there'], ['[[amoand.w]], [[amoor.w]], [[amoxor.w]]', 'the value with bits cleared, set or flipped'], ['[[amomin.w]], [[amomax.w]]', 'the smaller or larger number, signed'], ['[[amominu.w]], [[amomaxu.w]]', 'the smaller or larger number, unsigned']] },
+    'All of them put the **old** value in `rd`. Their names start with AMO, for atomic memory operation.',
+    '**Anything else** is built from a pair. [[lr.w]] loads a word and reserves it. [[sc.w]] stores only if the reservation still holds, and gives 0 if it did. Otherwise, start again with the new value. This multiplies by 3:',
+    program('la   a1, x\n1:\nlr.w a0, (a1)           # a0 = 14\nsh1add a0, a0, a0       # a0 = 42\nsc.w a2, a0, (a1)       # a2 = 0\nbnez a2, 1b\nlw   a3, x              # a3 = 42\nret\n.data\nx: .word 14'),
+    '**Rules for the pair.** From [[lr.w]] to the branch back, use at most 16 instructions of the base, one after the other in memory, without other loads, stores, loops, [[fence]] or [[ecall]]. Then the CPU promises that the loop ends at some point. Beyond this, `sc.w` may fail every time.',
+    '**Order.** A CPU may do its loads and stores in another order than the program has them. One core never notices, but another may see a flag before the data that it announces. An ending of the name prevents this:',
+    { table: [['Ending', 'Order', 'Use'], ['none', 'only the change itself is safe', 'counters'], ['`.aq`', 'acquire: before all later accesses', 'taking a lock'], ['`.rl`', 'release: after all earlier accesses', 'giving back a lock'], ['`.aqrl`', 'both', 'what C and C++ do by default']] },
+    'Ordinary loads and stores have no such endings. Put a [[fence]] next to them.',
+    '**A lock** is a word that is 0 when it is free. Whoever swaps in a 1 and gets a 0 has it:',
+    program('la   a1, lock\nli   t0, 1\n1:\namoswap.w.aq a0, t0, (a1)       # a0 = 0\nbnez a0, 1b             # somebody holds it\n# ... here is our turn ...\namoswap.w.rl zero, zero, (a1)   # give it back\nlw   a2, lock           # a2 = 0\nret\n.data\nlock: .word 0'),
+    '**With one core**, all this still matters, because an interrupt can come between a load and a store. The alternative is to turn interrupts off for a moment, with `csrci mstatus, 8`. That works only in machine mode, and does not stop other cores. A handler must never wait for a lock that the interrupted program holds: neither would ever go on.',
+    '**Faults.** The address must be a multiple of 4. For [[lr.w]], failures count as failed loads. For all others they count as failed stores, even if the program may only not load there. See [[traps]].',
+    '**In the simulator** there is one core, and accesses keep their order, so the endings and [[fence]] change nothing. The reservation covers exactly one word. It ends with [[sc.w]], with any store to that word, with a trap and with [[mret]]. On real CPUs it may cover more, such as 64 bytes, and end more often. Devices do not accept atomic instructions here.',
+    '**Which CPUs?** Most, but not the smallest: the A in a name such as `rv32imac` tells. Newer documents split it into **Zalrsc**, the pair, and **Zaamo**, all the others.',
+  ] },
   { id: 'syntax', title: 'Writing assembly', blocks: [
     'A line holds labels, one instruction or directive, and a comment, all optional. The simulator follows GNU `as`.',
     { table: [['Element', 'Meaning'], ['`# text`', 'comment to the end of the line'], ['`/* text */`', 'comment over any number of lines'], ['`name:`', 'label: a name for this address'], ['`1:`', 'local label, which may be used again and again; `1b` is the last one before, `1f` the next one after'], ['`;`', 'separates two instructions on one line'], ['`.`', 'the current address'], ['`42`, `0x2a`, `0b101010`, `\'*\'`', 'numbers; a character stands for its code'], ['`(LIMIT + 1) * 4`', 'constants may be calculated']] },
@@ -298,8 +318,8 @@ export const CHAPTERS: Chapter[] = [
     '**When a return goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
-    'The simulator has the base and M, and Zba, Zbb, Zbs and Zicond from [[bit-manipulation]], C from [[compressed]], and F and D from [[floating-point]] and [[double-precision]]. It also has Zicsr, and [[machine-mode|machine and user mode]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
-    { table: [['Extension', 'Adds', 'For example'], ['A', 'atomic operations for several cores', '`lr.w`, `sc.w`, `amoadd.w`'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zifencei', 'for programs that change their own code', '`fence.i`']] },
+    'The simulator has the base and M, A from [[atomics]], and Zba, Zbb, Zbs and Zicond from [[bit-manipulation]], C from [[compressed]], and F and D from [[floating-point]] and [[double-precision]]. It also has Zicsr, and [[machine-mode|machine and user mode]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
+    { table: [['Extension', 'Adds', 'For example'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zifencei', 'for programs that change their own code', '`fence.i`']] },
     '**G** is short for I, M, A, F, D, Zicsr and Zifencei together. A name such as `rv32imac` lists the extensions of many microcontrollers.',
     '**Supervisor mode** lies between machine and user mode. Large systems such as Linux run in it, with virtual memory. Its registers start with `s`, as in `satp`, and it adds `sret` and `sfence.vma`. The simulator does not have it, as many microcontrollers do not.',
     '**RV64** has the same instructions with 64-bit registers, and more with a `w` at the end, such as `addw`, for 32-bit calculations. Machine code for RV32 does not run on it unchanged.',
@@ -332,6 +352,7 @@ export const CHAPTERS: Chapter[] = [
     '**The way back.** `mepc` is always the instruction that caused the trap. After an `ecall`, the handler adds 4. After a fault, it can repair the cause and return, so that the instruction runs again. To leave out a bad instruction, add its length. That may be 2 with [[compressed]] instructions, if its lowest 2 bits are not 11.',
     '**A stack for the handler.** The `sp` of a program in user mode may be wrong, even on purpose. So the kernel keeps its own in `mscratch`, and exchanges the two in one instruction:',
     { code: '.balign 4\nhandler:\ncsrrw sp, mscratch, sp  # now sp is ours, and mscratch theirs\naddi  sp, sp, -16\nsw    t0, 0(sp)\n# ...\nlw    t0, 0(sp)\naddi  sp, sp, 16\ncsrrw sp, mscratch, sp  # exchange them again\nmret' },
+    '**Atomic instructions** that fail count as stores, with 6 or 7 in `mcause`. Only [[lr.w]] counts as a load. A trap also ends the reservation of `lr.w`, so an [[sc.w]] after it fails, and the program tries again. See [[atomics]].',
     '**A trap inside the handler** overwrites `mepc`, `mcause` and `mstatus`, and the way back to the program is lost. Save them first if this can happen. If a handler causes the same fault at its first instruction, the simulator stops with a message.',
     '**Services.** Until you write to `mtvec`, the simulator answers `ecall` with its [[services]], and stops with a message at a fault. Afterwards, every trap goes to your handler, and you must print by yourself: store each character as a byte at `0x10000000`, the serial port. To end, store `0x5555` as a word at `0x100000`. A code can be given as `0x3333` with the code in the upper half. The serial port here only sends. Semihosting also works, but only in machine mode.',
   ] },

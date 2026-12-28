@@ -128,7 +128,8 @@ export function instructions(source: string): Set<string> {
   for (const line of source.split('\n')) {
     const word = /^\s*(?:[\w.$]+:\s*)*([a-z][\w.]*)/i.exec(line.replace(/#.*/, ''))
     const article = word && RV32_BOOK.lookup(word[1])
-    if (article && 'forms' in article) used.add(article.id)
+    // Also by its own name, for articles about several instructions.
+    if (article && 'forms' in article) used.add(article.id).add(word[1].toLowerCase().replace(/\.(aq|rl|aqrl)$/, ''))
   }
   return used
 }

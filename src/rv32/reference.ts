@@ -37,6 +37,13 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     mul: 'Multiply, keeping the low 32 bits', mulh: 'High 32 bits of a signed product', mulhu: 'High 32 bits of an unsigned product', mulhsu: 'High 32 bits of signed rs1 times unsigned rs2',
     div: 'Signed division, rounding toward zero; by zero gives -1', divu: 'Unsigned division; by zero gives 0xffffffff', rem: 'Signed remainder; by zero gives rs1', remu: 'Unsigned remainder; by zero gives rs1',
   } },
+  { title: 'Atomic (A)', entries: {
+    'lr.w': 'Load a word and reserve it for sc.w', 'sc.w': 'Store a word if it is still reserved; rd becomes 0 if it did, otherwise 1',
+    'amoswap.w': 'Load a word and store rs2 in its place', 'amoadd.w': 'Load a word and add rs2 to it in memory',
+    'amoand.w': 'Load a word and store its AND with rs2', 'amoor.w': 'Load a word and store its OR with rs2', 'amoxor.w': 'Load a word and store its exclusive OR with rs2',
+    'amomin.w': 'Load a word and store the smaller of it and rs2, signed', 'amomax.w': 'Load a word and store the larger of it and rs2, signed',
+    'amominu.w': 'Load a word and store the smaller of it and rs2, unsigned', 'amomaxu.w': 'Load a word and store the larger of it and rs2, unsigned',
+  } },
   { title: 'Address calculation (Zba)', entries: { sh1add: 'Add rs1 * 2 to rs2', sh2add: 'Add rs1 * 4 to rs2', sh3add: 'Add rs1 * 8 to rs2' } },
   { title: 'Bit manipulation (Zbb)', entries: {
     andn: 'AND with the inverse of rs2', orn: 'OR with the inverse of rs2', xnor: 'Inverse of exclusive OR',

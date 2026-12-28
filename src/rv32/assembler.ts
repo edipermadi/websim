@@ -4,7 +4,7 @@ import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, 
 import { SHORT } from './compressed'
 import { CSRS } from './csr'
 import { ROUNDING } from './float'
-import { ISA, compress, decode, encode, floatNumber, isPrivileged, pack, regNumber } from './isa'
+import { ISA, ORDERED, compress, decode, encode, floatNumber, isPrivileged, pack, regNumber } from './isa'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
@@ -44,7 +44,7 @@ const SWAP: Record<string, [op: string, csr: string]> = { fscsr: ['csrrw', 'fcsr
 const OTHER = [...Object.keys(SWAP), 'li', 'la', 'lla', 'call', 'jr', 'unimp']
 
 /** Every name that can start an instruction. */
-export const MNEMONICS = new Set([...ISA.keys(), ...Object.keys(ALIASES), ...Object.keys(EXTEND), ...OTHER])
+export const MNEMONICS = new Set([...ISA.keys(), ...ORDERED.keys(), ...Object.keys(ALIASES), ...Object.keys(EXTEND), ...OTHER])
 
 const ALIAS_COUNT = new Map(Object.entries(ALIASES).map(([name, to]) => [name, Math.max(-1, ...[...to.matchAll(/\$(\d)/g)].map((m) => +m[1])) + 1]))
 const hasZbb = (arch: string) => /zbb|_b(?![a-z])/i.test(arch)
@@ -338,7 +338,8 @@ export function assemble(source: string, short?: boolean): { program: Program | 
         }
       }
 
-      const { format, floats } = ISA.get(op)!
+      const [base, order] = ORDERED.get(op) ?? [op, 0]
+      const { format, floats } = ISA.get(base)!
       switch (format) {
         case 'round': case 'roundUnary': case 'R4': {
           const n = { round: 3, roundUnary: 2, R4: 4 }[format]
@@ -349,6 +350,16 @@ export function assemble(source: string, short?: boolean): { program: Program | 
             if (rm < 0) throw new AsmError(`"${args[n]}" is not a rounding mode. They are ${ROUNDING.join(', ')} and dyn`)
           } else count(n, `${floats!.includes('d') ? 'frd' : 'rd'}, ${n === 2 ? (floats!.includes('1') ? 'frs1' : 'rs1') : n === 3 ? 'frs1, frs2' : 'frs1, frs2, frs3'}`)
           return [encode(op, { rd: either(0, 'd'), rs1: either(1, '1'), rs2: n > 2 ? floatReg(2) : 0, rs3: n > 3 ? floatReg(3) : 0, rm })]
+        }
+        case 'amo': case 'reserve': {
+          const n = format === 'amo' ? 3 : 2
+          count(n, format === 'amo' ? 'rd, rs2, (rs1)' : 'rd, (rs1)')
+          const last = args[n - 1]
+          if (regNumber(last) >= 0) throw new AsmError(`Put the address register in parentheses: ${op} ${[...args.slice(0, -1), `(${last})`].join(', ')}`)
+          const m = /^(.*)\(\s*(\w+)\s*\)$/s.exec(last)
+          if (!m || regNumber(m[2]) < 0) throw new AsmError(`${op} needs an address in a register, such as (a1). To use a label, load its address with la first`)
+          if (m[1].trim() && value(m[1].trim())) throw new AsmError(`${op} takes no offset. Add it to the register first`)
+          return [encode(base, { rd: reg(0), rs1: regNumber(m[2]), rs2: n === 3 ? reg(1) : 0, order })]
         }
         case 'csr': case 'csrImm': {
           count(3, `rd, csr, ${format === 'csr' ? 'rs1' : 'constant'}`)

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { assemble } from '../src/rv32/assembler'
 import { decode, disassemble, encode, fieldsOf, pack } from '../src/rv32/isa'
 import { SHORT } from '../src/rv32/compressed'
+import atomic from './fixtures/encodings-rv32-a.json'
 import bits from './fixtures/encodings-rv32-bits.json'
 import compressed from './fixtures/encodings-rv32-c.json'
 import doubles from './fixtures/encodings-rv32-d.json'
@@ -40,6 +41,20 @@ describe('RV32IM', () => {
       if (expected.startsWith('error') ? !got.startsWith('error') : end(got) !== end(expected)) bad.push(`${source}: ${got}, not ${expected}`)
     }
     expect(bad).toEqual([])
+  })
+  it('assembles atomic instructions like GNU as', () => {
+    const bad: string[] = []
+    for (const [source, expected] of atomic as [string, string][]) {
+      const got = build(source)
+      if (expected.startsWith('error') ? !got.startsWith('error') : got !== expected) bad.push(`${source}: ${got}, not ${expected}`)
+      if (expected.length !== 8 || source.startsWith('.')) continue
+      const i = decode(word(expected))
+      const { mnemonic, operands } = disassemble(i, 0x10000, () => undefined)
+      if (build(`${mnemonic} ${operands}`) !== expected || encode(i.op, i) !== i.raw || fieldsOf(i).map((f) => f.bits).join('') !== i.raw.toString(2).padStart(32, '0')) bad.push(`${source} is shown as ${mnemonic} ${operands}`)
+    }
+    expect(bad).toEqual([])
+    // lr.w with a second register, other sizes, and operations that do not exist.
+    for (const raw of [0x10c5a52f, 0x00c5b52f, 0x00c5852f, 0x28c5a52f, 0xf8c5a52f]) expect(decode(raw).op, raw.toString(16)).toBe('illegal')
   })
   it('assembles floating point like GNU as', () => {
     const end = (b: string) => b.replace(/(0100|13000000)+$/, '')

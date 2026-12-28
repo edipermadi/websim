@@ -189,6 +189,41 @@ describe('RV32 machine', () => {
     expect(run('fld fa0, 0(sp)').stopped?.message).toMatch(/Load access fault/)
     expect(run('fsd fa0, 0(sp)').stopped?.message).toMatch(/Store access fault/)
   })
+  it('stores with sc.w only while the word is reserved', () => {
+    // Runs some instructions between lr.w and sc.w. a0 is the outcome, and a1 what is in memory then.
+    const outcome = (between: string, address = 't0') => { const m = run(`la t0, x\nli t1, 9\nlr.w t2, (t0)\n${between}\nsc.w a0, t1, (${address})\nlw a1, x\nret\n.data\nx: .word 7, 8`); expect(m.stopped?.kind).toBe('exit'); return [...m.r.slice(10, 12)] }
+    expect(outcome('')).toEqual([0, 9])
+    expect(outcome('sw t1, 4(t0)\nlw t3, 0(t0)')).toEqual([0, 9])
+    expect(outcome('sb zero, 3(t0)')).toEqual([1, 7])
+    expect(outcome('sw t2, 0(t0)')).toEqual([1, 7])
+    expect(outcome('amoadd.w zero, zero, (t0)')).toEqual([1, 7])
+    expect(outcome('fsd fa0, 0(t0)')).toEqual([1, 0])
+    expect(outcome('addi t3, t0, 4', 't3')).toEqual([1, 7])
+    expect(outcome('addi t3, t0, 4\nlr.w t2, (t3)')).toEqual([1, 7])
+    expect(outcome('sc.w t3, t2, (t0)')).toEqual([1, 7])
+  })
+  it('steps back over reservations', () => {
+    const m = load('la t0, x\nlr.w t1, (t0)\nsc.w t2, sp, (t0)\nsc.w t2, sp, (t0)\nret\n.data\nx: .word 7')
+    const states: unknown[] = []
+    const state = () => [[...m.r], [...m.ram.subarray(0, 4)], m.system.reserved]
+    do states.push(state()); while (m.step())
+    expect(states.map((s) => (s as unknown[])[2])).toEqual([-1, -1, -1, RAM_BASE, -1, -1])
+    while (m.undo()) expect(state()).toEqual(states[m.executed])
+  })
+  it('explains failed atomic instructions', () => {
+    const message = (s: string) => run(s).stopped?.message
+    expect(message('li a1, 0x20000002\nlr.w a0, (a1)')).toMatch(/^Load address misaligned/)
+    expect(message('li a1, 0x20000002\nsc.w a0, a0, (a1)')).toMatch(/^Store address misaligned/)
+    expect(message('amoadd.w a0, a0, (zero)')).toMatch(/^Store access fault: nothing is mapped/)
+    expect(message('lr.w a0, (zero)')).toMatch(/^Load access fault: nothing is mapped/)
+    expect(message('la a1, x\nx: amoor.w a0, a0, (a1)')).toMatch(/in the program, which is read-only/)
+    expect(message('li a1, 0x2000000\namoswap.w a0, a0, (a1)')).toMatch(/belongs to a device/)
+    expect(message('li a1, 0x2000000\nlr.w a0, (a1)')).toMatch(/belongs to a device/)
+    expect(error('amoadd.w a0, a1, a2')).toMatch(/parentheses: amoadd.w a0, a1, \(a2\)/)
+    expect(error('lr.w a0, 4(a1)')).toMatch(/takes no offset/)
+    expect(error('lr.w a0, x\nx: nop')).toMatch(/with la first/)
+    expect(error('sc.w a0, (a1)')).toMatch(/sc.w needs 3 operands: sc.w rd, rs2, \(rs1\)/)
+  })
   it('describes every instruction', () => {
     const names = new Set(GROUPS.flatMap((g) => Object.keys(g.entries)))
     for (const op of ISA.keys()) expect(names.has(op), op).toBe(true)

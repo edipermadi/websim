@@ -1,6 +1,6 @@
 import type { Article, Form, Section } from '../../thumb2/types'
 import { SHORT } from '../compressed'
-import { ISA, type Format } from '../isa'
+import { ISA, ORDERS, type Format } from '../isa'
 
 /** The real instructions behind a syntax, for pseudo-instructions and other short forms. Operands written as a register or number are fixed. */
 export const EXPANSIONS = new Map<string, string[]>()
@@ -24,6 +24,8 @@ const SYNTAX: Record<Format, [operands: string, sample: string, limits?: string]
   csrImm: ['rd, csr, uimm', 'a0, fcsr, 1', '`uimm` goes from 0 to 31'],
   fence: ['pred, succ', 'rw, w'],
   system: ['', ''],
+  amo: ['rd, rs2, (rs1)', 'a0, a1, (a2)'],
+  reserve: ['rd, (rs1)', 'a0, (a1)'],
 }
 
 type Extra = Partial<Pick<Article, 'notes' | 'see' | 'forms'>>
@@ -53,6 +55,12 @@ function group(names: string, title: string, about: string, operation: string, e
     return [`${op} ${operands}`, `${op} ${sample}`, limits]
   })
   return entry(names, title, about, [...forms, ...(extra.forms ?? [])], operation, example, `${ISA.get(names.split(' ')[0])!.extension} extension`, extra)
+}
+/** Atomic instructions that belong together. The names with an ending belong to them, too. */
+function atomic(names: string, title: string, about: string, operation: string, example: string, { notes = [], see = [] }: Extra): Article {
+  const list = names.split(' ')
+  const forms = list.map((op): Form => { const [operands, sample] = SYNTAX[ISA.get(op)!.format]; return [`${op} ${operands}`, `${op} ${sample}`, 'the name may end in `.aq`, `.rl` or `.aqrl`; see [[atomics]]'] })
+  return entry(list.flatMap((op) => ORDERS.map((end) => op + end)).join(' '), title, about, forms, operation, example, 'A extension', { see, notes: [...notes, 'The address must be a multiple of 4 and has no offset. It must be in memory, not that of a device.'] })
 }
 /** Another way to write an instruction, with what it stands for. */
 function short(syntax: string, sample: string, to: string[], limits?: string): Form {
@@ -187,9 +195,24 @@ const SYSTEM: Article[] = [
     notes: ['Debuggers put it in place of an instruction to make a breakpoint.', 'If the program has a trap handler, that gets it, with 3 in `mcause`. `mepc` is then the address of the `ebreak` itself. See [[traps]].', 'With `slli zero, zero, 0x1f` before it and `srai zero, zero, 7` after it, it is a **semihosting** call, which asks a debugger or an emulator such as QEMU for input or output. The simulator supports characters, strings and exit. See [[services]].', 'Old texts call it `sbreak`.'], see: ['ecall', 'unimp'],
   }),
   real('fence', 'Memory ordering fence', 'Makes memory accesses before it visible to other cores and devices before those that come after it.', 'accesses in pred, before  ->  accesses in succ, after', '# hand over data to another core\nla   a1, x\nli   a0, 42\nsw   a0, 0(a1)          # first the data\nfence rw, w\nli   a2, 1\nsw   a2, 4(a1)          # then the flag\nret\n.data\nx: .word 0, 0', {
-    forms: [short('fence', 'fence', ['fence iorw, iorw'])], notes: ['`pred` and `succ` are sets of letters in this order: `i` device input, `o` device output, `r` memory reads, `w` memory writes.', '`fence rw, w` before a store releases data to others, and `fence r, rw` after a load acquires it.', 'A single core always sees its own accesses in order, so ordinary code needs no fence. In this simulator it has no effect.', '`fence.i`, for programs that change their own code, belongs to the Zifencei extension and is not supported here.'], see: ['sw', 'lw'],
+    forms: [short('fence', 'fence', ['fence iorw, iorw'])], notes: ['`pred` and `succ` are sets of letters in this order: `i` device input, `o` device output, `r` memory reads, `w` memory writes.', '`fence rw, w` before a store releases data to others, and `fence r, rw` after a load acquires it.', 'A single core always sees its own accesses in order, so ordinary code needs no fence. In this simulator it has no effect.', 'It only orders accesses. To change memory in one step, use [[amoadd.w]] and its relatives; see [[atomics]].', '`fence.i`, for programs that change their own code, belongs to the Zifencei extension and is not supported here.'], see: ['sw', 'lw', 'amoswap.w'],
   }),
   pseudo('unimp', 'Unimplemented', 'Stops the program with an illegal instruction. It marks places that must never be reached.', [short('unimp', 'unimp', ['csrrw zero, cycle, zero'])], 'raise an illegal instruction exception', '', { notes: ['The machine code is `0xc0001073`, an attempt to write a counter that is read-only. So it is illegal on every RISC-V CPU.', 'After `.option rvc`, it is `0x0000`, which takes 2 bytes and is illegal too.', 'Compilers place it after calls that do not return.'], see: ['ebreak'] }),
+]
+const ONE_STEP = 'No other core and no interrupt can get in between the load and the store.'
+const ATOMIC: Article[] = [
+  atomic('lr.w', 'Load and reserve', 'Loads a word and **reserves** it. A following [[sc.w]] stores only if nobody has written there since.', 'rd = mem[rs1]\nreserve the word at rs1', '# add 5 to x in one step\nla   a1, x\n1:\nlr.w a0, (a1)           # a0 = 10\naddi a0, a0, 5\nsc.w a2, a0, (a1)       # a2 = 0\nbnez a2, 1b             # somebody was faster\nlw   a3, x              # a3 = 15\nret\n.data\nx: .word 10', {
+    notes: ['There is only one reservation. The next `lr.w` replaces it.', 'Keep the way to [[sc.w]] short: at most 16 instructions together, with no other loads and stores, no loop and no [[ecall]]. Only then does the CPU promise that trying again succeeds at some point.', 'For adding, exchanging and the like, one instruction such as [[amoadd.w]] does the whole job.'], see: ['sc.w', 'amoadd.w', 'lw'] }),
+  atomic('sc.w', 'Store if still reserved', 'Stores a word if the reservation of [[lr.w]] still holds, and tells whether it did: `rd` is 0 for success, and not 0 if nothing was stored.', 'if reserved(rs1): mem[rs1] = rs2;  rd = 0\nelse: rd = 1\nend the reservation', '# compare and swap: store 9 if x is 7\nla   a1, x\nli   a2, 7\nli   a3, 9\n1:\nlr.w a0, (a1)           # a0 = 7\nbne  a0, a2, 2f\nsc.w t0, a3, (a1)       # t0 = 0\nbnez t0, 1b\n2:\nlw   a4, x              # a4 = 9\nsc.w a5, a2, (a1)       # a5 = 1\nret\n.data\nx: .word 7', {
+    notes: ['0 means success, so the loop goes back with [[bnez]]. Go back to the [[lr.w]], since the value may be a new one.', 'It always ends the reservation. A second `sc.w` without another [[lr.w]] fails, as at the end of the example.', 'A CPU may let it fail without any reason. So always have a loop, or treat a failure as "somebody was faster".', 'In the simulator, a trap, [[mret]] and any store to the reserved word end the reservation.'], see: ['lr.w', 'amoswap.w', 'sw'] }),
+  atomic('amoswap.w', 'Atomic swap', 'Stores a register in memory and loads what was there, in one step.', 'old = mem[rs1]\nmem[rs1] = rs2\nrd = old', '# take a lock: 0 means that it was free\nla   a1, lock\nli   a2, 1\namoswap.w.aq a0, a2, (a1)       # a0 = 0\namoswap.w.aq a3, a2, (a1)       # a3 = 1\namoswap.w.rl zero, zero, (a1)\nlw   a4, lock           # a4 = 0\nret\n.data\nlock: .word 0', {
+    notes: [ONE_STEP, 'With `zero` as `rs2`, it takes a value and leaves 0 behind, for example to collect events that an interrupt handler has noted.', 'With `zero` as `rd`, it only stores. With `.rl`, that gives back a lock.'], see: ['lr.w', 'amoor.w', 'fence'] }),
+  atomic('amoadd.w', 'Atomic add', 'Adds a register to a word in memory in one step, and loads the old value.', 'old = mem[rs1]\nmem[rs1] = old + rs2\nrd = old', '# give out numbers: each caller gets another one\nla   a1, x\nli   a2, 1\namoadd.w a0, a2, (a1)   # a0 = 10\namoadd.w a3, a2, (a1)   # a3 = 11\nlw   a4, x              # a4 = 12\nret\n.data\nx: .word 10', {
+    notes: [ONE_STEP, 'To subtract, add the negative number.', 'If you do not need the old value, use `zero` as `rd`.'], see: ['lr.w', 'amoswap.w', 'add'] }),
+  atomic('amoand.w amoor.w amoxor.w', 'Atomic logic', 'Combines a word in memory with a register, bit by bit, in one step, and loads the old value.', 'old = mem[rs1]\nmem[rs1] = old & rs2        amoand.w\nmem[rs1] = old | rs2        amoor.w\nmem[rs1] = old ^ rs2        amoxor.w\nrd = old', 'la   a1, flags\nli   a2, 0b0110\namoor.w a0, a2, (a1)    # a0 = 0b0011\namoxor.w a3, a2, (a1)   # a3 = 0b0111\namoand.w a4, a2, (a1)   # a4 = 0b0001\nlw   a5, flags          # a5 = 0\nret\n.data\nflags: .word 0b0011', {
+    notes: [ONE_STEP, '`amoor.w` sets the bits that are 1 in the register, and `amoxor.w` flips them. `amoand.w` clears those that are 0, so invert a mask with [[not]] first.', 'The old value tells whether a bit was set before. So several cores can agree on who set it first.'], see: ['amoswap.w', 'and', 'or', 'xor'] }),
+  atomic('amomin.w amomax.w amominu.w amomaxu.w', 'Atomic minimum and maximum', 'Keeps the smaller or larger of a word in memory and a register, in one step, and loads the old value. The names with `u` compare unsigned numbers.', 'old = mem[rs1]\nmem[rs1] = min(old, rs2)        amomin.w, amominu.w\nmem[rs1] = max(old, rs2)        amomax.w, amomaxu.w\nrd = old', '# keep the highest and the lowest temperature\nla   a1, range\nli   a2, -4\namomin.w a0, a2, (a1)   # a0 = 12\naddi a1, a1, 4\namomax.w a3, a2, (a1)   # a3 = 25\nlw   a4, -4(a1)         # a4 = -4\nlw   a5, 0(a1)          # a5 = 25\nret\n.data\nrange: .word 12, 25', {
+    notes: [ONE_STEP, 'To see whether the register was a new record, compare it with the old value.', 'If the register holds -1, `amomaxu.w` always stores it, because -1 is the largest unsigned number.'], see: ['amoadd.w', 'min', 'max'] }),
 ]
 const MACHINE: Article[] = [
   entry('mret', 'Return from a trap', 'Ends a trap handler. The program goes on at the address in `mepc`, in the mode that it had before the trap.', [['mret', 'mret', undefined]], 'pc = mepc\nmode = mstatus.MPP;  mstatus.MPP = user\nmstatus.MIE = mstatus.MPIE;  mstatus.MPIE = 1', '# go down to user mode\nli   t0, -1\ncsrw pmpaddr0, t0\nli   t0, 0x1f\ncsrw pmpcfg0, t0        # it may use all memory\nla   t0, user\ncsrw mepc, t0\nmret\nuser:\nli   a0, 7              # a0 = 7\nli   a7, 10\necall', 'Machine mode', {
@@ -432,7 +455,7 @@ const SHORT_FLOW: Article[] = [
 export const SECTIONS: Section[] = [
   { title: 'Arithmetic', articles: ARITHMETIC }, { title: 'Comparisons', articles: COMPARE }, { title: 'Logic', articles: LOGIC }, { title: 'Shifts', articles: SHIFTS },
   { title: 'Loads', articles: LOADS }, { title: 'Stores', articles: STORES }, { title: 'Branches', articles: BRANCHES }, { title: 'Jumps', articles: JUMPS },
-  { title: 'Multiplication (M)', articles: MULTIPLY }, { title: 'Division (M)', articles: DIVIDE }, { title: 'System', articles: SYSTEM }, { title: 'Machine mode', articles: MACHINE },
+  { title: 'Multiplication (M)', articles: MULTIPLY }, { title: 'Division (M)', articles: DIVIDE }, { title: 'Atomic (A)', articles: ATOMIC }, { title: 'System', articles: SYSTEM }, { title: 'Machine mode', articles: MACHINE },
   { title: 'Address calculation (Zba)', articles: ADDRESSES }, { title: 'Bit manipulation (Zbb)', articles: BITS }, { title: 'Single bits (Zbs)', articles: SINGLE }, { title: 'Conditional zero (Zicond)', articles: CONDITIONAL },
   { title: 'Floating point: memory (F)', articles: FLOAT_MEMORY }, { title: 'Floating point: arithmetic (F)', articles: FLOAT_ARITHMETIC }, { title: 'Floating point: copies and signs (F)', articles: FLOAT_SIGNS }, { title: 'Floating point: comparisons (F)', articles: FLOAT_COMPARE }, { title: 'Floating point: conversion (F)', articles: FLOAT_CONVERT },
   { title: 'Double precision: memory (D)', articles: DOUBLE_MEMORY }, { title: 'Double precision: arithmetic (D)', articles: DOUBLE_ARITHMETIC }, { title: 'Double precision: copies and signs (D)', articles: DOUBLE_SIGNS }, { title: 'Double precision: comparisons (D)', articles: DOUBLE_COMPARE }, { title: 'Double precision: conversion (D)', articles: DOUBLE_CONVERT },

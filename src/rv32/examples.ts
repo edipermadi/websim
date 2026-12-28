@@ -870,6 +870,129 @@ user_end:
 `,
   },
   {
+    id: 'atomics', title: 'A: a counter that two change', output: 'lw and sw: 1\nlr.w and sc.w: 2, attempts: 2\namoadd.w: 2\nlock: free\nlock: taken\n',
+    source: `# The program and a trap handler both add 1 to a counter. An ecall stands for an interrupt that
+# comes at the worst moment: after the load and before the store. The result should be 2.
+
+        .text
+        .globl  _start
+_start:
+        la      sp, stack_end
+        la      t0, trap
+        csrw    mtvec, t0
+        la      s0, counter
+
+        # three instructions: the addition of the handler is lost
+        lw      t0, 0(s0)
+        ecall                           # the handler adds 1
+        addi    t0, t0, 1
+        sw      t0, 0(s0)
+        la      a0, plain
+        call    report
+
+        # a reserved word: sc.w notices the handler, and we try again
+        li      s1, 0                   # attempts
+1:      lr.w    t0, (s0)
+        bnez    s1, 2f                  # only the first attempt is interrupted
+        ecall
+2:      addi    s1, s1, 1
+        addi    t0, t0, 1
+        sc.w    t1, t0, (s0)            # 0 if it has stored
+        bnez    t1, 1b
+        la      a0, pair
+        call    print
+        lw      a0, 0(s0)
+        call    print_digit
+        la      a0, attempts
+        call    print
+        mv      a0, s1
+        call    print_digit
+        la      a0, line_end
+        call    print
+        sw      zero, 0(s0)
+
+        # a single instruction: the handler can only come before or after it
+        ecall
+        li      t0, 1
+        amoadd.w zero, t0, (s0)
+        la      a0, single
+        call    report
+
+        # amoswap.w takes a lock: whoever gets 0 back has it
+        call    try_lock
+        call    try_lock
+        la      t0, lock
+        amoswap.w.rl zero, zero, (t0)   # give it back
+
+        li      t0, 0x100000            # end the emulation
+        li      t1, 0x5555
+        sw      t1, 0(t0)
+        j       .
+
+try_lock:
+        la      t0, lock
+        li      t1, 1
+        amoswap.w.aq t2, t1, (t0)
+        la      a0, free
+        beqz    t2, print
+        la      a0, taken
+        j       print
+
+report:                                 # prints a0 and the counter, and clears it
+        addi    sp, sp, -16
+        sw      ra, 12(sp)
+        call    print
+        amoswap.w a0, zero, (s0)        # load it and leave 0
+        call    print_digit
+        la      a0, line_end
+        call    print
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret
+
+print:                                  # a0 = string
+        li      t0, 0x10000000          # the serial port
+1:      lbu     t1, 0(a0)
+        beqz    t1, 2f
+        sb      t1, 0(t0)
+        addi    a0, a0, 1
+        j       1b
+2:      ret
+
+print_digit:                            # a0 = 0 to 9
+        li      t0, 0x10000000
+        addi    a0, a0, '0'
+        sb      a0, 0(t0)
+        ret
+
+        .balign 4
+trap:                                   # only this uses t5 and t6
+        li      t5, 1
+        amoadd.w zero, t5, (s0)
+        csrr    t6, mepc
+        addi    t6, t6, 4               # go on after the ecall
+        csrw    mepc, t6
+        mret
+
+        .section .rodata
+plain:    .asciz "lw and sw: "
+pair:     .asciz "lr.w and sc.w: "
+attempts: .asciz ", attempts: "
+single:   .asciz "amoadd.w: "
+free:     .asciz "lock: free\\n"
+taken:    .asciz "lock: taken\\n"
+line_end: .asciz "\\n"
+
+        .data
+        .balign 4
+counter:  .word 0
+lock:     .word 0
+          .balign 16
+          .space 64
+stack_end:
+`,
+  },
+  {
     id: 'time-sharing', title: 'Time sharing with a timer', output: '1a2b3c4d5e\n',
     source: `# Two programs run in turn, although neither ever gives up the CPU. A timer interrupts them.
 # They wait for each other in loops, so without the interrupts the first would wait forever.
