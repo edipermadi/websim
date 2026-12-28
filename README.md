@@ -40,6 +40,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
 - On ARM v7, a cookbook of 15 small tasks, each solved in pure Thumb-2 and in pure ARM code
 - On ARM v8, a cookbook of 22 small tasks with text, arrays, numbers and data structures; six of them are also solved with NEON, to compare the number of instructions
+- On RV32, a cookbook of the same 22 tasks, and multiplication and division for chips without the M extension; six are also solved with the bit manipulation extensions
 - Format lines up labels, instructions, operands and comments without changing the program
 - The editor and the pane with memory and machine code can be maximized
 - Panes can be resized with the dividers between them; the page remembers it, and "Reset layout" undoes it
@@ -236,7 +237,7 @@ npm test
 npm run build    # type-check and build to dist/
 ```
 
-The cookbook is in `src/cookbook.ts`; the tests check that each recipe uses only its instruction set and prints what it should. The one for A64 is in `src/arm-v8/cookbook.ts`; its tests also check the edges, such as empty strings, and the numbers of instructions in the comments.
+The cookbook is in `src/cookbook.ts`; the tests check that each recipe uses only its instruction set and prints what it should. The one for A64 is in `src/arm-v8/cookbook.ts`; its tests also check the edges, such as empty strings, and the numbers of instructions in the comments. The one for RV32 is in `src/rv32/cookbook.ts` and has the same kind of tests.
 
 The page, editor, memory and stack views are shared. `src/arch.ts` defines what an architecture supplies: its CPU, assembler, examples, and register, inspector and reference views. `src/arm-v7.ts`, `src/arm-v8/arch.ts` and `src/rv32/arch.ts` do so.
 

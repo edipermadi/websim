@@ -1,4 +1,5 @@
 import type { Example } from '../examples'
+import { cookbook } from './cookbook'
 
 const MANDELBROT = [
   '                                              ',
@@ -17,7 +18,7 @@ const MANDELBROT = [
   '',
 ].join('\n')
 
-export const examples: Example[] = [
+const list: Example[] = [
   {
     id: 'hello', title: 'Hello, world', output: 'Hello, RISC-V!\n',
     source: `# Prints a string one character at a time.
@@ -1394,3 +1395,5 @@ stack_end:
 `,
   },
 ]
+
+export const examples: Example[] = [...list, ...cookbook]

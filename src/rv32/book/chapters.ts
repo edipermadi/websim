@@ -192,6 +192,7 @@ export const CHAPTERS: Chapter[] = [
     '**Count the 1 bits.** Each round clears the lowest one:',
     program('li   a1, 0b10110100\nli   a0, 0\nbeqz a1, 2f\n1:\naddi t0, a1, -1\nand  a1, a1, t0\naddi a0, a0, 1\nbnez a1, 1b\n2:\nmv   a2, a0             # a2 = 4\nret'),
     '[[bit-manipulation]] has shorter answers to most of these.',
+    'Whole programs for common tasks, such as sorting, searching or turning numbers into text, are in the list of examples of the simulator, under **Cookbook**.',
   ] },
   { id: 'bit-manipulation', title: 'Bit manipulation', blocks: [
     'Four extensions add small instructions that replace two to ten others. Many newer CPUs have them, and compilers use them if they are told so.',
