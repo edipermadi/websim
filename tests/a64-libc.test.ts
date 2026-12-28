@@ -147,7 +147,11 @@ describe('A64 serial port and input', () => {
 describe('A64 project for QEMU', () => {
   const hasTools = [['make', '--version'], ['qemu-system-aarch64', '--version'], ['aarch64-linux-gnu-as', '--version']].every(([t, a]) => spawnSync(t, [a]).status === 0)
   const EXIT = '\nmov x8, #93\nsvc #0\n'
+  // They change to an exponent below 1e-6 and from 1e21 on.
+  const DOUBLES = ['20', '-100', '5000', '123456789', '1.5', '-0.1', '0.001', '0.0001234', '0.00001', '0.000001', '0.0000015', '1e-7', '-1.25e-7', '1e20', '123456789012345678901', '9.99e20', '1e21', '-1.5e21', '1e100', '1.7976931348623157e308', '5e-324', '2.2250738585072014e-308', '0', '-0.0', '0.3333333333333333', '-0.0000012345678901234567', '9007199254740992', 'inf', '-inf', 'nan']
+  const SINGLES = ['20', '-100', '16777216', '0.1', '3.4028235e38', '1e-45', '1e20', '1e21', '1e-6', '1e-7', '0.33333334', '1234.5', '0', '-0.0', 'inf', '-inf', 'nan']
   const programs: [string, string, string][] = [
+    ['numbers of every size', `ldr x19, =d\nmov x20, #${DOUBLES.length}\n1: ldr d0, [x19], #8\nsvc #6\nmov x0, #10\nsvc #1\nsubs x20, x20, #1\nb.ne 1b\nldr x19, =f\nmov x20, #${SINGLES.length}\n2: ldr s0, [x19], #4\nsvc #5\nmov x0, #10\nsvc #1\nsubs x20, x20, #1\nb.ne 2b\nmov x0, #0${EXIT}.data\n.align 3\nd: .double ${DOUBLES.join(', ')}\nf: .float ${SINGLES.join(', ')}`, ''],
     ...examples.map((e): [string, string, string] => [e.title, e.source, e.input ?? '']),
     ['no names', `mov x0, #'x'\nsvc #1\nmov x0, #3${EXIT}`, ''],
     ['returning', 'mov x0, #7\nret', ''],

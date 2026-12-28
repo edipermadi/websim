@@ -181,7 +181,13 @@ describe('project for QEMU', () => {
   const hasTools = ['make', 'qemu-system-arm'].every((t) => spawnSync(t, ['--version']).status === 0) && isAbsolute(spawnSync('arm-none-eabi-gcc', ['-mcpu=cortex-m3', '-mthumb', '-print-file-name=nano.specs'], { encoding: 'utf8' }).stdout ?? '')
   /** SVCall has no vector in the tables of these programs. The simulator then runs its services, which a real CPU cannot do. */
   const OWN_VECTORS = examples.filter((e) => /0xe000ed08/i.test(e.source)).map((e) => e.id)
+  // They change to an exponent below 1e-6 and from 1e21 on.
+  const DOUBLES = ['20', '-100', '5000', '123456789', '1.5', '-0.1', '0.001', '0.0001234', '0.00001', '0.000001', '0.0000015', '1e-7', '-1.25e-7', '1e20', '123456789012345678901', '9.99e20', '1e21', '-1.5e21', '1e100', '1.7976931348623157e308', '5e-324', '2.2250738585072014e-308', '0', '-0.0', '0.3333333333333333', '-0.0000012345678901234567', '9007199254740992', 'inf', '-inf', 'nan']
+  const SINGLES = ['20', '-100', '16777216', '0.1', '3.4028235e38', '1e-45', '1e20', '1e21', '1e-6', '1e-7', '0.33333334', '1234.5', '0', '-0.0', 'inf', '-inf', 'nan']
+  const NUMBERS = `ldr r4, =d\nmovs r5, #${DOUBLES.length}\n1: vldr d0, [r4]\nsvc #6\nmovs r0, #10\nsvc #1\nadds r4, r4, #8\nsubs r5, r5, #1\nbne 1b\nldr r4, =f\nmovs r5, #${SINGLES.length}\n2: vldr s0, [r4]\nsvc #5\nmovs r0, #10\nsvc #1\nadds r4, r4, #4\nsubs r5, r5, #1\nbne 2b\nmovs r0, #0\nsvc #0\n.data\n.align 3\nd: .double ${DOUBLES.join(', ')}\nf: .float ${SINGLES.join(', ')}`
   const more: Record<string, string> = {
+    'numbers of every size': NUMBERS,
+    'numbers of every size on ARMv7-A': A + NUMBERS,
     'no names': "movs r0, #'x'\nsvc #1\nmovs r0, #3\nsvc #0",
     'printf in many ways': `push {r4, lr}\nsub sp, #8\nldr r4, =-7\nstr r4, [sp]\nldr r0, =f\nldr r1, =s\nldr r2, =0x9abcdef0\nldr r3, =0x400921fb\nbl printf\nadd sp, #8\nmovs r0, #9\npop {r4, pc}\n.data\nf: .asciz "%s %f %08d|"\ns: .asciz "naïve"`,
     'services after printf': `${A}ldr r0, =f\nmov r1, #1\nbl printf\nmov r0, #-5\nsvc #2\nldr r0, =0xabc\nsvc #4\nldr r0, =f\nmov r1, #2\nbl printf\nmov r0, #0\nsvc #0\n.data\nf: .asciz "<%d>\\n"`,
