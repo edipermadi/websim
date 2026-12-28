@@ -6,7 +6,7 @@ import { RV32_BOOK } from '../src/rv32/book'
 import { KIT, draw, exampleSource, runExample, wordsOf } from '../src/rv32/book/kit'
 import { ISA, REGISTERS, decode, encode, fieldsOf, floatNumber, regNumber } from '../src/rv32/isa'
 import { isBoxed, toNumber } from '../src/rv32/float'
-import { Machine } from '../src/rv32/machine'
+import { Machine, typist } from '../src/rv32/machine'
 import atomicCases from './fixtures/encodings-rv32-a.json'
 import bitCases from './fixtures/encodings-rv32-bits.json'
 import doubleCases from './fixtures/encodings-rv32-d.json'
@@ -20,11 +20,12 @@ const tables = (id: string) => (lookup(id) as { blocks: Block[] }).blocks.flatMa
 const plain = (s: string) => s.replaceAll('`', '')
 
 /** Runs a program and checks comments such as "# a0 = 5" after the line has run. Returns how many there were. */
-function checkComments(source: string): number {
+function checkComments(source: string, input = ''): number {
   const { program, errors } = assemble(source)
   expect(errors, source).toEqual([])
   const m = new Machine()
   m.load(program!)
+  const step = typist(m, input)
   const lines = source.split('\n')
   const claims = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (\w+) = (-?\d[\w.-]*)$/.exec(t); return c && (regNumber(c[1]) >= 0 || floatNumber(c[1]) >= 0) ? [[k + 1, [c[1], Number(c[2].replace(/^-/, '')) * (c[2][0] === '-' ? -1 : 1)] as const] as const] : [] }))
   // A line in a loop counts when it is run for the last time; one that is several instructions, when all have run.
@@ -32,7 +33,7 @@ function checkComments(source: string): number {
   const singles = new Set<number>()
   for (let n = 0; n < 10000 && !m.stopped; n++) {
     const line = program!.lineOf.get(m.pc)!
-    m.step()
+    step()
     const claim = claims.get(line)
     if (claim && regNumber(claim[0]) < 0 && isBoxed(m.f[floatNumber(claim[0])])) singles.add(line)
     if (claim) got.set(line, regNumber(claim[0]) >= 0 ? m.r[regNumber(claim[0])] : toNumber(m.f[floatNumber(claim[0])]))
@@ -143,11 +144,11 @@ describe('RV32 reference', () => {
       // For real hardware only.
       if (b.plain) continue
       if (!b.run) { expect(assemble(`${b.code}\nfar: nop\n`).errors).toEqual([]); continue }
-      const r = runExample(`${b.code}\n`)
+      const r = runExample(`${b.code}\n`, b.input)
       expect(r.ok, `${r.message}\n${b.code}`).toBe(true)
       const printed = [...b.code.matchAll(/# print (\S+)/g)].map((m) => m[1])
-      expect(r.output.split(/\s+/).filter(Boolean)).toEqual(printed)
-      expect(checkComments(`${b.code}\n`) + printed.length).toBeGreaterThan(0)
+      if (!b.input) expect(r.output.split(/\s+/).filter(Boolean)).toEqual(printed)
+      expect(checkComments(`${b.code}\n`, b.input) + printed.length).toBeGreaterThan(0)
     }
   })
   it('tables of registers and encodings are right', () => {

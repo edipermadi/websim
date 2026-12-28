@@ -6,7 +6,7 @@ import { assemble, type Program } from '../assembler'
 import { RV32_BOOK } from '../book'
 import { formatRegister, isBoxed, toNumber } from '../float'
 import { FLOATS, REGISTERS } from '../isa'
-import { Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from '../machine'
+import { Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP, typist } from '../machine'
 import { IN_REGISTERS, floatRegisters, junk, reproduceCase, reproduceTrial, stackSpace } from './reproduce'
 
 const MAX_STEPS = 200_000
@@ -20,12 +20,14 @@ const machine = new Machine()
 
 /** Runs until the machine stops. Returns what went wrong, or '' if it ended normally. */
 let executed = 0
-function run(m: Machine): string {
+function run(m: Machine, input = ''): string {
   executed = 0
-  while (executed < MAX_STEPS && m.step()) executed++
+  const step = typist(m, input)
+  while (executed < MAX_STEPS && step()) executed++
   if (!m.stopped) return `it was still running after ${MAX_STEPS.toLocaleString('en')} instructions. Is there a loop that never ends?`
   // The instruction that ends the program counts too.
   if (m.stopped.kind === 'exit') { executed++; return '' }
+  if (m.stopped.kind === 'input') return 'it waits for more input than there is.'
   return `it stopped: ${m.stopped.message}`
 }
 
@@ -106,13 +108,14 @@ function checkTrial(program: Program, t: Trial): Result {
   const m = machine
   m.load(program)
   const given = Object.entries(t.set ?? {})
-  const prefix = given.length ? `With ${given.map(([n, v]) => `${n} = ${v}`).join(', ')}: ` : 'The program: '
+  const setup = [...given.map(([n, v]) => `${n} = ${v}`), ...(t.input !== undefined ? [`the input ${quote(t.input)}`] : [])]
+  const prefix = setup.length ? `With ${setup.join(', ')}: ` : 'The program: '
   const fail = (text: string): Result => ({ ok: false, text: prefix + text })
   const place = (label: string) => { const a = program.symbols.get(label); return a !== undefined && a >= RAM_BASE ? a - RAM_BASE : -1 }
   for (const label of [...given.map(([n]) => n), ...Object.keys(t.words ?? {})]) if (place(label) < 0) return fail(`the label ${label} is missing from .data.`)
   const memory = new DataView(m.ram.buffer)
   for (const [label, v] of given) memory.setInt32(place(label), v, true)
-  const wrong = run(m)
+  const wrong = run(m, t.input)
   if (wrong) return fail(wrong)
   for (const [label, v] of Object.entries(t.words ?? {})) {
     const got = memory.getInt32(place(label), true)

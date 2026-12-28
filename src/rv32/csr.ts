@@ -17,13 +17,13 @@ export const csrName = (n: number): string | undefined => Object.keys(CSRS).find
 /** Bits of mstatus. */
 export const MIE = 1 << 3, MPIE = 1 << 7, MPP = 3 << 11, FS = 3 << 13, MPRV = 1 << 17, TW = 1 << 21
 /** Bits of mie and mip. The number of the bit is also the cause. */
-export const SOFTWARE = 3, TIMER = 7
+export const SOFTWARE = 3, TIMER = 7, EXTERNAL = 11
 export const CAUSE = { jump: 0, fetch: 1, illegal: 2, breakpoint: 3, loadAlign: 4, load: 5, storeAlign: 6, store: 7, userCall: 8, machineCall: 11 }
 
 const CAUSES: Record<number, string> = {
   0: 'jump to a misaligned address', 1: 'no instruction can be fetched', 2: 'illegal instruction', 3: 'ebreak', 4: 'misaligned load', 5: 'failed load', 6: 'misaligned store', 7: 'failed store', 8: 'ecall from user mode', 11: 'ecall from machine mode',
 }
-const INTERRUPTS: Record<number, string> = { [SOFTWARE]: 'software interrupt', [TIMER]: 'timer interrupt' }
+const INTERRUPTS: Record<number, string> = { [SOFTWARE]: 'software interrupt', [TIMER]: 'timer interrupt', [EXTERNAL]: 'external interrupt' }
 /** The causes for the reference. */
 export const CAUSE_TABLE = [...Object.entries(CAUSES), ...Object.entries(INTERRUPTS).map(([k, text]) => [`0x${(2 ** 31 + Number(k)).toString(16)}`, text])] as [string, string][]
 /** What mcause says, in words. */

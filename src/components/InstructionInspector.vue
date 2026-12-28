@@ -44,7 +44,7 @@ const info = computed(() => {
       </div>
       <p class="ins-about">
         {{ info.about }}.
-        <a v-if="info.article" :href="info.article" target="_blank">Read more</a>
+        <a v-if="info.article" :href="info.article" target="_blank">Read more</a>{{ ' ' }}
         <span v-if="info.cond" :class="info.cond.pass ? 'pass' : 'skip'">Condition {{ info.cond.name }} is {{ info.cond.pass ? 'true' : 'false, so it does nothing' }}.</span>
       </p>
       <InstructionBits :rows="info.rows" :tops="info.tops" unnamed="Fixed opcode bits" />

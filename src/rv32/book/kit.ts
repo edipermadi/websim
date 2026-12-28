@@ -6,7 +6,7 @@ import { shortFields } from '../compressed'
 import { CSRS } from '../csr'
 import { EXCEPTIONS, ROUNDING, formatRegister } from '../float'
 import { FLOATS, REGISTERS, decode, disassemble, fieldsOf, floatNumber, isShort, nameOf, regNumber, registerOf, typeOf, type Format, type Instr } from '../isa'
-import { Machine } from '../machine'
+import { Machine, typist } from '../machine'
 import { describeOp } from '../reference'
 import { EXPANSIONS } from './articles'
 
@@ -68,14 +68,15 @@ export function exampleSource(x: Article): string {
 }
 
 const machine = new Machine()
-export function runExample(source: string): Outcome {
+export function runExample(source: string, input = ''): Outcome {
   const { program, errors } = assemble(source)
   if (!program) return { registers: [], flags: '', output: '', message: errors[0].message, ok: false }
   const m = machine
   m.load(program)
   const before = m.r.slice()
   const mentioned = (name: string, code: string) => new RegExp(`\\b${name}\\b`).test(code)
-  for (let k = 0; k < 10000 && m.step(); k++) { /* run to the end */ }
+  const step = typist(m, input)
+  for (let k = 0; k < 10000 && step(); k++) { /* run to the end */ }
   const code = source.replace(/#.*/g, '')
   const word = (v: number) => (v < 10 ? String(v) : `0x${hex(v)} (${v | 0})`)
   const registers = REGISTERS.map((name, k): [string, string] => [name, word(m.r[k])])
@@ -124,5 +125,5 @@ export const KIT: Kit = {
     return { syntax, limits, label: real ? (real.length > 1 ? `${real.length} instructions` : '1 instruction') : parts[0].type, parts: parts.map((p) => ({ code: real && p.pattern, rows: [p.fields] })) }
   }),
   source: exampleSource,
-  run: runExample,
+  run: (source) => runExample(source),
 }

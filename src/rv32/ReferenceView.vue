@@ -22,6 +22,9 @@ const groups = computed(() => {
         <h3>Memory map</h3>
         <dl>
           <dt>00010000</dt><dd>Code and .rodata, 128 KB, read-only</dd>
+          <dt>02000000</dt><dd>Timer and software interrupts</dd>
+          <dt>0c000000</dt><dd>Interrupt controller for devices: a PLIC</dd>
+          <dt>10000000</dt><dd>Serial port: a 16550. See <a href="./reference/#serial-port" target="_blank">Serial port and its interrupt</a></dd>
           <dt>20000000</dt><dd>.data, then .bss, 64 KB of RAM</dd>
           <dt>20010000</dt><dd>Initial sp; the stack grows down from here</dd>
         </dl>

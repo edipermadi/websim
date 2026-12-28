@@ -298,8 +298,105 @@ describe('RV32 atomic instructions around traps', () => {
   }, 60000)
 })
 
+/** Uses the registers of the serial port and the interrupt controller, and prints each value that it reads.
+ * Left out is where QEMU differs from the specification: it sends no second request when an interrupt is completed and its cause is still there, a claim respects the threshold,
+ * a source that is not enabled can be completed, and enabling does not take effect at once. Input that arrives between claim and completion counts as a second request.
+ * Of several interrupts, it takes the one with the lowest number first. Reading the serial port when it is empty gives the last byte again. */
+function devices(): string {
+  const UART = 0x10000000, PLIC = 0x0c000000, THRESHOLD = PLIC + 0x200000, CLAIM = PLIC + 0x200004
+  const code: string[] = []
+  const show = (load: string, a: number) => code.push(`li t0, ${a}\n${load} a0, 0(t0)\ncall log`)
+  const byte = (at: number) => show('lbu', UART + at), word = (a: number) => show('lw', a)
+  const put = (at: number, v: number) => code.push(`li t0, ${UART + at}\nli t1, ${v}\nsb t1, 0(t0)`)
+  const store = (a: number, v: number) => code.push(`li t0, ${a}\nli t1, ${v}\nsw t1, 0(t0)`)
+  const state = () => { word(PLIC + 0x1000); code.push('csrr a0, mip\ncall log') }
+  // The receiver only takes one byte while its buffer is off, so the next one arrives soon after each read.
+  const arrive = () => code.push('li t0, 0x10000005\n1: lbu t1, 0(t0)\nandi t1, t1, 1\nbeqz t1, 1b')
+  arrive()
+  for (let k = 1; k < 8; k++) byte(k)
+  put(3, 0x83); put(0, 0x12); put(1, 0x34); byte(0); byte(1); byte(3); put(3, 3); byte(1)
+  put(1, 0xf0); byte(1); put(4, 0xef); byte(4); put(4, 8); put(7, 0x5a); byte(7); put(5, 0); byte(5); put(6, 0); byte(6)
+  for (const [a, v] of [[0, 7], [4 * 95, 0xff], [40, 9], [4, 3]]) { store(PLIC + a, v); word(PLIC + a) }
+  for (const k of [0, 4, 8]) { store(PLIC + 0x2000 + k, -1); word(PLIC + 0x2000 + k) }
+  store(PLIC + 0x2000, 1024); word(PLIC + 0x2000)
+  for (const v of [0xff, 9, 0]) { store(THRESHOLD, v); word(THRESHOLD) }
+  store(PLIC + 0x1000, -1); state(); word(CLAIM)
+  // The sender.
+  put(1, 2); state(); byte(2); byte(2); state(); word(CLAIM); state(); store(CLAIM, 10); state(); word(CLAIM)
+  put(0, 46); state(); byte(2); word(CLAIM); store(CLAIM, 5); put(1, 0); state(); store(CLAIM, 10); state()
+  // Held back by the threshold or the priority. It stays pending when the reason has gone.
+  put(1, 2); store(THRESHOLD, 1); state(); store(THRESHOLD, 0); state(); store(PLIC + 40, 0); state(); word(CLAIM); store(PLIC + 40, 7); store(THRESHOLD, 6); state(); store(THRESHOLD, 0)
+  put(1, 0); state(); word(CLAIM); state(); word(CLAIM); store(CLAIM, 10); state()
+  // The receiver.
+  put(1, 1); state(); byte(2); state(); word(CLAIM); byte(5); put(1, 0)
+  for (let k = 0; k < 3; k++) { if (k) arrive(); byte(0) }
+  byte(5); store(CLAIM, 10); state(); byte(2); put(1, 3); byte(2); byte(2)
+  // Vectored: the handler has number 11.
+  code.push('la t0, vectors + 1\ncsrw mtvec, t0\nli t0, 0x800\ncsrw mie, t0\nli t0, 0x2000000\nli t1, 1\nsw t1, 0(t0)')
+  put(0, 46); state(); code.push('csrsi mstatus, 8\nj .')
+  return `
+        .option norvc
+        .globl _start
+_start: la s2, buffer
+${code.join('\n')}
+log:    sw a0, 0(s2)
+        addi s2, s2, 4
+        ret
+        .balign 256
+vectors:
+${Array.from({ length: 12 }, (_, k) => `        j ${k === 11 ? 'external' : 'other'}`).join('\n')}
+other:  li a0, 0xbad
+        call log
+        j done
+external: csrr a0, mcause
+        call log
+done:   la s3, buffer
+        li s4, 0x10000000
+        li t4, 10
+        sb zero, 1(s4)
+        sb t4, 0(s4)
+1:      lw t0, 0(s3)
+        li t1, 8
+2:      srli t2, t0, 28
+        slli t0, t0, 4
+        li t3, 10
+        addi t4, t2, 48
+        blt t2, t3, 3f
+        addi t4, t4, 39
+3:      sb t4, 0(s4)
+        addi t1, t1, -1
+        bnez t1, 2b
+        li t4, 10
+        sb t4, 0(s4)
+        addi s3, s3, 4
+        bne s3, s2, 1b
+        li t0, 0x00100000
+        li t1, 0x5555
+        sw t1, 0(t0)
+        j .
+        .bss
+        .balign 4
+buffer: .space 2048`
+}
+describe('RV32 serial port and interrupt controller', () => {
+  it.skipIf(!hasVirt)('read as in QEMU', async () => {
+    const source = devices()
+    const { program, errors } = assemble(source)
+    expect(errors).toEqual([])
+    const m = new Machine()
+    m.load(program!)
+    m.type('abc')
+    for (let k = 0; k < 1e5 && m.step(); k++);
+    expect(m.stopped?.message).toBe('Program exited.')
+    const got = m.output.split('\n')
+    expect(got.length).toBeGreaterThan(80)
+    expect(got.at(-2)).toBe('8000000b')
+    expect(got).toEqual((await runOnVirt(source, false, 'abc')).split('\n'))
+  }, 60000)
+})
+
 describe('RV32 examples in machine mode', () => {
   it.skipIf(!hasVirt).concurrent.each(examples.filter((e) => /mtvec/.test(e.source)).map((e) => [e.id, e] as const))('%s prints the same in QEMU', async (_id, e) => {
-    expect(await runOnVirt(e.source, false)).toBe(e.output)
+    expect(await runOnVirt(e.source, false, e.input)).toBe(e.output)
   }, 60000)
 })

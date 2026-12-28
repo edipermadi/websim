@@ -34,7 +34,7 @@ const info = computed(() => {
       </div>
       <p class="ins-about">
         {{ info.about }}.
-        <a v-if="info.article" :href="info.article" target="_blank">Read more</a>
+        <a v-if="info.article" :href="info.article" target="_blank">Read more</a>{{ ' ' }}
         <span v-if="info.branch" :class="info.branch.taken ? 'pass' : 'skip'">{{ info.branch.taken ? 'The condition is true, so it jumps.' : 'The condition is false, so it goes on.' }}</span>
         <span v-if="info.reserved" :class="info.reserved.holds ? 'pass' : 'skip'">{{ info.reserved.holds ? 'The word is still reserved, so it stores.' : 'The word is not reserved, so it stores nothing.' }}</span>
       </p>

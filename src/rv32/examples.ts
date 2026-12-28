@@ -44,6 +44,52 @@ message:
 `,
   },
   {
+    id: 'input', title: 'Keyboard input: guess the number', input: '50\n30\n42\n',
+    output: 'Guess a number from 1 to 100: 50\nToo high. Try again: 30\nToo low. Try again: 42\nRight! Guesses: 3\n',
+    source: `# Reads numbers from the line below the output. The program waits there until you press Enter.
+# Service 5 reads a number, 8 a line, and 12 a character.
+
+        .equ    SECRET, 42
+
+        .text
+        .globl  main
+main:
+        li      s0, 0                   # number of guesses
+        la      a0, question
+ask:
+        li      a7, 4
+        ecall                           # print the string at a0
+        li      a7, 5
+        ecall                           # wait for a number, in a0
+        addi    s0, s0, 1
+        li      t0, SECRET
+        beq     a0, t0, right
+        mv      t1, a0
+        la      a0, high
+        bgt     t1, t0, ask
+        la      a0, low
+        j       ask
+right:
+        la      a0, done
+        li      a7, 4
+        ecall
+        mv      a0, s0
+        li      a7, 1
+        ecall
+        li      a0, '\\n'
+        li      a7, 11
+        ecall
+        li      a7, 10
+        ecall
+
+        .section .rodata
+question: .asciz "Guess a number from 1 to 100: "
+high:     .asciz "Too high. Try again: "
+low:      .asciz "Too low. Try again: "
+done:     .asciz "Right! Guesses: "
+`,
+  },
+  {
     id: 'fibonacci', title: 'Fibonacci', output: '0 1 1 2 3 5 8 13 21 34 55 89 ',
     source: `# First twelve Fibonacci numbers.
         .equ    COUNT, 12
@@ -1181,6 +1227,109 @@ frame_2:  .word program_2, 0, stack_2_end
 stack_1_end:
           .space 128
 stack_2_end:
+`,
+  },
+  {
+    id: 'keyboard', title: 'Interrupts from the keyboard', input: 'Good morning, 7!\n', output: 'Type a line: GOOD MORNING, 7!\n',
+    source: `# The keyboard interrupts the program, which sleeps until then. Type a line, and it comes back in capitals.
+
+        .equ    SERIAL, 0x10000000      # serial port: data, and the registers after it
+        .equ    MAY_INTERRUPT, 1
+        .equ    STATE, 5
+        .equ    SOURCE, 10              # its number at the interrupt controller
+        .equ    PRIORITIES, 0x0c000000
+        .equ    ENABLED, 0x0c002000
+        .equ    THRESHOLD, 0x0c200000
+        .equ    CLAIM, 4                # after the threshold
+
+        .text
+        .globl  _start
+_start:
+        la      sp, stack_end
+        la      t0, trap
+        csrw    mtvec, t0
+        la      a0, question
+        call    print
+
+        li      t0, PRIORITIES
+        li      t1, 1
+        sw      t1, 4 * SOURCE(t0)      # priority 1; 0 would be off
+        li      t0, ENABLED
+        li      t1, 1 << SOURCE
+        sw      t1, 0(t0)
+        li      t0, THRESHOLD
+        sw      zero, 0(t0)             # every priority may pass
+        li      t0, SERIAL
+        li      t1, 1
+        sb      t1, MAY_INTERRUPT(t0)   # interrupt when a character arrives
+        li      t0, 1 << 11
+        csrw    mie, t0                 # the CPU listens to the controller
+
+sleep:
+        wfi                             # ends when an interrupt waits, although it is held back
+        csrsi   mstatus, 8              # now it comes
+        csrci   mstatus, 8              # so none can come between here and wfi
+        lw      t0, finished
+        beqz    t0, sleep
+
+        li      t0, 0x100000            # end the emulation
+        li      t1, 0x5555
+        sw      t1, 0(t0)
+        j       .
+
+        .balign 4
+trap:
+        addi    sp, sp, -32
+        sw      t0, 0(sp)
+        sw      t1, 4(sp)
+        sw      t2, 8(sp)
+        sw      t3, 12(sp)
+        sw      t4, 16(sp)
+        li      t0, SERIAL
+        li      t1, THRESHOLD
+        lw      t2, CLAIM(t1)           # accept: t2 is the number of the source
+1:      lbu     t3, STATE(t0)
+        andi    t3, t3, 1
+        beqz    t3, 4f                  # nothing left
+        lbu     t3, 0(t0)
+        li      t4, '\\n'
+        bne     t3, t4, 2f
+        la      t4, finished
+        sw      t3, 0(t4)
+2:      addi    t4, t3, -'a'
+        sltiu   t4, t4, 26
+        beqz    t4, 3f
+        addi    t3, t3, -32             # a small letter
+3:      sb      t3, 0(t0)
+        j       1b
+4:      sw      t2, CLAIM(t1)           # finished with this interrupt
+        lw      t0, 0(sp)
+        lw      t1, 4(sp)
+        lw      t2, 8(sp)
+        lw      t3, 12(sp)
+        lw      t4, 16(sp)
+        addi    sp, sp, 32
+        mret
+
+# print the string at a0
+print:
+        li      t0, SERIAL
+1:      lbu     t1, 0(a0)
+        beqz    t1, 2f
+        sb      t1, 0(t0)
+        addi    a0, a0, 1
+        j       1b
+2:      ret
+
+        .section .rodata
+question: .asciz "Type a line: "
+
+        .data
+        .balign 4
+finished: .word 0
+          .balign 16
+          .space 64
+stack_end:
 `,
   },
 ]

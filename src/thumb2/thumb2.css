@@ -116,3 +116,4 @@ footer [rel='next'] { margin-left: auto; }
 
 .file { display: flex; gap: 14px; margin: 16px 0 -2px; }
 .file code { font-weight: 600; }
+.typed { margin-left: 14px; }

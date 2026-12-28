@@ -24,6 +24,7 @@ const notes = computed(() => {
     ['mcause', s.trapped ? explainCause(s.mcause) : 'no trap yet'],
     ['Waiting', explainWaiting(machine.waiting)],
     ['Timer', explainTimer(machine.untilTimer)],
+    ['Serial', machine.serialState],
     ['Memory', explainRules(machine.regions)],
   ]
 })

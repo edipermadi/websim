@@ -23,7 +23,7 @@ watch(() => props.blocks, async (blocks) => {
       <p v-if="b.file" class="file"><code>{{ b.file }}</code> <a :href="`data:application/octet-stream,${encodeURIComponent(b.code)}`" :download="b.file">Download</a></p>
       <pre v-if="b.plain" class="code" tabindex="0">{{ b.code.trimEnd() }}</pre>
       <Code v-else :source="b.code" />
-      <p v-if="programs[k]"><a class="button" :href="programs[k]">Open in the simulator</a></p>
+      <p v-if="programs[k]"><a class="button" :href="programs[k]">Open in the simulator</a><span v-if="b.input" class="typed">Below its output, type <template v-for="(t, n) in b.input.trimEnd().split('\n')" :key="n">{{ n ? ', then ' : '' }}<code>{{ t }}</code></template> and press Enter.</span></p>
     </template>
     <div v-else class="table"><table>
       <thead><tr><th v-for="(c, n) in b.table[0]" :key="n"><RichText :text="c" /></th></tr></thead>

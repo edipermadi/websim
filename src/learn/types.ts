@@ -49,7 +49,7 @@ export interface Case64 {
   output?: string
 }
 /** What a whole program must do, optionally after changing the words at some labels. */
-export interface Trial { set?: Record<string, number>; output?: string; words?: Record<string, number> }
+export interface Trial { set?: Record<string, number>; /** What somebody types, on RV32 only: the first line at the start, and each of the others when the program waits. */ input?: string; output?: string; words?: Record<string, number> }
 
 export interface Exercise {
   id: string

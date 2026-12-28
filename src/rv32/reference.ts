@@ -1,5 +1,6 @@
 export const SERVICES: [string, string][] = [
-  ['1', 'Print a0 as a signed integer'], ['2', 'Print the single-precision number in fa0'], ['3', 'Print the double-precision number in fa0'], ['4', 'Print the zero-terminated string at a0'], ['10', 'Exit'], ['11', 'Print the character in a0'],
+  ['1', 'Print a0 as a signed integer'], ['2', 'Print the single-precision number in fa0'], ['3', 'Print the double-precision number in fa0'], ['4', 'Print the zero-terminated string at a0'], ['5', 'Read a line with an integer into a0'], ['6', 'Read a line with a single-precision number into fa0'], ['7', 'Read a line with a double-precision number into fa0'],
+  ['8', 'Read a line to the address in a0, at most a1 bytes with the zero at the end'], ['10', 'Exit'], ['11', 'Print the character in a0'], ['12', 'Read a character into a0'],
   ['34', 'Print a0 in hexadecimal'], ['35', 'Print a0 in binary'], ['36', 'Print a0 as an unsigned integer'],
   ['64', 'Print a2 bytes from the address in a1, with a0 = 1, as on Linux'], ['93', 'Exit with the code in a0, as on Linux'],
 ]

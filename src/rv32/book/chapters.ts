@@ -5,6 +5,8 @@ import { ISA, REGISTERS, type Format } from '../isa'
 import { SERVICES } from '../reference'
 
 const program = (code: string): Block => ({ code: code.split('\n').map((l) => (!l || /^(\w+:|\.|#)/.test(l) ? l : `        ${l}`)).join('\n'), run: true })
+/** A program that reads what is typed. */
+const typed = (code: string, input: string): Block => ({ ...program(code) as { code: string }, input })
 const binary = (n: number, width: number) => `\`${n.toString(2).padStart(width, '0')}\``
 const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I', round: 'R', roundUnary: 'R', R4: 'R4', csr: 'I', csrImm: 'I', amo: 'R', reserve: 'R' }
 
@@ -304,9 +306,12 @@ export const CHAPTERS: Chapter[] = [
     { table: [['`a7`', 'Service'], ...SERVICES.map(([n, what]) => [n, what.replace(/\b(a[0-7])\b/g, '`$1`')])] },
     program("li   a0, -42\nli   a7, 1\necall                   # print -42\nli   a0, ' '\nli   a7, 11\necall\nli   a0, 255\nli   a7, 34\necall                   # print 0x000000ff\nli   a7, 10\necall"),
     'The simulator answers `ecall` only as long as the program has no trap handler of its own. See [[traps]].',
-    'No service changes any register. A real system may change `a0`, where it puts its result.',
+    '**Reading** waits until you have typed something in the line below the output and pressed Enter. What the program reads also appears in the output:',
+    typed('li   a7, 5\necall                   # a0 = 21\nslli a0, a0, 1          # a0 = 42\nret', '21\n'),
+    'Service 8 also stores the end of the line, a 10, if there is room. The services for numbers give 0 if the line does not begin with one.',
+    'Services change no register except the one for their result. A real system may also change `a0` when it prints.',
     '**Semihosting** is another way to print, which also works in QEMU and with many debuggers. It is an [[ebreak]] between two shifts that do nothing. `a0` selects the operation and `a1` is its argument:',
-    { table: [['`a0`', 'Operation'], ['`0x03`', 'print the character at the address in `a1`'], ['`0x04`', 'print the zero-terminated string at the address in `a1`'], ['`0x18`, `0x20`', 'exit']] },
+    { table: [['`a0`', 'Operation'], ['`0x03`', 'print the character at the address in `a1`'], ['`0x04`', 'print the zero-terminated string at the address in `a1`'], ['`0x07`', 'read a character into `a0`'], ['`0x18`, `0x20`', 'exit']] },
     program('li   a0, 4\nla   a1, text\nslli zero, zero, 0x1f\nebreak                  # print hello\nsrai zero, zero, 7\nret\n.data\ntext: .asciz "hello"'),
     'The three instructions must be exactly these.',
   ] },
@@ -354,7 +359,7 @@ export const CHAPTERS: Chapter[] = [
     { code: '.balign 4\nhandler:\ncsrrw sp, mscratch, sp  # now sp is ours, and mscratch theirs\naddi  sp, sp, -16\nsw    t0, 0(sp)\n# ...\nlw    t0, 0(sp)\naddi  sp, sp, 16\ncsrrw sp, mscratch, sp  # exchange them again\nmret' },
     '**Atomic instructions** that fail count as stores, with 6 or 7 in `mcause`. Only [[lr.w]] counts as a load. A trap also ends the reservation of `lr.w`, so an [[sc.w]] after it fails, and the program tries again. See [[atomics]].',
     '**A trap inside the handler** overwrites `mepc`, `mcause` and `mstatus`, and the way back to the program is lost. Save them first if this can happen. If a handler causes the same fault at its first instruction, the simulator stops with a message.',
-    '**Services.** Until you write to `mtvec`, the simulator answers `ecall` with its [[services]], and stops with a message at a fault. Afterwards, every trap goes to your handler, and you must print by yourself: store each character as a byte at `0x10000000`, the serial port. To end, store `0x5555` as a word at `0x100000`. A code can be given as `0x3333` with the code in the upper half. The serial port here only sends. Semihosting also works, but only in machine mode.',
+    '**Services.** Until you write to `mtvec`, the simulator answers `ecall` with its [[services]], and stops with a message at a fault. Afterwards, every trap goes to your handler, and you must print by yourself: store each character as a byte at `0x10000000`, the serial port. To end, store `0x5555` as a word at `0x100000`. A code can be given as `0x3333` with the code in the upper half. What somebody types arrives there, too: see [[serial-port]]. Semihosting also works, but only in machine mode.',
   ] },
   { id: 'memory-protection', title: 'Memory protection', blocks: [
     '**Physical memory protection**, or PMP, decides which memory a program in user mode may use. It has 16 entries. Each has a byte in `pmpcfg0` to `pmpcfg3` and an address in `pmpaddr0` to `pmpaddr15`. Entry 0 is the lowest byte of `pmpcfg0`, entry 4 that of `pmpcfg1`.',
@@ -371,7 +376,7 @@ export const CHAPTERS: Chapter[] = [
   { id: 'interrupts', title: 'Timers and interrupts', blocks: [
     'A fault or an [[ecall]] comes from the instruction that runs. An **interrupt** comes from outside: a timer has run out, or another core calls. It can arrive between any two instructions. The CPU handles it like every other trap. Only bit 31 of `mcause` is 1, and `mepc` is the instruction that has **not** run yet. So the handler does not add 4.',
     '**Three things must agree** before an interrupt comes:',
-    { list: ['The device asks for it. Its bit in `mip` is then 1.', 'The same bit in `mie` is 1: bit 7 for the timer, and bit 3 for software interrupts.', '`MIE`, bit 3 of `mstatus`, is 1, or the program is in user mode.'] },
+    { list: ['The device asks for it. Its bit in `mip` is then 1.', 'The same bit in `mie` is 1: bit 7 for the timer, bit 3 for software interrupts, and bit 11 for all other devices.', '`MIE`, bit 3 of `mstatus`, is 1, or the program is in user mode.'] },
     '**The timer** is not part of the CPU, but a device at fixed addresses. It has two numbers of 64 bits. The interrupt waits as long as `mtime` is at least `mtimecmp`:',
     { table: [['Address', 'Name', 'Contents'], ['`0x02000000`', '`msip`', 'bit 0: causes a software interrupt, until it is 0 again'], ['`0x02004000`', '`mtimecmp`', 'the time of the interrupt; the upper half is 4 bytes on'], ['`0x0200bff8`', '`mtime`', 'the time now; the upper half is 4 bytes on']] },
     '**In the simulator**, the time goes up by one with each instruction, so every run is the same. When [[wfi]] waits, the simulator skips ahead. In QEMU, `mtime` counts 10,000,000 in a second. In both, `mtimecmp` is 0 at the start, so set it **before** you allow the interrupt.',
@@ -381,10 +386,30 @@ export const CHAPTERS: Chapter[] = [
     '**Two halves.** A 32-bit CPU needs two stores for `mtimecmp`. In between, the value may be too small, and the interrupt comes too early. If the upper half changes, store -1 in the lower half first, then the upper half, then the lower one.',
     '**Sleep without missing anything.** Suppose a program checks whether there is work, finds none, and then uses [[wfi]]. If the interrupt comes between the two, the program sleeps although there is work. So hold interrupts back first. `wfi` ends for them all the same, and they are handled when `MIE` is 1 again:',
     { code: '1:\ncsrci mstatus, 8        # from here on, none can come\n# is there work? then leave the loop\nwfi\ncsrsi mstatus, 8        # now it is handled\nj     1b' },
-    '**A table of handlers.** If bit 0 of `mtvec` is 1, interrupts go to the address plus 4 times their number, so 12 bytes on for software and 28 for the timer. Put a [[j]] there. It must take 4 bytes, so use `.option norvc` in programs with compressed instructions. Faults and `ecall` still go to the address itself.',
-    '**Order.** If both wait, the software interrupt comes first, then the timer.',
-    '**Not in the simulator:** interrupts from devices through the PLIC, such as those of the serial port. Bit 11 of `mie` would allow them.',
+    '**A table of handlers.** If bit 0 of `mtvec` is 1, interrupts go to the address plus 4 times their number, so 12 bytes on for software, 28 for the timer and 44 for other devices. Put a [[j]] there. It must take 4 bytes, so use `.option norvc` in programs with compressed instructions. Faults and `ecall` still go to the address itself.',
+    '**Order.** If several wait, other devices come first, then the software interrupt, then the timer.',
+    '**Other devices** share number 11, and a controller tells them apart. [[serial-port]] shows this with input from the keyboard.',
     'The example "Time sharing with a timer" switches between two programs that never give up the CPU.',
+  ] },
+  { id: 'serial-port', title: 'Serial port and its interrupt', blocks: [
+    'Through a **serial port**, a computer sends and receives one byte at a time. Here it is connected to the output of the simulator, and to the line below it where you can type. It is a 16550, the kind that PCs had, at the same address as on the `virt` board of QEMU. Its eight registers are bytes, so use [[lbu]] and [[sb]]:',
+    { table: [['Address', 'Loading', 'Storing'], ['`0x10000000`', 'takes the next byte that has arrived', 'sends a byte'], ['`0x10000001`', 'which events may interrupt', 'bit 0: a byte has arrived. Bit 1: the port can send again'], ['`0x10000002`', 'why it interrupts: 4 or 12 in the lowest 4 bits for input, 2 for sending, 1 for no reason', 'bit 0 turns on buffers for several bytes'], ['`0x10000003`', 'format', 'normally 3, for 8 bits. If bit 7 is 1, the first two registers set the speed instead'], ['`0x10000005`', 'state. Bit 0: a byte has arrived. Bit 5: the port can send', 'no effect']] },
+    '**Asking again and again** is the simplest way to read. This program waits for one character:',
+    typed("li   s0, 0x10000000\n1:\nlbu  t0, 5(s0)          # state\nandi t0, t0, 1\nbeqz t0, 1b             # nothing yet\nlbu  a0, 0(s0)          # a0 = 65\nret", 'A\n'),
+    'The Enter key sends a 10. The port does not print what arrives. If people should see what they type, the program must send it back. The [[services]] for reading do that by themselves.',
+    '**With interrupts**, the CPU can do something else or sleep in the meantime. A CPU has only one input for all devices, number 11. A second device sits in front of it and sorts the requests: the **PLIC**, platform-level interrupt controller. Each device has a number there, its source. The serial port is **source 10**. The registers of the PLIC are words:',
+    { table: [['Address', 'Contents'], ['`0x0c000000` + 4 × source', 'the priority of a source, 1 to 7. 0 turns it off. For the serial port, it is at `0x0c000028`'], ['`0x0c001000`', 'one bit for each source that waits; bit 10 for the serial port'], ['`0x0c002000`', 'one bit for each source that may interrupt'], ['`0x0c200000`', 'the threshold: only priorities above it get through'], ['`0x0c200004`', 'load: **claim**, which gives the number of the source to handle, or 0. Store that number: **complete**']] },
+    '**On the way to your handler**, all of these must be on:',
+    { list: ['The port may interrupt: bit 0 at `0x10000001`.', 'The PLIC lets the source through: a priority above the threshold, and bit 10 at `0x0c002000`.', 'The CPU takes it: bit 11 of `mie`, and `MIE` in `mstatus`.'] },
+    'If nothing happens, look at **System** above the registers. The line about the serial port names the first switch that is missing.',
+    '**A complete example.** The program sleeps until a whole line has arrived:',
+    typed("la   t0, handler\ncsrw mtvec, t0\nli   s0, 0x10000000     # serial port\nli   s1, 0x0c200000     # threshold, and claim 4 bytes on\nli   t0, 0x0c000000\nli   t1, 1\nsw   t1, 40(t0)         # priority of source 10\nli   t0, 0x0c002000\nli   t1, 1 << 10\nsw   t1, 0(t0)          # let it through\nsw   zero, 0(s1)        # whatever its priority\nli   t1, 1\nsb   t1, 1(s0)          # the port may interrupt\nli   t1, 1 << 11\ncsrw mie, t1\nli   s2, 0              # bytes\nli   s3, 0              # the last one\n1:\ncsrsi mstatus, 8        # let interrupts in\ncsrci mstatus, 8        # and hold them back\nli   t0, 10\nbeq  s3, t0, 2f\nwfi\nj    1b\n2:\nmv   a0, s2             # a0 = 3\nli   t0, 0x100000\nli   t1, 0x5555\nsw   t1, 0(t0)\n\n.balign 4\nhandler:\naddi sp, sp, -16\nsw   t0, 0(sp)\nsw   t1, 4(sp)\nlw   t1, 4(s1)          # claim: t1 = 10\n1:\nlbu  t0, 5(s0)\nandi t0, t0, 1\nbeqz t0, 2f             # no more bytes\nlbu  s3, 0(s0)\naddi s2, s2, 1\nj    1b\n2:\nsw   t1, 4(s1)          # complete\nlw   t0, 0(sp)\nlw   t1, 4(sp)\naddi sp, sp, 16\nmret", 'ok\n'),
+    '**Claim and complete.** Between the two, the PLIC sends no other request from the same source. A handler that never completes gets only one interrupt. Complete only sources that are enabled: for others, it has no effect.',
+    '**Take all bytes.** Several may have arrived before the handler runs. So it reads until bit 0 of the state is 0. If it leaves some, the interrupt comes again after it is completed.',
+    '**A request stays** even if its reason goes away before the claim. For example, the program may read the byte itself. The handler then finds nothing to do, which is harmless if it checks the state first.',
+    '**When the port can send again.** With bit 1 at `0x10000001`, it interrupts after each byte sent, and at once when you set the bit. Loading `0x10000002` ends the request. Here, sending takes no time.',
+    '**In the simulator**, the serial port is the only source, and there is one core. The speed and the format have no effect. QEMU has some small differences: after completing, it does not ask again for a byte that was left, and of several interrupts it takes the one with the lowest number first.',
+    'The example "Interrupts from the keyboard" uses all this.',
   ] },
   { id: 'from-arm', title: 'Coming from ARM', blocks: [
     'If you know the ARM side of this site, this is what differs most:',

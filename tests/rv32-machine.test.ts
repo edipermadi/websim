@@ -20,6 +20,11 @@ const error = (source: string) => assemble(source).errors.map((e) => `${e.line}:
 describe('RV32 machine', () => {
   it.each(examples.map((e) => [e.id, e] as const))('example %s', (_id, e) => {
     const m = run(e.source)
+    if (e.input) {
+      expect(m.stopped?.kind).toBe('input')
+      m.type(e.input)
+      while (m.step());
+    }
     expect(m.stopped?.message).toBe('Program exited.')
     expect(m.output).toBe(e.output)
     // Those for machine mode bring their own stacks.
@@ -28,6 +33,7 @@ describe('RV32 machine', () => {
   it('steps back to exactly where it was', () => {
     for (const e of examples) {
       const m = load(e.source)
+      m.type(e.input ?? '')
       const states: string[] = []
       const state = () => JSON.stringify([[...m.r], m.pc, m.output, [...m.ram.subarray(0, 128)], [...m.ram.subarray(-256)]])
       do states.push(state()); while (m.step() && states.length < 3000)
@@ -41,7 +47,7 @@ describe('RV32 machine', () => {
     const m = run(`${call(1, 'li a0, -5')}${call(11, "li a0, ' '")}${call(36, 'li a0, -1')}${call(4, 'la a0, s')}${call(34, 'li a0, 255')}${call(35, 'li a0, 5')}li a0, 1\nla a1, s\nli a2, 2\nli a7, 64\necall\nli a0, 3\nli a7, 93\necall\n.data\ns: .asciz " é "`)
     expect(m.output).toBe('-5 4294967295 é 0x000000ff0b00000000000000000000000000000101 \ufffd')
     expect(m.stopped?.message).toBe('Program exited with code 3.')
-    expect(SERVICES.map(([n]) => n)).toEqual(['1', '2', '3', '4', '10', '11', '34', '35', '36', '64', '93'])
+    expect(SERVICES.map(([n]) => n)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '10', '11', '12', '34', '35', '36', '64', '93'])
   })
   it('stops with a clear message', () => {
     const message = (source: string) => run(source).stopped?.message
@@ -132,8 +138,9 @@ describe('RV32 machine', () => {
   it('steps back over traps, interrupts and changed registers', () => {
     for (const e of examples.filter((x) => /mtvec/.test(x.source))) {
       const m = load(e.source)
+      m.type(e.input ?? '')
       const states: string[] = []
-      const state = () => JSON.stringify([m.systemValues(), m.system.user, m.system.config, m.system.addresses, m.system.trapped, String(m.time), String(m.system.compare)])
+      const state = () => JSON.stringify([m.systemValues(), m.serialState, m.system.port, m.system.plic, m.system.user, m.system.config, m.system.addresses, m.system.trapped, String(m.time), String(m.system.compare)])
       do states.push(state()); while (m.step() && states.length < 15000)
       while (m.undo()) expect(state()).toBe(states[m.executed])
       expect(m.executed).toBe(0)
@@ -156,6 +163,72 @@ describe('RV32 machine', () => {
   it('sends text in UTF-8 through the serial port', () => {
     const m = run('la a1, s\nli a2, 0x10000000\n1:\nlbu a0, 0(a1)\nbeqz a0, 2f\nsb a0, 0(a2)\naddi a1, a1, 1\nj 1b\n2:\nret\n.data\ns: .asciz "Zoë → ok"')
     expect(m.output).toBe('Zoë → ok')
+  })
+  it('reads with every service', () => {
+    const call = (n: number, rest = '') => `li a7, ${n}\n${rest}\necall\n`
+    const m = load(`${call(5)}mv s0, a0\n${call(5)}mv s1, a0\n${call(5)}mv s2, a0\n${call(6)}fmv.s fs0, fa0\n${call(7)}${call(12)}mv s3, a0\n${call(8, 'la a0, b\nli a1, 5')}${call(8, 'la a0, c\nli a1, 9')}ret\n.data\nb: .fill 8, 1, 7\nc: .fill 8, 1, 7`)
+    const typed = '-42\nx\n99999999999\n0.1\n 2.5e3 \nabcdefg\n'
+    // One byte at a time, so that every service has to wait.
+    for (const c of typed) { while (m.step()); expect(m.stopped?.kind).toBe('input'); m.type(c) }
+    while (m.step());
+    expect(m.stopped?.kind).toBe('exit')
+    expect([m.r[8] | 0, m.r[9], m.r[18], m.r[19]]).toEqual([-42, 0, 2 ** 31 - 1, 97])
+    expect([m.f[8], m.f[10]]).toEqual([0xffffffff3dcccccdn, 0x40a3880000000000n])
+    expect(String.fromCharCode(...m.ram.subarray(0, 16))).toBe('bcde\0\x07\x07\x07fg\n\0\x07\x07\x07\x07')
+    expect(m.output).toBe(typed)
+    // Stepping back makes everything unread again.
+    while (m.undo());
+    expect([m.output, m.r[10], m.ram[0], m.system.port.taken]).toEqual(['', 0, 7, 0])
+    while (m.step());
+    expect(m.output).toBe(typed)
+    const bad = (s: string) => { const x = load(s); x.type('abc\n'); while (x.step()); return [x.stopped?.message, x.system.port.taken] }
+    expect(bad(call(8, 'li a0, 16\nli a1, 9'))).toEqual([expect.stringMatching(/the 5 bytes at 0x00000010 are not all in RAM/), 0])
+    expect(bad(call(8, 'li a1, 0'))).toEqual([expect.stringMatching(/size of the buffer in a1, but a1 is 0/), 0])
+  })
+  const LISTEN = 'li s0, 0x10000000\nli s1, 0x0c200000\nli t0, 0x0c000000\nli t1, 1\nsw t1, 40(t0)\nli t0, 0x0c002000\nli t1, 1024\nsw t1, 0(t0)\nli t1, 1\nsb t1, 1(s0)\nli t0, 0x800\ncsrw mie, t0\n'
+  it('waits for the keyboard, unless something is off', () => {
+    const wait = (setup: string, sleep = 'wfi') => { const m = load(`la t0, x\ncsrw mtvec, t0\n${LISTEN}${setup}\n${sleep}\n.balign 4\nx:\ncsrr a0, mcause\nlw a1, 4(s1)\nlbu a2, 0(s0)\n${STOP}`); while (m.step()); return m }
+    for (const sleep of ['wfi', 'j .']) {
+      const m = wait('csrsi mstatus, 8', sleep)
+      expect(m.stopped?.kind, sleep).toBe('input')
+      m.type('x')
+      while (m.step());
+      expect([m.stopped?.message, ...m.r.slice(10, 13)], sleep).toEqual(['Program exited.', 0x8000000b, 10, 120])
+    }
+    const why = (setup: string) => { const m = wait(setup); expect(m.stopped?.kind, setup).toBe('loop'); return m.stopped!.message.replace(/.*no input; /, '') }
+    expect(why('sb zero, 1(s0)')).toBe('does not interrupt.')
+    expect(why('sw zero, 0(t0)\nli t0, 0x0c002000\nsw zero, 0(t0)'.replace(/^.*\n/, ''))).toBe('interrupt not enabled in the PLIC.')
+    expect(why('li t0, 0x0c000000\nsw zero, 40(t0)')).toBe('interrupt has priority 0, which is off.')
+    expect(why('li t0, 1\nsw t0, 0(s1)')).toBe('interrupt not above the threshold.')
+    expect(wait('csrw mie, zero').stopped?.message).toBe('wfi waits for an interrupt, but none can arrive.')
+    expect(wait('nop', 'j .').stopped?.kind).toBe('loop') // held back by mstatus
+  })
+  it('follows the specification of the PLIC where QEMU does not', () => {
+    // Runs some instructions with one byte waiting. a0 to a3 are the result.
+    const go = (code: string) => { const m = load(`${LISTEN}${code}\nret`); m.type('ab'); while (m.step()); expect(m.stopped?.kind, m.stopped?.message).toBe('exit'); return [...m.r.slice(10, 14)] }
+    const claim = (r: string) => `lw ${r}, 4(s1)\n`, mip = (r: string) => `csrr ${r}, mip\nandi ${r}, ${r}, -0x80\nsrli ${r}, ${r}, 11\n`
+    // Bytes that are left ask again after completion, but not before.
+    expect(go(`${claim('a0')}${claim('a1')}sw a0, 4(s1)\n${mip('a2')}${claim('a3')}`)).toEqual([10, 0, 1, 10])
+    // The threshold holds back the interrupt, but not a claim.
+    expect(go(`li t0, 7\nsw t0, 0(s1)\n${mip('a0')}${claim('a1')}`)).toEqual([0, 10, 0, 0])
+    // Completing has no effect with another number, or while the source is not enabled.
+    expect(go(`${claim('a0')}li t1, 9\nsw t1, 4(s1)\n${mip('a1')}li t0, 0x0c002000\nlw t2, 0(t0)\nsw zero, 0(t0)\nsw a0, 4(s1)\nsw t2, 0(t0)\n${mip('a2')}sw a0, 4(s1)\n${mip('a3')}`)).toEqual([10, 0, 0, 1])
+    // A request stays until it is claimed, even if the program has read all bytes.
+    expect(go(`lbu t0, 0(s0)\nlbu t0, 0(s0)\n${claim('a0')}sw a0, 4(s1)\n${claim('a1')}`)).toEqual([10, 0, 0, 0])
+    // Devices come first, then software, then the timer.
+    const m = load(`la t0, x\ncsrw mtvec, t0\n${LISTEN}li t0, 0x2000000\nli t1, 1\nsw t1, 0(t0)\nli t0, 0x888\ncsrw mie, t0\ncsrsi mstatus, 8\nj .\n.balign 4\nx:\nslli s2, s2, 4\ncsrr t0, mcause\nandi t0, t0, 15\nadd s2, s2, t0\nli t1, 1\nsll t1, t1, t0\ncsrc mie, t1\ncsrr t2, mie\nbeqz t2, 1f\nmret\n1:\n${STOP}`)
+    m.type('a')
+    while (m.step());
+    expect(m.r[18]).toBe(0xb37)
+  })
+  it('explains mistakes with the serial port and the PLIC', () => {
+    const message = (s: string) => run(`li s0, 0x10000000\nli s1, 0x0c000000\n${s}`).stopped?.message
+    expect(message('lw a0, 5(s0)')).toMatch(/misaligned/)
+    expect(message('lw a0, 0(s0)')).toMatch(/no register of 4 bytes at 0x10000000.*8 registers of the serial port, which are bytes/)
+    expect(message('lbu a0, 8(s0)')).toMatch(/no register of 1 byte at 0x10000008/)
+    expect(message('lbu a0, 40(s1)')).toMatch(/no register of 1 byte at 0x0c000028/)
+    expect(message('li t0, 0x201000\nadd t0, t0, s1\nlw a0, 0(t0)')).toMatch(/interrupt controller for one core/)
+    expect(message('li t0, 0x10\nsb t0, 4(s0)')).toMatch(/does not have the test mode/)
   })
   it('puts the state of machine mode in words', () => {
     expect([0, 2, 8, 11, 0x80000003, 0x80000007, 24].map(explainCause)).toEqual(['jump to a misaligned address', 'illegal instruction', 'ecall from user mode', 'ecall from machine mode', 'software interrupt', 'timer interrupt', 'cause 0x18'])

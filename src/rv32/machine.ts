@@ -1,8 +1,11 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
-import { CAUSE, FS, MIE, MPIE, MPP, MPRV, SOFTWARE, TIMER, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isMachine, isReadOnly, permits, rulesOf, type Rule } from './csr'
+import { doubleBits, singleBits } from '../core/vfp'
+import { CAUSE, EXTERNAL, FS, MIE, MPIE, MPP, MPRV, SOFTWARE, TIMER, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isMachine, isReadOnly, permits, rulesOf, type Rule } from './csr'
 import { DYNAMIC, ROUNDING, box, calculate, formatDouble, formatSingle } from './float'
 import { decode, isShort, type Instr } from './isa'
+import { PLIC, PLIC_SIZE, PLIC_START, explainSerial, isPending, passes, readPlic, writePlic, type Plic } from './plic'
+import { ARRIVED, PORT, UART, asks, decodeByte, readPort, sends, writePort, type Port } from './serial'
 
 export const CODE_BASE = 0x00010000
 export const CODE_SIZE = 0x00020000
@@ -23,12 +26,16 @@ class Fault extends Error {
   /** Without a cause it only exists in the simulator, and always stops the program. */
   constructor(message: string, readonly trap?: Cause) { super(message) }
 }
+/** Stops an instruction that needs input which has not arrived. It runs again later. */
+class NeedsInput extends Error {}
 
-/** The devices of QEMU's virt board: the timer with software interrupts, the serial port, and the one that ends the emulation. */
-export const CLINT = 0x02000000, UART = 0x10000000, FINISHER = 0x00100000
+/** Devices of QEMU's virt board: the timer with software interrupts, and the one that ends the emulation. The others are in serial.ts and plic.ts. */
+export const CLINT = 0x02000000, FINISHER = 0x00100000
 const MSIP = CLINT, MTIMECMP = CLINT + 0x4000, MTIME = CLINT + 0xbff8
 /** Counts per second of the timer, as in QEMU. Here each instruction is one count. */
 export const TIMER_HZ = 10000000
+/** A number as people write it. */
+const DECIMAL = /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/i
 /** Waiting for longer than this is waiting forever. */
 const FOREVER = 2n ** 52n
 const M64 = (1n << 64n) - 1n
@@ -62,11 +69,13 @@ export interface System {
   retired: bigint
   /** The first bytes of a character in UTF-8 that is not complete. */
   partial: readonly number[]
+  port: Port
+  plic: Plic
   /** The address of the word that lr.w has reserved, or -1. */
   reserved: number
 }
 /** Floating point is on from the start, unlike on a real CPU. The timer interrupt waits from the start, as in QEMU: mtimecmp is 0. */
-const START: System = { user: false, mstatus: 1 << 13, mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [], reserved: -1 }
+const START: System = { user: false, mstatus: 1 << 13, mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [], port: PORT, plic: PLIC_START, reserved: -1 }
 
 export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; /** Whether it uses machine mode. */ privileged: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
@@ -119,6 +128,8 @@ export class Machine implements CoreMachine {
   lastWrites: MemWrite[] = NONE
 
   private next = 0
+  /** All bytes that arrived since the start. How many of them were read is part of the state, so undo makes them unread. */
+  private input: number[] = []
   /** The regions of the memory protection, computed when they change. */
   private rules: Rule[] = []
   private rulesFor: System['config'] | null = null
@@ -139,6 +150,7 @@ export class Machine implements CoreMachine {
     this.compressed = image.compressed
     this.privileged = image.privileged
     this.system = START
+    this.input = []
     this.ram.fill(0)
     this.ram.set(image.data)
     this.cache = []
@@ -161,7 +173,7 @@ export class Machine implements CoreMachine {
   }
 
   step(): boolean {
-    if (this.stopped && this.stopped.kind !== 'breakpoint') return false
+    if (this.stopped && this.stopped.kind !== 'breakpoint' && this.stopped.kind !== 'input') return false
     this.stopped = null
     const { pc } = this
     this.writes = NONE
@@ -170,18 +182,29 @@ export class Machine implements CoreMachine {
       if (this.system.mie && this.interrupt(pc)) { this.lastWrites = NONE; this.commit(undo); return true }
       const i = this.fetch(pc)
       this.next = (pc + i.size) >>> 0
-      undo.rd = i.rd
-      undo.old = this.r[i.rd]
-      undo.oldFloat = this.f[i.rd]
+      // Services put what they read in a0 or fa0.
+      const rd = i.op === 'ecall' || i.op === 'ebreak' ? A0 : i.rd
+      undo.rd = rd
+      undo.old = this.r[rd]
+      undo.oldFloat = this.f[rd]
       this.execute(i, pc)
       this.r[0] = 0
       undo.writes = this.lastWrites = this.writes
       this.commit(undo)
       const halt = this.stopped as StopReason | null
       // Only an interrupt can end this. The time until then has no effect, so it is skipped.
-      if (!halt && this.next === pc && !this.idle(false)) this.stopped = { kind: 'loop', message: 'Reached a jump to itself (idle loop).' }
+      if (!halt && this.next === pc) {
+        const wait = this.idle(false)
+        if (wait === 'input') this.stopped = { kind: 'input', message: 'Waiting for input.' }
+        else if (wait === 'never') this.stopped = { kind: 'loop', message: 'Reached a jump to itself (idle loop).' }
+      }
       if (!halt && this.next === RETURN_ADDRESS && !this.system.user) this.stopped = { kind: 'exit', message: `Program returned. a0 = ${this.r[A0] | 0}` }
     } catch (e) {
+      if (e instanceof NeedsInput) {
+        this.lastWrites = NONE
+        this.stopped = { kind: 'input', message: 'Waiting for input.' }
+        return false
+      }
       if (!(e instanceof Fault)) throw e
       // Every check comes before the first change, so a faulting instruction has done nothing.
       this.lastWrites = NONE
@@ -226,7 +249,15 @@ export class Machine implements CoreMachine {
   /** The clock of the timer. */
   get time(): bigint { return (BigInt(this.executed + this.system.skipped) + this.system.time) & M64 }
   /** mip: the interrupts that wait. */
-  get waiting(): number { return (this.system.software ? 1 << SOFTWARE : 0) | (this.time >= this.system.compare ? 1 << TIMER : 0) }
+  get waiting(): number {
+    const s = this.system
+    return (s.software ? 1 << SOFTWARE : 0) | (this.time >= s.compare ? 1 << TIMER : 0) | (passes(s.plic) && isPending(s.plic, this.serialAsks) ? 1 << EXTERNAL : 0)
+  }
+  /** Bytes that have arrived and that the program has not read. */
+  private get unread(): number { return this.input.length - this.system.port.taken }
+  private get serialAsks(): boolean { return asks(this.system.port, this.unread) }
+  /** The serial port and its interrupt, in words. */
+  get serialState(): string { return explainSerial(this.system.plic, this.system.port, this.unread, this.serialAsks) }
   /** Counts until the timer interrupts, or null if it will not. */
   get untilTimer(): number | null {
     const left = this.system.compare - this.time
@@ -253,18 +284,20 @@ export class Machine implements CoreMachine {
     const ready = this.waiting & this.system.mie
     if (!ready) return false
     if (!this.handles) throw new Fault('An interrupt has arrived, but nothing handles it. Put the address of a handler into mtvec first')
-    this.enter({ cause: ready & (1 << SOFTWARE) ? SOFTWARE : TIMER, value: 0 }, pc, true)
+    this.enter({ cause: [EXTERNAL, SOFTWARE, TIMER].find((n) => ready & (1 << n))!, value: 0 }, pc, true)
     return true
   }
-  /** Goes to the time of the next interrupt. False if none can come. wfi also ends for one that mstatus holds back. */
-  private idle(alsoHeldBack: boolean): boolean {
+  /** Waits for an interrupt: goes to the time of the timer if that comes next. wfi also ends for one that mstatus holds back. */
+  private idle(alsoHeldBack: boolean): 'ready' | 'input' | 'never' {
     const s = this.system
-    if (!alsoHeldBack && !this.open) return false
-    if (this.waiting & s.mie) return true
+    if (!alsoHeldBack && !this.open) return 'never'
+    if (this.waiting & s.mie) return 'ready'
     const left = s.compare - this.time
-    if (!(s.mie & (1 << TIMER)) || left > FOREVER) return false
-    this.system = { ...s, skipped: s.skipped + Number(left) }
-    return true
+    if (s.mie & (1 << TIMER) && left <= FOREVER) {
+      this.system = { ...s, skipped: s.skipped + Number(left) }
+      return 'ready'
+    }
+    return s.mie & (1 << EXTERNAL) && s.port.allowed & ARRIVED && passes(s.plic) && !s.plic.claimed ? 'input' : 'never'
   }
   private machineReturn(i: Instr): void {
     const s = this.system, { mstatus } = s
@@ -358,7 +391,7 @@ export class Machine implements CoreMachine {
         this.system = { ...s, mstatus: (v & STATUS & ~MPP) | (mode === 0 || mode === MPP ? mode : s.mstatus & MPP) }
         return
       }
-      case CSRS.mie: this.system = { ...s, mie: v & ((1 << SOFTWARE) | (1 << TIMER) | (1 << 11)) }; return
+      case CSRS.mie: this.system = { ...s, mie: v & ((1 << SOFTWARE) | (1 << TIMER) | (1 << EXTERNAL)) }; return
       case CSRS.mtvec:
         if (v & 2) throw new Fault(`mtvec needs an address that is a multiple of 4, but got 0x${hex(v)}. Put .balign 4 before the handler. Bit 0 may be 1 for a table of handlers`)
         this.system = { ...s, mtvec: v }
@@ -378,18 +411,25 @@ export class Machine implements CoreMachine {
 
   // ---- devices ------------------------------------------------------------
 
-  private isDevice(a: number): boolean { return (a >= CLINT && a < CLINT + 0x10000) || (a >= UART && a < UART + 0x100) || (a >= FINISHER && a < FINISHER + 0x1000) }
-  private noRegister(address: number, size: number): Fault { return new Fault(`The simulator has no register of ${size} byte${size > 1 ? 's' : ''} at 0x${hex(address)}. It has msip, mtimecmp and mtime of the timer, the output of the serial port, and the word that ends the program`) }
+  private isDevice(a: number): boolean { return (a >= CLINT && a < CLINT + 0x10000) || (a >= UART && a < UART + 0x100) || (a >= PLIC && a < PLIC + PLIC_SIZE) || (a >= FINISHER && a < FINISHER + 0x1000) }
+  private noRegister(address: number, size: number): Fault { return new Fault(`The simulator has no register of ${size} byte${size > 1 ? 's' : ''} at 0x${hex(address)}. It has msip, mtimecmp and mtime of the timer, the 8 registers of the serial port, which are bytes, the interrupt controller for one core, and the word that ends the program`) }
   private readDevice(a: number, size: number): number {
     const s = this.system, half = (v: bigint) => Number((a & 4 ? v >> 32n : v) & 0xffffffffn)
     if (size === 4) {
       if (a === MSIP) return s.software ? 1 : 0
       if (a >> 3 === MTIMECMP >> 3) return half(s.compare)
       if (a >> 3 === MTIME >> 3) return half(this.time)
+      const found = a >= PLIC && a < PLIC + PLIC_SIZE ? readPlic(s.plic, a - PLIC, this.serialAsks) : null
+      if (found) {
+        if (found[1] !== s.plic) this.system = { ...s, plic: found[1] }
+        return found[0]
+      }
     }
-    // Nothing ever arrives at the serial port, and it is always ready to send.
-    if (size === 1 && a === UART) return 0
-    if (size === 1 && a === UART + 5) return 0x60
+    if (size === 1 && a >= UART && a < UART + 8) {
+      const [v, port] = readPort(s.port, a - UART, this.unread, this.input[s.port.taken])
+      this.setPort(port)
+      return v
+    }
     throw this.noRegister(a, size)
   }
   private writeDevice(a: number, size: number, v: number): void {
@@ -404,17 +444,55 @@ export class Machine implements CoreMachine {
         if (code !== null) { this.stopped = { kind: 'exit', message: code ? `Program exited with code ${code}.` : 'Program exited.' }; return }
         throw new Fault(`0x${hex(v)} does not end the program. Store 0x5555, or 0x3333 with a code in the upper half`)
       }
+      const plic = a >= PLIC && a < PLIC + PLIC_SIZE ? writePlic(s.plic, a - PLIC, v) : null
+      if (plic) { this.system = { ...s, plic }; return }
     }
-    if (a === UART) {
-      const bytes = [...s.partial, v & 0xff]
-      const length = bytes[0] >= 0xf0 ? 4 : bytes[0] >= 0xe0 ? 3 : bytes[0] >= 0xc0 ? 2 : 1
-      const more = bytes.length < length && (bytes.length === 1 || (v & 0xc0) === 0x80)
-      if (!more) this.output += new TextDecoder().decode(Uint8Array.from(bytes))
-      if (more || s.partial.length) this.system = { ...s, partial: more ? bytes : [] }
+    // A word or halfword sends its lowest byte.
+    if (a === UART || (size === 1 && a > UART && a < UART + 8)) {
+      if (a === UART + 4 && v & 0x10) throw new Fault('The simulator does not have the test mode of the serial port, bit 4 at 0x10000004, in which it receives what it sends')
+      this.setPort(writePort(s.port, a - UART, v & 0xff))
+      if (a === UART && sends(s.port)) this.send(v & 0xff)
       return
     }
     throw this.noRegister(a, size)
   }
+  /** Changes the serial port. If it asked for an interrupt before, the controller has noted that. */
+  private setPort(port: Port): void {
+    const s = this.system
+    if (port === s.port) return
+    const pending = isPending(s.plic, this.serialAsks)
+    this.system = { ...s, port }
+    if (pending && !isPending(s.plic, this.serialAsks)) this.system = { ...this.system, plic: { ...s.plic, latched: true } }
+  }
+  /** Prints a byte. A character outside ASCII appears when its last byte arrives. */
+  private send(byte: number): void {
+    const before = this.system.partial
+    const { partial, text } = decodeByte(before, byte)
+    this.output += text
+    if (partial.length || before.length) this.system = { ...this.system, partial }
+  }
+
+  /** Gives the program what somebody typed. */
+  type(text: string): void { this.input.push(...new TextEncoder().encode(text)) }
+  /** The next byte of the input, which must be there. */
+  private take(): number {
+    const { port } = this.system
+    this.setPort({ ...port, taken: port.taken + 1 })
+    return this.input[port.taken]
+  }
+  /** Takes a line without its end. It also appears in the output, as in a terminal. */
+  private typedLine(): number[] {
+    if (this.input.indexOf(10, this.system.port.taken) < 0) throw new NeedsInput()
+    const line: number[] = []
+    for (;;) {
+      const b = this.take()
+      this.send(b)
+      if (b === 10) return line
+      line.push(b)
+    }
+  }
+  /** The number that a line begins with, or 0. */
+  private typedNumber(pattern: RegExp): number { return Number(pattern.exec(String.fromCharCode(...this.typedLine()))?.[0] ?? 0) }
 
   // ---- memory -------------------------------------------------------------
 
@@ -456,6 +534,17 @@ export class Machine implements CoreMachine {
     const o = address - RAM_BASE
     this.writes = [{ address, old: this.ram.slice(o, o + size) }]
     for (let k = 0; k < size; k++) this.ram[o + k] = (k < 4 ? value : high) >>> (8 * (k & 3))
+  }
+
+  /** Stores any number of bytes for a service. */
+  private writeBytes(address: number, bytes: number[]): void {
+    if (address < RAM_BASE || address + bytes.length > STACK_TOP) throw new Fault(`Store access fault: the ${bytes.length} bytes at 0x${hex(address)} are not all in RAM`, { cause: CAUSE.store, value: address })
+    for (let k = 0; k < bytes.length; k++) this.protect(address + k, 1, WRITE)
+    const { reserved } = this.system
+    if (reserved >= 0 && address < reserved + 4 && address + bytes.length > reserved) this.system = { ...this.system, reserved: -1 }
+    const o = address - RAM_BASE
+    this.writes = [{ address, old: this.ram.slice(o, o + bytes.length) }]
+    this.ram.set(bytes, o)
   }
 
   /** Loads a word that an atomic instruction is going to replace. All that can go wrong counts as a failed store. */
@@ -643,7 +732,10 @@ export class Machine implements CoreMachine {
       case 'mret': this.machineReturn(i); return
       case 'wfi':
         if (this.system.user && this.system.mstatus & TW) throw this.illegal(i, 'wfi in user mode, which TW in mstatus forbids')
-        if (!this.idle(true)) this.stopped = { kind: 'loop', message: 'wfi waits for an interrupt, but none can arrive.' }
+        switch (this.idle(true)) {
+          case 'input': throw new NeedsInput()
+          case 'never': this.stopped = { kind: 'loop', message: `wfi waits for an interrupt, but none can arrive.${this.system.mie & (1 << EXTERNAL) ? ` Serial port: ${this.serialState}.` : ''}` }
+        }
         return
       case 'ebreak':
         if (i.size === 4 && !this.system.user && this.word(pc - 4) === SEMIHOST_BEFORE && this.word(pc + 4) === SEMIHOST_AFTER) this.semihost()
@@ -711,7 +803,22 @@ export class Machine implements CoreMachine {
       case 2: this.output += formatSingle(this.f[A0]); return
       case 3: this.output += formatDouble(this.f[A0]); return
       case 4: this.output += this.text(a0); return
+      case 5: this.r[A0] = Math.max(-(2 ** 31), Math.min(2 ** 31 - 1, this.typedNumber(/^\s*[+-]?\d+/))); return
+      case 6: this.f[A0] = box(singleBits(this.typedNumber(DECIMAL))); this.markFloat(); return
+      case 7: this.f[A0] = doubleBits(this.typedNumber(DECIMAL)); this.markFloat(); return
+      case 8: {
+        const size = this.r[A1] | 0
+        if (size < 1) throw new Fault(`Reading a line (a7 = 8) needs the size of the buffer in a1, but a1 is ${size}`)
+        // As fgets in C does: the end of the line belongs to it, if there is room. The rest of a longer line stays for the next call.
+        const start = this.system.port.taken, end = this.input.indexOf(10, start)
+        if (size > 1 && end < 0) throw new NeedsInput()
+        const line = this.input.slice(start, Math.min(end + 1, start + size - 1))
+        this.writeBytes(a0, [...line, 0])
+        for (const b of line) { this.take(); this.send(b) }
+        return
+      }
       case 10: this.stopped = { kind: 'exit', message: 'Program exited.' }; return
+      case 12: if (!this.unread) throw new NeedsInput(); this.r[A0] = this.take(); this.send(this.r[A0]); return
       case 11: this.output += String.fromCharCode(a0 & 0xff); return
       case 34: this.output += `0x${hex(a0)}`; return
       case 35: this.output += `0b${a0.toString(2).padStart(32, '0')}`; return
@@ -724,7 +831,7 @@ export class Machine implements CoreMachine {
         return
       }
       case 93: this.stopped = { kind: 'exit', message: `Program exited with code ${a0 | 0}.` }; return
-      default: throw new Fault(`a7 = ${n | 0} is not a simulator service (1 integer, 2 float, 3 double, 4 string, 10 exit, 11 character, 34 hex, 35 binary, 36 unsigned, 64 write, 93 exit with code)`)
+      default: throw new Fault(`a7 = ${n | 0} is not a simulator service (1 integer, 2 float, 3 double, 4 string, 5 to 8 and 12 read input, 10 exit, 11 character, 34 hex, 35 binary, 36 unsigned, 64 write, 93 exit with code)`)
     }
   }
 
@@ -733,8 +840,22 @@ export class Machine implements CoreMachine {
     switch (op) {
       case 0x03: this.output += String.fromCharCode(this.read(arg, 1)); return
       case 0x04: this.output += this.text(arg); return
+      case 0x07: if (!this.unread) throw new NeedsInput(); this.r[A0] = this.take(); return
       case 0x18: case 0x20: this.stopped = { kind: 'exit', message: 'Program exited (semihosting).' }; return
       default: throw new Fault(`Semihosting operation 0x${hex(op, 2)} is not supported`)
     }
+  }
+}
+
+/** Types lines into a program: the first at once, and each of the others when it waits for input. Returns a function for the next step. */
+export function typist(m: Machine, input = ''): () => boolean {
+  const lines = input.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const next = () => { m.type(lines.shift()!); m.stopped = null }
+  if (lines.length) next()
+  return () => {
+    const more = m.step()
+    if ((m.stopped as StopReason | null)?.kind !== 'input' || !lines.length) return more
+    next()
+    return true
   }
 }

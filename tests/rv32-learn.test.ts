@@ -16,13 +16,13 @@ import { RV32_COURSE, UNITS } from '../src/rv32/learn/course'
 import { layout } from '../src/rv32/learn/frame'
 import { RV32_KEY } from '../src/rv32/learn/key'
 import { junk, restore } from '../src/rv32/learn/reproduce'
-import { Machine } from '../src/rv32/machine'
+import { Machine, typist } from '../src/rv32/machine'
 import type { Block } from '../src/thumb2/types'
 
 const { lessons: LESSONS, exercises: EXERCISES, progress, receive, received } = RV32_COURSE
 const strings = (b: Block): string[] => (typeof b === 'string' ? [b] : 'table' in b ? b.table.flat() : 'list' in b ? b.list : [])
 const blocksOf = (l: Lesson) => [...l.blocks, ...(l.uses ?? [])]
-const programs = (l: Lesson) => blocksOf(l).flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b.code] : []))
+const programs = (l: Lesson) => blocksOf(l).flatMap((b) => (typeof b === 'object' && 'code' in b && b.run ? [b] : []))
 const exercise = (id: string) => EXERCISES.find((x) => x.id === id)!
 const failure = (r: ReturnType<typeof check>) => r.results.find((x) => !x.ok)?.text ?? ''
 /** The solution of an exercise with a part replaced. */
@@ -34,13 +34,14 @@ const altered = (id: string, from: string | RegExp, to: string) => {
 }
 const m = new Machine()
 /** Runs a program, and calls `each` after every instruction with its line. */
-function run(source: string, each?: (line: number) => void): string {
+function run(source: string, each?: (line: number) => void, input = ''): string {
   const { program, errors } = assemble(source)
   expect(errors, source).toEqual([])
   m.load(program!)
+  const step = typist(m, input)
   for (let n = 0; n < 20000 && !m.stopped; n++) {
     const line = program!.lineOf.get(m.pc)!
-    m.step()
+    step()
     // A line such as `sext.b a0, t0` has two instructions, and is done after the second.
     if (program!.lineOf.get(m.pc) !== line) each?.(line)
   }
@@ -70,7 +71,7 @@ describe('RV32 course', () => {
     const used = new Set<string>()
     const named = new Set<string>()
     for (const l of LESSONS) {
-      for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) for (const line of source.split('\n')) { const w = /^\s+([a-z][\w.]*)/.exec(line); if (w) { used.add(RV32_BOOK.lookup(w[1])?.id ?? ''); named.add(w[1]) } }
+      for (const source of [...programs(l).map((b) => b.code), ...l.exercises.map((x) => x.solution)]) for (const line of source.split('\n')) { const w = /^\s+([a-z][\w.]*)/.exec(line); if (w) { used.add(RV32_BOOK.lookup(w[1])?.id ?? ''); named.add(w[1]) } }
       for (const t of blocksOf(l).flatMap(strings)) for (const x of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (x[1] ?? x[2]).match(/[a-z][a-z0-9.]*/g) ?? []) named.add(w)
     }
     const taught = RV32_BOOK.articles.filter((x) => !/^(Z|A |C |F |D )|\(/.test(x.since ?? ''))
@@ -87,9 +88,9 @@ describe('RV32 course', () => {
       if (!b.plain) for (const line of b.code.split('\n')) expect(line.length, line).toBeLessThan(80)
       if (!b.run) { expect(b.code).not.toMatch(/\becall\b/); continue }
       const says = [...b.code.matchAll(/# print (\S+)$/gm)].map((x) => x[1]).join('')
-      expect(run(b.code).replaceAll(' ', ''), b.code).toBe(says)
+      expect(run(b.code, undefined, b.input).replace(/^.*\n/, b.input ? '' : '$&').replaceAll(' ', ''), b.code).toBe(says)
     }
-    for (const source of [...programs(l), ...l.exercises.map((x) => x.solution)]) {
+    for (const { code: source, input } of [...programs(l), ...l.exercises.map((x) => ({ code: x.solution, input: x.trials?.[0].input }))]) {
       const lines = source.split('\n')
       const claims = lines.map((t) => /^[^#]*\S *# (f?[ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+(?:\.\d+)?))$/.exec(t))
       if (!claims.some(Boolean)) continue
@@ -102,7 +103,7 @@ describe('RV32 course', () => {
         const f = m.f[floatNumber(c[1])]
         if (f !== undefined) expect(toNumber(f), lines[line - 1].trim()).toBe(isBoxed(f) ? Math.fround(v) : v)
         else expect(m.r[regNumber(c[1])], lines[line - 1].trim()).toBe(v >>> 0)
-      })
+      }, input)
       claims.forEach((c, k) => { if (c) expect(seen.has(k + 1), `never checked: ${lines[k].trim()}`).toBe(true) })
     }
   })
@@ -115,7 +116,7 @@ describe('RV32 course', () => {
     expect(begun.errors).toEqual([])
     expect(begun.ok).toBe(false)
     for (const s of [x.starter, x.solution]) for (const line of s.split('\n')) expect(line.length, line).toBeLessThan(80)
-    const output = run(x.solution)
+    const output = run(x.solution, undefined, x.trials?.[0].input)
     const should = /# should print (\S+)/.exec(x.solution)
     if (should) expect(output).toBe(should[1])
   })
@@ -179,6 +180,14 @@ describe('RV32 course', () => {
     expect(receive()).toBe('')
     expect([...store.keys()]).toEqual([RV32_KEY])
     vi.unstubAllGlobals()
+  })
+  it('types the input of an exercise, and says what is wrong with it', () => {
+    expect(altered('line-length', 'li      t2, 10', 'li      t2, 13')).toMatch(/^With the input "hello\\n": it was still running/)
+    expect(altered('capitals', '-97', '-96')).toMatch(/should print/)
+    expect(altered('two-lines', /sw {6}t3, 4\(s1\).*/, '')).toMatch(/none can arrive\. Serial port: no input; interrupt claimed, not completed/)
+    expect(altered('two-lines', 'lw      t0, bytes', 'li      t0, 7')).toMatch(/bytes should be 5/)
+    expect(altered('first-key', 'sw      t1, 40(t0)', 'sw      t1, 44(t0)')).toMatch(/priority 0, which is off/)
+    expect(altered('first-key', 'sb      t1, 1(s0)', 'nop')).toMatch(/2 bytes to read; does not interrupt/)
   })
   it('puts back the values that a trial changed', () => {
     const x = exercise('total')
