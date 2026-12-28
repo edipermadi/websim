@@ -64,15 +64,29 @@ void _exit(int code) {
 
 static void print(const char *text) { while (*text) put(*text++, 0); }
 
-/* Prints as few digits as identify the number. */
+/* Prints as few digits as identify the number, and an exponent only below 1e-6 and from 1e21 on. */
 static void print_number(double v, int single) {
-    char text[40];
-    for (int digits = 1; digits <= 17; digits++) {
-        sprintf(text, "%.*g", digits, v);
+    char text[32];
+    if (v != v) { print("nan"); return; }
+    if (v - v != 0) { print(v < 0 ? "-inf" : "inf"); return; }
+    for (int digits = 0; digits < 17; digits++) {
+        sprintf(text, "%.*e", digits, v); /* such as -1.25e+01 */
         double back = strtod(text, 0);
         if (single ? (float)back == (float)v : back == v) break;
     }
-    print(text);
+    char *c = text, digits[20];
+    int n = 0;
+    if (*c == '-') put(*c++, 0);
+    for (; *c != 'e'; c++) if (*c != '.') digits[n++] = *c;
+    int exponent = (int)strtol(c + 1, 0, 10);
+    int fixed = exponent >= -6 && exponent < 21;
+    int point = fixed ? exponent + 1 : 1; /* so many digits are before the point */
+    for (int k = point < 1 ? point - 1 : 0; k < n || k < point; k++) {
+        if (k == point && k > 0) put('.', 0);
+        put(k >= 0 && k < n ? digits[k] : '0', 0);
+        if (k == point - 1 && k < 0) put('.', 0);
+    }
+    if (!fixed) { sprintf(text, "e%+d", exponent); print(text); }
 }
 
 /* x: x0 to x31 of the caller. fa0: the bits of fa0, with a single in the low half. */
