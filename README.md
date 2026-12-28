@@ -15,7 +15,7 @@ There is one simulator per architecture, and more are planned. `index.html` is t
 
 The ARM course is at `arm-v7/learn/`: 86 lessons in three levels, from beginner to advanced, that cover every instruction of both references: Thumb-2, ARM state, DSP, floating point and NEON. They come with exercises that are checked in the page, including bug hunts in broken code. Lessons and exercises are data in `src/learn/lessons.ts` and the `*-lessons.ts` files beside it, and the tests check that no instruction is left out and that the values in the comments are right. `check.ts` runs a learner's code on the simulator core. For a failed check, `reproduce.ts` builds a program that repeats it in the simulator, and a button there brings the fixed code back to the exercise. Progress stays in the browser. `src/learn/qemu` holds the files that the course offers for running a program with newlib's `printf` in QEMU and debugging it with GDB.
 
-The RV32 course at `rv32/learn/` has 59 lessons in the same three levels and 123 exercises, and covers all of RV32IM, atomic instructions, floating point (F and D), bit manipulation, compressed instructions, and writing a small kernel in machine mode. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts`, `kernel.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
+The RV32 course at `rv32/learn/` has 63 lessons in the same three levels and 132 exercises, and covers all of RV32IM, atomic instructions, floating point (F and D), bit manipulation, compressed instructions, writing a small kernel in machine mode, and virtual memory. Its lessons are in `src/rv32/learn/` (`beginner.ts`, `intermediate.ts`, `floats.ts`, `advanced.ts`, `kernel.ts`, `virtual.ts` and `extensions.ts`), with a `check.ts` and `reproduce.ts` for its registers and calling convention. All courses use the same page: `src/learn/course.ts` describes what a course has to supply.
 
 The A64 course at `arm-v8/learn/` has 60 lessons and 119 exercises, from the first program to vectors, atomics and switching tasks. It uses or explains every article of the A64 reference, floating point and NEON included. Its lessons are in `src/arm-v8/learn/`, and `tools.ts` there holds the files for building a program with GNU tools and running it in QEMU.
 
@@ -207,26 +207,30 @@ Execution starts at `_start`, or `main`, or the first instruction. A program end
 
 `ebreak` pauses the program. Between `slli zero, zero, 0x1f` and `srai zero, zero, 7` it is a semihosting call instead, so the same program can run in QEMU.
 
-Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: supervisor mode and timing.
+Misaligned loads, stores and jumps stop with an error, while some hardware allows misaligned data. Not modelled: timing, and the memory that a CPU has for translations.
 
-Programs start in machine mode. Once a program writes the address of a handler to `mtvec`, all traps go there: `ecall`, `ebreak`, faults and interrupts. Until then, the simulator answers `ecall` and stops at faults. `mret` goes to user mode, which can use only the memory that `pmpcfg0` to `pmpcfg3` and `pmpaddr0` to `pmpaddr15` allow. The devices are at the addresses of QEMU's `virt` board:
+Programs start in machine mode. Once a program writes the address of a handler to `mtvec`, all traps go there: `ecall`, `ebreak`, faults and interrupts. Until then, the simulator answers `ecall` and stops at faults. `mret` goes to supervisor or user mode, which can use only the memory that `pmpcfg0` to `pmpcfg3` and `pmpaddr0` to `pmpaddr15` allow. The devices are at the addresses of QEMU's `virt` board:
 
 | Address | Device |
 | --- | --- |
 | `0x00100000` | Ends the program: store `0x5555`, or `0x3333` with a code in the upper half |
 | `0x02000000` | `msip`, `mtimecmp` (`+0x4000`) and `mtime` (`+0xbff8`); one count for each instruction |
-| `0x0c000000` | PLIC, the interrupt controller, for one hart. Its only source is the serial port, number 10 |
+| `0x0c000000` | PLIC, the interrupt controller, for one hart, with registers for machine mode and for supervisor mode. Its only source is the serial port, number 10 |
 | `0x10000000` | Serial port, a 16550 with its eight registers |
 
 What is typed below the output arrives at the serial port, for the program and for the services that read. The program waits when only input can wake it, and stepping back makes the input unread again. The System view says which switch still holds back the interrupt. Speed, format and the loop-back test mode are not modelled, and input that is not read never gets lost. `src/rv32/serial.ts` and `src/rv32/plic.ts` have these two devices.
 
 `wfi` skips ahead to the next timer interrupt, or waits for input. `src/rv32/csr.ts` has the registers and the rules of the memory protection. `tests/qemu-rv32-machine.test.ts` compares random kernels with QEMU; set `SEEDS` to run more of them. The simulator follows the specification where QEMU does not: `mret` to user mode without any memory protection succeeds, and the first instruction there fails. The PLIC asks again after completion if bytes are left, a claim ignores the threshold, only enabled sources can be completed, and of several interrupts the external one comes first, then software, then the timer.
 
+Supervisor mode has its own trap registers and `sret`. `medeleg` and `mideleg` leave traps to it. There is no `stimecmp`: machine mode passes the timer on through `mip`. With `satp`, supervisor and user mode have virtual memory with two levels of tables (Sv32), superpages included; `src/rv32/paging.ts` walks them. If `A` is 0 in an entry, or `D` at a store, that is a page fault (Svade), while QEMU sets the bits by default. The simulator looks at the tables for every access, so `sfence.vma` has no effect and a missing one does not show. The memory view and the listing use physical addresses, and the source follows the program to where its code is.
+
+`tests/qemu-rv32-supervisor.test.ts` compares random page tables, delegation and instructions in all three modes with QEMU; `SEEDS` sets how many kernels, and `FIRST` where to start. Where QEMU differs, the simulator follows the specification: external interrupts come before software and timer interrupts in supervisor mode, too, and an atomic instruction on a page without `W` is a page fault even if the memory protection also forbids the load.
+
 ### C library and QEMU for RV32
 
 A program can call `printf`, `scanf`, `malloc`, `qsort` and other functions with `call`, as on ARM. The library is picolibc, which comes from newlib and which Debian has for RISC-V. `tests/generate-libc-rv32.mjs` links it into `src/rv32/libc/image.ts`; only making that file again needs `gcc-riscv64-unknown-elf` and `picolibc-riscv64-unknown-elf`. It is built for RV32IMFD, without compressed instructions, and doubles are passed in floating-point registers.
 
-The **QEMU** button downloads the program as a project for the `virt` board (from `src/rv32/qemu`). `make run` needs only `make`, `binutils-riscv64-unknown-elf` and `qemu-system-riscv32`, and no C compiler. Machine mode has no address translation and the RAM of the board begins at `0x80000000`, so there everything is `0x80000000` higher than in the simulator. The image lists the words that contain an address, and the project gets a library with those changed. Programs that write addresses of their own code or data as numbers do not work there. The start code answers the same `ecall` services, until the program sets `mtvec`. The notices of picolibc are in the project.
+The **QEMU** button downloads the program as a project for the `virt` board (from `src/rv32/qemu`). `make run` needs only `make`, `binutils-riscv64-unknown-elf` and `qemu-system-riscv32`, and no C compiler. Programs start without address translation and the RAM of the board begins at `0x80000000`, so there everything is `0x80000000` higher than in the simulator. The image lists the words that contain an address, and the project gets a library with those changed. Programs that write addresses of their own code or data as numbers do not work there. The start code answers the same `ecall` services, until the program sets `mtvec`. They take physical addresses, also from a program with page tables. The notices of picolibc are in the project.
 
 ## Development
 

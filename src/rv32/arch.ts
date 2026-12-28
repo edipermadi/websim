@@ -34,7 +34,7 @@ function rows(p: Program): Row[] {
 
 export const RV32: Arch<Machine, Program> = {
   title: 'RV32 simulator',
-  subtitle: 'RV32IMAFDC, Zb, Zicond, machine mode',
+  subtitle: 'RV32IMAFDC, Zb, Zicond, supervisor mode',
   storageKey: 'websim.rv32.source',
   course: RV32_KEY,
   examples,
@@ -52,7 +52,7 @@ export const RV32: Arch<Machine, Program> = {
   snapshot: () => [Uint32Array.from([...machine.r, ...machine.systemValues().map(([, v]) => v)]), new Uint32Array(machine.f.slice().buffer)],
   rows,
   callReturn() {
-    const i = machine.instructionAt(machine.pc)
+    const i = machine.instructionAt(machine.place)
     // A jump that saves the return address in ra is a call.
     return i && (i.op === 'jal' || i.op === 'jalr') && i.rd === 1 ? machine.pc + i.size : null
   },

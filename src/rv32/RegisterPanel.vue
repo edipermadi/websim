@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import RegisterCell from '../components/RegisterCell.vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
+import { modeName } from './csr'
 import FloatRegisters from './FloatRegisters.vue'
 import { REGISTERS } from './isa'
 import type { Machine } from './machine'
@@ -12,9 +13,9 @@ const emit = defineEmits<{ inspect: [address: number] }>()
 const { machine, tick, previous } = useSimulator<Machine>()
 
 const chosen = ref<'integer' | 'floats' | 'system'>('integer')
-// Only a program that uses machine mode has something to see in the last one.
+// Only a program that uses machine or supervisor mode has something to see in the last one.
 const view = computed(() => { void tick.value; return chosen.value === 'system' && !machine.privileged ? 'integer' : chosen.value })
-const mode = computed(() => { void tick.value; return !machine.privileged ? '' : machine.system.user ? ', user mode' : ', machine mode' })
+const mode = computed(() => { void tick.value; return !machine.privileged ? '' : `, ${modeName(machine.system.mode)} mode` })
 const regs = computed(() => {
   void tick.value
   return REGISTERS.map((name, i) => ({ name, x: `x${i}`, value: machine.r[i], changed: machine.r[i] !== previous.value[i] }))

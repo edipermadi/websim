@@ -10,6 +10,7 @@ import { Machine, typist } from '../src/rv32/machine'
 import atomicCases from './fixtures/encodings-rv32-a.json'
 import bitCases from './fixtures/encodings-rv32-bits.json'
 import doubleCases from './fixtures/encodings-rv32-d.json'
+import supervisorCases from './fixtures/encodings-rv32-s.json'
 import floatCases from './fixtures/encodings-rv32-f.json'
 import cases from './fixtures/encodings-rv32.json'
 
@@ -52,7 +53,7 @@ describe('RV32 reference', () => {
       const x = lookup(op) as Article
       expect(x.names, op).toContain(op)
       if (!extension || extension === 'M') expect(x.id).toBe(op)
-      expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : extension === 'Machine mode' ? extension : extension ? `${extension} extension` : 'RV32I base')
+      expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : / mode$/.test(extension ?? '') ? extension! : extension ? `${extension} extension` : 'RV32I base')
     }
     for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? 'C extension' : /^(csr|rd)/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^f.*\.d$/.test(x.id) ? 'Pseudo-instruction (D)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
   })
@@ -125,7 +126,7 @@ describe('RV32 reference', () => {
     const seen = new Set<string>()
     const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, KIT.drawings(lookup(op) as Article).find((d) => d.syntax.split(' ')[0] === op)!.parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
     let checked = 0
-    for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases] as [string, string][]) {
+    for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases, ...supervisorCases] as [string, string][]) {
       if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes)) continue
       const raw = parseInt(bytes.match(/../g)!.reverse().join(''), 16)
       const { op } = decode(raw)

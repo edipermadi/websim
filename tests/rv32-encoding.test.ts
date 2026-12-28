@@ -7,6 +7,7 @@ import bits from './fixtures/encodings-rv32-bits.json'
 import compressed from './fixtures/encodings-rv32-c.json'
 import doubles from './fixtures/encodings-rv32-d.json'
 import floats from './fixtures/encodings-rv32-f.json'
+import supervisor from './fixtures/encodings-rv32-s.json'
 import cases from './fixtures/encodings-rv32.json'
 
 const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('').replace(/(00){64,}/g, (z) => `<${z.length / 2}>`)
@@ -59,7 +60,7 @@ describe('RV32IM', () => {
   it('assembles floating point like GNU as', () => {
     const end = (b: string) => b.replace(/(0100|13000000)+$/, '')
     const bad: string[] = []
-    for (const [source, expected] of [...floats, ...doubles] as [string, string][]) {
+    for (const [source, expected] of [...floats, ...doubles, ...supervisor] as [string, string][]) {
       const got = build(source)
       if (expected.startsWith('error') ? !got.startsWith('error') : end(got) !== end(expected)) bad.push(`${source}: ${got}, not ${expected}`)
       if (expected.length !== 8 || source.startsWith('.')) continue

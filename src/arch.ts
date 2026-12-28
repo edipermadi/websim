@@ -15,6 +15,8 @@ export interface MemWrite { address: number; old: Uint8Array }
 export interface CoreMachine {
   readonly r: Uint32Array
   readonly pc: number
+  /** Where the next instruction is in memory, if page tables can make that differ from pc. */
+  readonly place?: number
   readonly sp: number
   readonly canUndo: boolean
   readonly executed: number

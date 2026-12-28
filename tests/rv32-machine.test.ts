@@ -128,7 +128,7 @@ describe('RV32 machine', () => {
     // QEMU raises the fault at mret instead.
     const m = run('la t0, user\ncsrw mepc, t0\nmret\n.balign 4\nuser: nop')
     expect(m.stopped?.message).toMatch(/does not allow user mode at 0x\w+\. Without any entry in pmpcfg0, user mode can use no memory at all/)
-    expect([m.system.user, m.pc]).toEqual([true, m.system.mepc])
+    expect([m.system.mode, m.pc]).toEqual([0, m.system.mepc])
   })
   it('answers ecall until the program has a handler', () => {
     expect(run(`${USER}li a0, 7\nli a7, 1\necall\nli a7, 10\necall`).output).toBe('7')
@@ -140,7 +140,7 @@ describe('RV32 machine', () => {
       const m = load(e.source)
       m.type(e.input ?? '')
       const states: string[] = []
-      const state = () => JSON.stringify([m.systemValues(), m.serialState, m.system.port, m.system.plic, m.system.user, m.system.config, m.system.addresses, m.system.trapped, String(m.time), String(m.system.compare)])
+      const state = () => JSON.stringify([m.systemValues(), m.serialState, m.system.port, m.system.plic, m.system.mode, m.system.config, m.system.addresses, m.system.trapped, String(m.time), String(m.system.compare)])
       do states.push(state()); while (m.step() && states.length < 15000)
       while (m.undo()) expect(state()).toBe(states[m.executed])
       expect(m.executed).toBe(0)
@@ -227,7 +227,7 @@ describe('RV32 machine', () => {
     expect(message('lw a0, 0(s0)')).toMatch(/no register of 4 bytes at 0x10000000.*8 registers of the serial port, which are bytes/)
     expect(message('lbu a0, 8(s0)')).toMatch(/no register of 1 byte at 0x10000008/)
     expect(message('lbu a0, 40(s1)')).toMatch(/no register of 1 byte at 0x0c000028/)
-    expect(message('li t0, 0x201000\nadd t0, t0, s1\nlw a0, 0(t0)')).toMatch(/interrupt controller for one core/)
+    expect(message('li t0, 0x202000\nadd t0, t0, s1\nlw a0, 0(t0)')).toMatch(/interrupt controller for one core/)
     expect(message('li t0, 0x10\nsb t0, 4(s0)')).toMatch(/does not have the test mode/)
   })
   it('puts the state of machine mode in words', () => {
@@ -236,7 +236,7 @@ describe('RV32 machine', () => {
     expect([0, 0x88].map(explainWaiting)).toEqual(['none', 'software interrupt, timer interrupt'])
     expect([null, 0, 12].map(explainTimer)).toEqual(['never', 'the time has come', 'in 12 counts'])
     const rules = (config: number[], addresses: number[]) => explainRules(rulesOf(config, addresses))
-    expect(rules([0], [0])).toBe('user mode can use none')
+    expect(rules([0], [0])).toBe('only machine mode can use any')
     expect(rules([0x1f], [0xffffffff])).toBe('rwx everywhere')
     expect(rules([0x0d, 0x91, 0x18], [0x4000, 0x8000000, 0x80005ff])).toBe('r-x 0x0 to 0xffff; r-- 0x20000000 to 0x20000003, locked; --- 0x20001000 to 0x20001fff')
   })

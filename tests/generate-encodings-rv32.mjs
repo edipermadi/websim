@@ -1,4 +1,4 @@
-// Regenerates fixtures/encodings-rv32.json, encodings-rv32-a.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json and encodings-rv32-d.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Regenerates fixtures/encodings-rv32.json, encodings-rv32-a.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json, encodings-rv32-d.json and encodings-rv32-s.json: [source, hex bytes from GNU as + ld], or the error from as.
 // Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs [file ...]
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -130,4 +130,9 @@ for (const m of ['fld', 'fsd']) double.push(...['fa0, 8(a1)', 'ft0, (sp)', 'fs11
 double.push('.double 1.5, -2, 1e10, 0.1, -0.0, .5, 3., 5e-324, 1.7976931348623157e308, 2.2250738585072014e-308', '.double inf, -inf', '.option arch, +d; fmv.d fa0, fa1')
 for (const m of ['fld', 'fsd', 'c.fld', 'c.fsd', 'c.fldsp', 'c.fsdsp']) for (const r of ['fa0', 'ft0', 'fs1']) for (const b of ['a1', 'sp', 't1']) double.push(...[0, 4, 8, 248, 256, 504, 512].map((n) => `.option rvc; ${m} ${r}, ${n}(${b}); ecall`))
 await generate('encodings-rv32-d.json', double, 'rv32imfd_zicsr')
+
+// Supervisor mode.
+const supervisor = ['sret', 'mret', 'wfi', 'sret a0', 'sfence.vma', 'sfence.vma a0', 'sfence.vma zero, a1', 'sfence.vma a0, a1', 'sfence.vma t6, x31', 'sfence.vma a0, a1, a2', 'sfence.vma 5', 'sfence.vma a0, 5', 'sfence.vma fa0', '.option rvc; sfence.vma a0; sret; ecall']
+for (const c of ['sstatus', 'sie', 'stvec', 'scounteren', 'sscratch', 'sepc', 'scause', 'stval', 'sip', 'satp', 'medeleg', 'mideleg']) supervisor.push(`csrr a0, ${c}`, `csrw ${c}, t6`, `csrsi ${c}, 2`, `csrrc a0, ${c}, a1`)
+await generate('encodings-rv32-s.json', supervisor, 'rv32im_zicsr')
 rmSync(dir, { recursive: true })

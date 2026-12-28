@@ -13,13 +13,14 @@ const info = computed(() => {
   void tick.value
   const p = program.value
   if (!p) return null
-  const { pc } = machine
-  const i = machine.instructionAt(pc)
+  // Labels belong to places in memory.
+  const { pc, place } = machine
+  const i = machine.instructionAt(place)
   if (!i) return null
   return {
-    pc, text: disassemble(i, pc, (a) => [...p.symbols].find(([, v]) => v === a)?.[0]), form: typeOf(i), about: describeOp(nameOf(i)), top: 8 * i.size - 1, article: i.format === 'illegal' ? '' : `./reference/#${nameOf(i)}`,
+    pc, place, text: disassemble(i, place, (a) => [...p.symbols].find(([, v]) => v === a)?.[0]), form: typeOf(i), about: describeOp(nameOf(i)), top: 8 * i.size - 1, article: i.format === 'illegal' ? '' : `./reference/#${nameOf(i)}`,
     fields: fieldsOf(i).map((f) => ({ ...f, value: parseInt(f.bits, 2) })),
-    reserved: i.op === 'sc.w' ? { holds: machine.system.reserved === machine.r[i.rs1] } : null,
+    reserved: i.op === 'sc.w' ? { holds: machine.holds(machine.r[i.rs1]) } : null,
     branch: i.format === 'B' ? { taken: machine.taken(i) } : null,
   }
 })
@@ -30,7 +31,7 @@ const info = computed(() => {
     <template v-if="info">
       <div class="ins-head">
         <code class="ins-text"><b>{{ info.text.mnemonic }}</b> {{ info.text.operands }}</code>
-        <span class="ins-addr">{{ hex(info.pc) }}, {{ info.form }}</span>
+        <span class="ins-addr">{{ hex(info.pc) }}<template v-if="info.place !== info.pc"> at {{ hex(info.place) }}</template>, {{ info.form }}</span>
       </div>
       <p class="ins-about">
         {{ info.about }}.

@@ -1,3 +1,4 @@
+import { pagingExamples } from './paging-examples'
 import type { Example } from '../examples'
 import { cookbook } from './cookbook'
 
@@ -1396,4 +1397,4 @@ stack_end:
   },
 ]
 
-export const examples: Example[] = [...list, ...cookbook]
+export const examples: Example[] = [...list, ...pagingExamples, ...cookbook]

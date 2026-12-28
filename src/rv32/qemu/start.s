@@ -51,6 +51,8 @@ trap:
         csrr    a0, mcause
         li      t0, 11                  # ecall from machine mode
         beq     a0, t0, service
+        li      t0, 9                   # or from supervisor mode
+        beq     a0, t0, service
         li      t0, 8                   # or from user mode
         beq     a0, t0, service
         li      t0, 3                   # ebreak: only pauses in the simulator
@@ -62,15 +64,22 @@ service:
         mv      a0, sp                  # x0 to x31 of the program
         addi    a1, sp, 128 + 8 * 10    # its fa0
         call    lib.service
+        csrr    t0, mepc
+        addi    t0, t0, 4
+        j       2f
 skip:
         csrr    t0, mepc
+        li      t2, 0xa0000             # MPRV and MXR: look at it as the program does, with its page tables
+        csrs    mstatus, t2
         lhu     t1, 0(t0)
+        csrc    mstatus, t2
         andi    t1, t1, 3
         addi    t0, t0, 2
         li      t2, 3
         bne     t1, t2, 1f              # compressed: 2 bytes
         addi    t0, t0, 2
-1:      csrw    mepc, t0
+1:
+2:      csrw    mepc, t0
 
         csrw    fcsr, s1
         .irp    n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31

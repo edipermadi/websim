@@ -138,7 +138,9 @@ function removeWatch(index: number): void {
   watchedBefore.value = others(watchedBefore.value)
 }
 
-const inLibrary = () => arch.inLibrary?.(machine.pc) ?? false
+/** The next instruction, as the listing counts. */
+const place = () => machine.place ?? machine.pc
+const inLibrary = () => arch.inLibrary?.(place()) ?? false
 const finished = () => machine.stopped !== null && machine.stopped.kind !== 'breakpoint' && machine.stopped.kind !== 'input'
 /** Goes on with the command that stopped because the program waits for input. */
 let resume: (() => void) | null = null
@@ -210,17 +212,17 @@ function start(until: () => boolean, fixedRate: number | null, continued = false
   let first = true
 
   const one = (): boolean => {
-    if (!first && breakAddresses.has(machine.pc)) {
+    if (!first && breakAddresses.has(place())) {
       notice.value = `Paused at breakpoint, 0x${hex(machine.pc)}.`
       return false
     }
     first = false
-    const { pc } = machine
+    const at = place()
     const alive = machine.step()
     const change = watched.value.length ? changedWatch(watched.value) : null
     if (change) {
       const { size } = watched.value[change.index] as Watch
-      const line = program.value?.lineOf.get(pc)
+      const line = program.value?.lineOf.get(at)
       notice.value = `Paused: ${watches.value[change.index].text} changed from ${watchHex(change.from, size)} to ${watchHex(change.to, size)}${line ? ` in line ${line}` : ''}.`
       return false
     }
@@ -279,7 +281,7 @@ const rows = computed<Row[]>(() => (program.value ? arch.rows(program.value) : [
 const currentLine = computed(() => {
   void tick.value
   // A fault in a library function belongs to the line that called it.
-  const at = inLibrary() && machine.stopped?.kind !== 'exit' ? arch.libraryCaller!() : machine.pc
+  const at = inLibrary() && machine.stopped?.kind !== 'exit' ? arch.libraryCaller!() : place()
   return program.value?.lineOf.get(at) ?? 0
 })
 

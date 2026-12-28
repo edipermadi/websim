@@ -4,7 +4,7 @@ import { alignUp, emitData, errorAt, joinCode, parseSource, unknownInstruction, 
 import { SHORT } from './compressed'
 import { CSRS } from './csr'
 import { ROUNDING } from './float'
-import { ISA, ORDERED, compress, decode, encode, floatNumber, isPrivileged, pack, regNumber } from './isa'
+import { ISA, ORDERED, compress, decode, encode, floatNumber, isPrivileged, isSupervisor, pack, regNumber } from './isa'
 import { libcAddress } from './libc'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
@@ -113,6 +113,7 @@ export function assemble(source: string, short?: boolean, library = true): { pro
     /** Whether instructions may now be at any even address. */
     let halves = false
     let privileged = false
+    let supervisor = false
     const archStack: [zbb: boolean, rvc: boolean][] = []
 
     const here = () => bases[section] + bytes[section].length
@@ -335,7 +336,10 @@ export function assemble(source: string, short?: boolean, library = true): { pro
           return [encode('jalr', { rd, rs1, imm: all[2] ? imm12(all[2]) : 0 })]
         }
         case 'unimp': count(0, ''); return [shrink ? 0 : 0xc0001073]
-        case 'ecall': case 'ebreak': case 'mret': case 'wfi': count(0, ''); return [encode(op, {})]
+        case 'ecall': case 'ebreak': case 'mret': case 'sret': case 'wfi': count(0, ''); return [encode(op, {})]
+        case 'sfence.vma':
+          if (args.length > 1) count(2, 'address, number of the address space')
+          return [encode(op, { rs1: args.length ? reg(0) : 0, rs2: args.length > 1 ? reg(1) : 0 })]
         case 'fence': {
           if (!args.length) return [encode(op, { imm: 0xff })]
           count(2, 'before, after')
@@ -457,7 +461,7 @@ export function assemble(source: string, short?: boolean, library = true): { pro
           const words = encoded(st.op, splitOperands(st.args), st.size)
           if (bytesOf(words) > st.size) { st.size = bytesOf(words); changed = true }
           for (const w of words) {
-            privileged ||= (w & 0x7f) === 0x73 && isPrivileged(decode(w))
+            if ((w & 0x7f) === 0x73) { const i = decode(w); privileged ||= isPrivileged(i); supervisor ||= isSupervisor(i) }
             const size = (w & 3) === 3 ? 4 : 2
             listing.push({ address: here(), size, line: st.line, kind: 'code' })
             lineOf.set(here(), st.line)
@@ -480,11 +484,11 @@ export function assemble(source: string, short?: boolean, library = true): { pro
     locals = newLocals
     places = newPlaces
     anchors = newAnchors
-    return { changed, sections: bytes, listing, lineOf, halves, privileged }
+    return { changed, sections: bytes, listing, lineOf, halves, privileged, supervisor }
   }
 
   for (let pass = 0; pass < 50 && run(false).changed; pass++);
-  const { sections: { text, rodata, data, bss }, listing, lineOf, halves, privileged } = run(true)
+  const { sections: { text, rodata, data, bss }, listing, lineOf, halves, privileged, supervisor } = run(true)
   if (!text.length && !errors.length) errors.push({ line: 1, message: 'The program has no instructions' })
   const code = joinCode(text, rodata, ROM_ALIGN)
   if (code.length > CODE_SIZE) errors.push({ line: 1, message: 'Code does not fit in 128 KB' })
@@ -494,5 +498,5 @@ export function assemble(source: string, short?: boolean, library = true): { pro
   symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
-  return { program: { compressed: halves, privileged, libc: imported.size > 0, code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols: new Map([...symbols, ...imported]), listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
+  return { program: { compressed: halves, privileged, supervisor, libc: imported.size > 0, code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols: new Map([...symbols, ...imported]), listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
 }

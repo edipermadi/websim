@@ -97,6 +97,9 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
   { title: 'Machine mode', entries: {
     mret: 'Return from a trap: go to mepc, in the mode that mstatus tells', wfi: 'Sleep until an interrupt comes',
   } },
+  { title: 'Supervisor mode', entries: {
+    sret: 'Return from a trap in supervisor mode: go to sepc, in the mode that sstatus tells', 'sfence.vma': 'Make changes of the page tables count; no effect here',
+  } },
   { title: 'Pseudo-instructions', entries: {
     'li rd, n': 'Load any 32-bit constant: addi, lui, or both', 'la rd, label': 'Load an address: auipc and addi', 'mv rd, rs': 'Copy a register: addi with 0', 'nop': 'Do nothing: addi zero, zero, 0',
     'not, neg': 'Invert all bits: xori with -1; negate: sub from zero', 'seqz, snez': 'Set rd to 1 if rs is zero, or not zero', 'sltz, sgtz': 'Set rd to 1 if rs is negative, or positive',
