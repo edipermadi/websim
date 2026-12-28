@@ -40,7 +40,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
 - On ARM v7, a cookbook of 15 small tasks, each solved in pure Thumb-2 and in pure ARM code
 - On ARM v8, a cookbook of 22 small tasks with text, arrays, numbers and data structures; six of them are also solved with NEON, to compare the number of instructions
-- On RV32, a cookbook of the same 22 tasks, CRC-32, and multiplication and division for chips without the M extension; seven are also solved with the bit manipulation extensions
+- On RV32, a cookbook of the same 22 tasks, and seven more, such as CRC-32, multiplying matrices and mixing pictures; seven are also solved with the bit manipulation extensions, and ten with vectors
 - Format lines up labels, instructions, operands and comments without changing the program
 - The editor and the pane with memory and machine code can be maximized
 - Panes can be resized with the dividers between them; the page remembers it, and "Reset layout" undoes it

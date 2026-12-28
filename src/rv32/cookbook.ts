@@ -9,7 +9,7 @@ const EXIT = `        li      a7, 10                  # exit
 const START = `        .globl  _start
 _start:`
 
-/** Small tasks, each a whole program to learn from. Some are there twice, without and with the instructions of the bit manipulation extensions; the comment has both numbers of instructions. */
+/** Small tasks, each a whole program to learn from. Some are there twice, without and with the instructions of the bit manipulation extensions. The comment has both numbers of instructions. */
 const RECIPES: { id: string; group: string; title: string; output: string; source: string }[] = [
   {
     id: 'length', group: 'text', title: 'length of a string',
@@ -592,6 +592,127 @@ end:
         .bss
         .balign 4
 to:     .space  128
+`,
+  },
+  {
+    id: 'keep', group: 'arrays', title: 'keep some numbers',
+    output: '17 250 42 8 1200 5 77 640 33 19 300 \n',
+    source: String.raw`# Copies only the numbers above 0 of an array, without gaps.
+
+${START}
+        la      a0, kept
+        la      a1, values
+        li      a2, 16
+        call    keep
+        mv      s1, a0                  # how many there are
+        la      s0, kept
+print:  beqz    s1, done
+        lw      a0, 0(s0)
+        li      a7, 1
+        ecall
+${SPACE}
+        addi    s0, s0, 4
+        addi    s1, s1, -1
+        j       print
+done:
+${NEWLINE}
+${EXIT}
+
+# copy those of the a2 words at a1 that are above 0 to a0. a0 = how many
+keep:
+        slli    a2, a2, 2
+        add     a2, a1, a2              # the end
+        mv      a3, a0
+1:      beq     a1, a2, 3f
+        lw      a4, 0(a1)
+        addi    a1, a1, 4
+        blez    a4, 1b
+        sw      a4, 0(a3)
+        addi    a3, a3, 4
+        j       1b
+3:      sub     a0, a3, a0
+        srli    a0, a0, 2
+        ret
+
+        .data
+        .balign 4
+values: .word   17, -3, 250, 42, -90, 8, 1200, 5
+        .word   77, -12, 0, 640, 33, -41, 19, 300
+
+        .bss
+        .balign 4
+kept:   .space  64
+`,
+  },
+  {
+    id: 'matrix', group: 'arrays', title: 'multiply matrices',
+    output: '18 12 5 20 \n1 4.5 0 4 \n5 0 0 -4 \n7 2 10 6.25 \n',
+    source: String.raw`# Multiplies two matrices of single-precision numbers. Row after row is in memory.
+
+        .equ    N, 4
+
+${START}
+        la      a0, product
+        la      a1, left
+        la      a2, right
+        li      a3, N
+        call    multiply
+        la      s0, product
+        li      s1, N                   # rows
+row:    li      s2, N                   # columns
+column: flw     fa0, 0(s0)
+        li      a7, 2
+        ecall
+${SPACE}
+        addi    s0, s0, 4
+        addi    s2, s2, -1
+        bnez    s2, column
+${NEWLINE}
+        addi    s1, s1, -1
+        bnez    s1, row
+${EXIT}
+
+# a0 = place for the product of the matrices at a1 and a2, which have a3 rows and columns
+multiply:
+        slli    t0, a3, 2               # bytes per row
+        mv      t1, a3                  # rows to do
+1:      mv      t2, a3                  # columns to do
+        mv      a4, a2                  # top of the column on the right
+2:      fmv.w.x fa0, zero               # the sum
+        mv      a5, a1                  # start of the row on the left
+        mv      a6, a4
+        mv      t3, a3
+3:      flw     fa1, 0(a5)
+        flw     fa2, 0(a6)
+        fmadd.s fa0, fa1, fa2, fa0
+        addi    a5, a5, 4
+        add     a6, a6, t0
+        addi    t3, t3, -1
+        bnez    t3, 3b
+        fsw     fa0, 0(a0)
+        addi    a0, a0, 4
+        addi    a4, a4, 4
+        addi    t2, t2, -1
+        bnez    t2, 2b
+        add     a1, a1, t0
+        addi    t1, t1, -1
+        bnez    t1, 1b
+        ret
+
+        .data
+        .balign 4
+left:   .float  1, 2, 3, 4
+        .float  0, 1, 0, 0.5
+        .float  -1, 0, 2, 0
+        .float  5, 0.25, 0, 1
+right:  .float  1, 0, 2, 0
+        .float  0, 4, 0, 1
+        .float  3, 0, 1, -2
+        .float  2, 1, 0, 6
+
+        .bss
+        .balign 4
+product: .space 4 * N * N
 `,
   },
   {
@@ -1254,6 +1375,119 @@ table:  .space  8 * PLACES
 `,
   },
   {
+    id: 'grey', group: 'pictures', title: 'colours to grey',
+    output: '0 255 76 149 28 226 178 105 128 124 96 1 163 174 37 173 95 125 \n',
+    source: String.raw`# Turns colours into shades of grey. The eye sees green best and blue least, so they count
+# differently: 77 parts of red, 150 of green and 29 of blue, which is 256 in all.
+
+        .equ    PIXELS, 18
+
+${START}
+        la      a0, shades
+        la      a1, colours
+        li      a2, PIXELS
+        call    grey
+        la      s0, shades
+        li      s1, PIXELS
+print:  lbu     a0, 0(s0)
+        li      a7, 1
+        ecall
+${SPACE}
+        addi    s0, s0, 1
+        addi    s1, s1, -1
+        bnez    s1, print
+${NEWLINE}
+${EXIT}
+
+# a0 = place for the shades, one byte each, of the a2 colours at a1: red, green and blue
+grey:
+        li      a3, 77
+        li      a4, 150
+        li      a5, 29
+1:      beqz    a2, 2f
+        lbu     t0, 0(a1)
+        lbu     t1, 1(a1)
+        lbu     t2, 2(a1)
+        mul     t0, t0, a3
+        mul     t1, t1, a4
+        mul     t2, t2, a5
+        add     t0, t0, t1
+        add     t0, t0, t2
+        srli    t0, t0, 8               # divide by 256
+        sb      t0, 0(a0)
+        addi    a1, a1, 3
+        addi    a0, a0, 1
+        addi    a2, a2, -1
+        j       1b
+2:      ret
+
+        .section .rodata
+colours: .byte  0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0
+        .byte   0, 255, 255, 255, 0, 255, 128, 128, 128, 200, 100, 50, 50, 100, 200, 1, 2, 3
+        .byte   250, 128, 114, 64, 224, 208, 75, 0, 130, 255, 165, 0, 34, 139, 34, 112, 128, 144
+
+        .bss
+shades: .space  PIXELS
+`,
+  },
+  {
+    id: 'mix', group: 'pictures', title: 'mix two pictures',
+    output: '191 183 155 143 130 118 105 93 80 68 55 43 64 64 65 65 75 175 255 0 \n',
+    source: String.raw`# Fades from one picture to another. The weight says how much of the first one is left:
+# 128 is all of it, and 0 nothing. Each byte is rounded to the nearest number.
+
+        .equ    SIZE, 20
+
+${START}
+        la      a0, mixed
+        la      a1, day
+        la      a2, night
+        li      a3, SIZE
+        li      a4, 96                  # three quarters of the first
+        call    mix
+        la      s0, mixed
+        li      s1, SIZE
+print:  lbu     a0, 0(s0)
+        li      a7, 1
+        ecall
+${SPACE}
+        addi    s0, s0, 1
+        addi    s1, s1, -1
+        bnez    s1, print
+${NEWLINE}
+${EXIT}
+
+# a0 = place for a mix of the a3 bytes at a1, with the weight a4, and those at a2
+mix:
+        li      a5, 128
+        sub     a5, a5, a4              # the weight of the second
+1:      beqz    a3, 2f
+        lbu     t0, 0(a1)
+        lbu     t1, 0(a2)
+        mul     t0, t0, a4
+        mul     t1, t1, a5
+        add     t0, t0, t1
+        addi    t0, t0, 64              # to round
+        srli    t0, t0, 7               # divide by 128
+        sb      t0, 0(a0)
+        addi    a0, a0, 1
+        addi    a1, a1, 1
+        addi    a2, a2, 1
+        addi    a3, a3, -1
+        j       1b
+2:      ret
+
+        .section .rodata
+day:    .byte   255, 240, 200, 180, 160, 140, 120, 100, 80, 60
+        .byte   40, 20, 0, 1, 2, 3, 100, 200, 255, 0
+night:  .byte   0, 10, 20, 30, 40, 50, 60, 70, 80, 90
+        .byte   100, 110, 255, 254, 253, 252, 0, 100, 255, 0
+
+        .bss
+mixed:  .space  SIZE
+`,
+  },
+  {
     id: 'length-zb', group: 'Zb', title: 'length of a string',
     output: '68\n',
     source: String.raw`# Looks at four characters at a time. orc.b (Zbb) turns each byte into 0 or 0xff, so a word
@@ -1527,6 +1761,256 @@ text:   .ascii  "Was this text damaged? Find out."
   },
 ]
 
-export const cookbook: Example[] = RECIPES.map(({ id, group, title, output, source }) => ({
-  id: `cookbook-${id}`, title: group === 'Zb' ? `Zb: ${title}` : title[0].toUpperCase() + title.slice(1), group: `Cookbook: ${group}`, output, source,
+/** The same tasks with vectors. Only the comment at the top and the function differ from the plain recipe. The comment has both numbers of instructions. */
+const WITH_VECTORS: { id: string; about: string; code: string }[] = [
+  {
+    id: 'length',
+    about: `# Looks at 16 characters at a time. This may read beyond the end of the text, and even to where
+# there is no memory. vle8ff.v then loads fewer elements instead of failing.
+# It takes 50 instructions, and the plain recipe 221.
+# The function alone takes 40 instead of 211.`,
+    code: `# a0 = length of the string at a0
+length:
+        mv      a1, a0
+1:      vsetvli t0, zero, e8, m1, ta, ma # as many as fit
+        vle8ff.v v1, (a1)
+        csrr    t0, vl                  # how many it has loaded
+        vmseq.vi v2, v1, 0
+        vfirst.m a2, v2                 # the first 0, or -1
+        add     a1, a1, t0
+        bltz    a2, 1b
+        sub     a1, a1, t0              # back to the start of this round
+        add     a1, a1, a2
+        sub     a0, a1, a0
+        ret`,
+  },
+  {
+    id: 'compare',
+    about: `# Compares 16 characters at a time, and looks for the first place where the strings differ or
+# end. With words as short as these, there is little to gain.
+# It takes 188 instructions, and the plain recipe 233.
+# The function alone takes 64 instead of 109.`,
+    code: `# a0 = -1, 0 or 1 if the string at a0 comes before, is equal to, or comes after that at a1
+compare:
+1:      vsetvli t0, zero, e8, m1, ta, ma
+        vle8ff.v v1, (a0)
+        vle8ff.v v2, (a1)               # vl is now what both have loaded
+        vmsne.vv v3, v1, v2
+        vmseq.vi v4, v1, 0
+        vmor.mm v3, v3, v4              # different, or the end
+        vfirst.m a2, v3
+        bgez    a2, 2f
+        csrr    t0, vl
+        add     a0, a0, t0
+        add     a1, a1, t0
+        j       1b
+2:      add     a0, a0, a2
+        add     a1, a1, a2
+        lbu     a2, 0(a0)               # the two characters that decide
+        lbu     a3, 0(a1)
+        sltu    a0, a3, a2              # 1 if higher, else 0
+        sltu    a4, a2, a3              # 1 if lower, else 0
+        sub     a0, a0, a4
+        ret`,
+  },
+  {
+    id: 'letter',
+    about: `# Compares 16 characters at a time, which gives a mask, and counts the ones in it.
+# It takes 65 instructions, and the plain recipe 600.
+# The function alone takes 51 instead of 586.`,
+    code: `# a0 = how often the byte a2 is among the a1 bytes at a0
+count:
+        li      a3, 0
+1:      vsetvli t0, a1, e8, m1, ta, ma
+        vle8.v  v1, (a0)
+        vmseq.vx v2, v1, a2             # 1 where they are equal
+        vcpop.m a4, v2
+        add     a3, a3, a4
+        add     a0, a0, t0
+        sub     a1, a1, t0
+        bnez    a1, 1b
+        mv      a0, a3
+        ret`,
+  },
+  {
+    id: 'reverse',
+    about: `# Swaps up to 16 bytes from each end, and turns them around on the way with vrgather.vv.
+# It takes 61 instructions, and the plain recipe 307.
+# The function alone takes 46 instead of 292.`,
+    code: `# turn around the a1 bytes at a0
+reverse:
+        add     a2, a0, a1              # one past the last
+        srli    a1, a1, 1               # so many pairs change places
+        beqz    a1, 2f
+1:      vsetvli t0, a1, e8, m1, ta, ma
+        sub     a2, a2, t0
+        vle8.v  v1, (a0)
+        vle8.v  v2, (a2)
+        vid.v   v3                      # 0, 1, 2 and so on
+        addi    t1, t0, -1
+        vrsub.vx v3, v3, t1             # the other way round
+        vrgather.vv v4, v1, v3
+        vrgather.vv v5, v2, v3
+        vse8.v  v5, (a0)
+        vse8.v  v4, (a2)
+        add     a0, a0, t0
+        sub     a1, a1, t0
+        bnez    a1, 1b
+2:      ret`,
+  },
+  {
+    id: 'min-max',
+    about: `# vredmin.vs and vredmax.vs find the smallest and largest of a vector and of the result so far.
+# It takes 57 instructions, and the plain recipe 109.
+# The function alone takes 39 instead of 91.`,
+    code: `# a0 = smallest, a1 = largest of the a1 signed words at a0. There is at least one
+min_max:
+        lw      a2, 0(a0)
+        vsetvli t0, a1, e32, m1, ta, ma
+        vmv.s.x v2, a2                  # the smallest so far
+        vmv.s.x v3, a2                  # the largest
+1:      vsetvli t0, a1, e32, m1, ta, ma
+        vle32.v v1, (a0)
+        vredmin.vs v2, v1, v2
+        vredmax.vs v3, v1, v3
+        slli    t1, t0, 2
+        add     a0, a0, t1
+        sub     a1, a1, t0
+        bnez    a1, 1b
+        vmv.x.s a0, v2
+        vmv.x.s a1, v3
+        ret`,
+  },
+  {
+    id: 'copy',
+    about: `# Copies up to 128 bytes at a time, in a group of eight registers. The last round just has
+# fewer elements, so nothing is left over.
+# It takes 25 instructions, and the plain recipe 129.
+# The function alone takes 8 instead of 112.`,
+    code: `# copy a2 bytes from a1 to a0. The places do not overlap
+copy:
+1:      vsetvli t0, a2, e8, m8, ta, ma
+        vle8.v  v8, (a1)
+        vse8.v  v8, (a0)
+        add     a1, a1, t0
+        add     a0, a0, t0
+        sub     a2, a2, t0
+        bnez    a2, 1b
+        ret`,
+  },
+  {
+    id: 'keep',
+    about: `# A comparison gives a mask, and vcompress.vm moves the elements that it chooses together.
+# There is no branch that depends on the numbers.
+# It takes 181 instructions, and the plain recipe 229.
+# The function alone takes 56 instead of 104.`,
+    code: `# copy those of the a2 words at a1 that are above 0 to a0. a0 = how many
+keep:
+        mv      a3, a0
+1:      vsetvli t0, a2, e32, m1, ta, ma
+        vle32.v v1, (a1)
+        vmsgt.vi v3, v1, 0              # 1 where the number is above 0
+        vcompress.vm v2, v1, v3
+        vcpop.m t1, v3                  # how many these are
+        vsetvli zero, t1, e32, m1, ta, ma # store only them
+        vse32.v v2, (a3)
+        slli    t2, t1, 2
+        add     a3, a3, t2
+        slli    t2, t0, 2
+        add     a1, a1, t2
+        sub     a2, a2, t0
+        bnez    a2, 1b
+        sub     a0, a3, a0
+        srli    a0, a0, 2
+        ret`,
+  },
+  {
+    id: 'matrix',
+    about: `# Makes a whole row of the product at once. It is the sum of the rows on the right, each
+# multiplied by one number of the row on the left. A row has at most 16 numbers here.
+# It takes 325 instructions, and the plain recipe 796.
+# The function alone takes 144 instead of 615.`,
+    code: `# a0 = place for the product of the matrices at a1 and a2, which have a3 rows and columns
+multiply:
+        vsetvli zero, a3, e32, m4, ta, ma
+        slli    t0, a3, 2               # bytes per row
+        mv      t1, a3                  # rows to do
+1:      vmv.v.i v8, 0                   # the sum
+        mv      a4, a2                  # first row on the right
+        mv      t2, a3
+2:      flw     fa0, 0(a1)
+        vle32.v v4, (a4)
+        vfmacc.vf v8, fa0, v4
+        addi    a1, a1, 4
+        add     a4, a4, t0
+        addi    t2, t2, -1
+        bnez    t2, 2b
+        vse32.v v8, (a0)
+        add     a0, a0, t0
+        addi    t1, t1, -1
+        bnez    t1, 1b
+        ret`,
+  },
+  {
+    id: 'grey',
+    about: `# vlseg3e8.v puts red, green and blue into a register each. The products need 16 bits, and
+# vnsrl.wi divides them by 256 and makes them bytes again.
+# It takes 206 instructions, and the plain recipe 451.
+# The function alone takes 30 instead of 275.`,
+    code: `# a0 = place for the shades, one byte each, of the a2 colours at a1: red, green and blue
+grey:
+        li      a3, 77
+        li      a4, 150
+        li      a5, 29
+1:      vsetvli t0, a2, e8, m1, ta, ma
+        vlseg3e8.v v1, (a1)             # v1 = red, v2 = green, v3 = blue
+        vwmulu.vx v4, v1, a3            # v4 and v5 = sums of 16 bits
+        vwmaccu.vx v4, a4, v2
+        vwmaccu.vx v4, a5, v3
+        vnsrl.wi v1, v4, 8
+        vse8.v  v1, (a0)
+        slli    t1, t0, 1
+        add     t1, t1, t0              # 3 bytes per colour
+        add     a1, a1, t1
+        add     a0, a0, t0
+        sub     a2, a2, t0
+        bnez    a2, 1b
+        ret`,
+  },
+  {
+    id: 'mix',
+    about: `# The products need 16 bits. vnclipu.wi divides them by 128, rounds as vxrm says, and makes
+# them bytes again.
+# It takes 225 instructions, and the plain recipe 481.
+# The function alone takes 28 instead of 284.`,
+    code: `# a0 = place for a mix of the a3 bytes at a1, with the weight a4, and those at a2
+mix:
+        li      a5, 128
+        sub     a5, a5, a4              # the weight of the second
+        csrwi   vxrm, 0                 # round to the nearest number, and halves up
+1:      vsetvli t0, a3, e8, m1, ta, ma
+        vle8.v  v1, (a1)
+        vle8.v  v2, (a2)
+        vwmulu.vx v4, v1, a4            # v4 and v5 = sums of 16 bits
+        vwmaccu.vx v4, a5, v2
+        vnclipu.wi v1, v4, 7
+        vse8.v  v1, (a0)
+        add     a0, a0, t0
+        add     a1, a1, t0
+        add     a2, a2, t0
+        sub     a3, a3, t0
+        bnez    a3, 1b
+        ret`,
+  },
+]
+function withVectors({ id, about, code }: (typeof WITH_VECTORS)[number]): (typeof RECIPES)[number] {
+  const plain = RECIPES.find((r) => r.id === id)!
+  const label = /^\w+:$/m.exec(code)![0]
+  // The function goes from the comment before its label to the next empty line.
+  const source = plain.source.replace(/^(#.*\n)+/, () => `${about}\n`).replace(new RegExp(`^(#.*\\n)+${label}\\n[^]*?(?=\\n\\n)`, 'm'), () => code)
+  return { ...plain, id: `${id}-v`, group: 'vectors', source }
+}
+
+export const cookbook: Example[] = [...RECIPES, ...WITH_VECTORS.map(withVectors)].map(({ id, group, title, output, source }) => ({
+  id: `cookbook-${id}`, title: group === 'Zb' ? `Zb: ${title}` : group === 'vectors' ? `Vectors: ${title}` : title[0].toUpperCase() + title.slice(1), group: `Cookbook: ${group}`, output, source,
 }))

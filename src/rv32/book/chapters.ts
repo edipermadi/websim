@@ -214,7 +214,7 @@ export const CHAPTERS: Chapter[] = [
     '**Count the 1 bits.** Each round clears the lowest one:',
     program('li   a1, 0b10110100\nli   a0, 0\nbeqz a1, 2f\n1:\naddi t0, a1, -1\nand  a1, a1, t0\naddi a0, a0, 1\nbnez a1, 1b\n2:\nmv   a2, a0             # a2 = 4\nret'),
     '[[bit-manipulation]] has shorter answers to most of these.',
-    'Whole programs for common tasks, such as sorting, searching or turning numbers into text, are in the list of examples of the simulator, under **Cookbook**.',
+    'Whole programs for common tasks, such as sorting, searching or turning numbers into text, are in the list of examples of the simulator, under **Cookbook**. Some are there twice: also with the bit manipulation extensions (**Zb**) or with vectors.',
   ] },
   { id: 'bit-manipulation', title: 'Bit manipulation', blocks: [
     'Five extensions add small instructions that replace two to ten others. Many newer CPUs have them, and compilers use them if they are told so.',
@@ -342,6 +342,7 @@ export const CHAPTERS: Chapter[] = [
     'The result of such an instruction cannot go to `v0`, and `v0` cannot be one of its other operands.',
     '**Functions.** All vector registers, `vl` and `vtype` may be changed by any function that you call. Save what you need with [[vs1r.v]]. The arguments of ordinary functions are never vectors, but pointers and a count.',
     '**On real hardware**, vectors are off until bits 9 and 10 of `mstatus` are not 0. In the simulator they are on from the start. GNU `as` needs an option such as `-march=rv32imv`, and QEMU `-cpu rv32,v=true`.',
+    '**What it gains.** In the list of examples, **Cookbook: vectors** has ten programs that are also there without vectors, such as copying memory and mixing pictures. Each says how many instructions both take. This number is not a time: a vector instruction may take longer than a plain one, above all with large groups, and that depends on the CPU.',
     'The button **Vectors** above the registers shows them, with element 0 on the left. [[vector-masks]] has comparisons, sums and moving elements, and [[vector-widths]] has wider and narrower results, fixed point and structures. [[vector-floats]] is about floating point.',
   ] },
   { id: 'vector-types', title: 'Vector types and groups', blocks: [
