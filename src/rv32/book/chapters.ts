@@ -15,7 +15,7 @@ const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S:
 const GROUP_NAMES = ['mf8', 'mf4', 'mf2', 'm1', 'm2', 'm4', 'm8']
 /** Calculations with vectors by name, with the endings that each has. Copies and those with one source have more fixed bits. */
 const CALCULATIONS = new Map<string, string[]>()
-for (const [op, d] of VECTOR_ISA) { const m = /^(\w+)\.([vw][vxi]m?|mm|vs|vm)$/.exec(op); if (m && d.type.startsWith('OP')) { const key = `${m[1]} ${d.value >>> 26}`; CALCULATIONS.set(key, [...(CALCULATIONS.get(key) ?? []), m[2]]) } }
+for (const [op, d] of VECTOR_ISA) { const m = /^(\w+)\.([vw][vxif]m?|mm|vs|vm)$/.exec(op); if (m && d.type.startsWith('OP')) { const key = `${m[1]} ${d.value >>> 26}`; CALCULATIONS.set(key, [...(CALCULATIONS.get(key) ?? []), m[2]]) } }
 
 /** Who must keep a register, by number. */
 const USE = (n: number): [use: string, keeps: string] => {
@@ -342,7 +342,7 @@ export const CHAPTERS: Chapter[] = [
     'The result of such an instruction cannot go to `v0`, and `v0` cannot be one of its other operands.',
     '**Functions.** All vector registers, `vl` and `vtype` may be changed by any function that you call. Save what you need with [[vs1r.v]]. The arguments of ordinary functions are never vectors, but pointers and a count.',
     '**On real hardware**, vectors are off until bits 9 and 10 of `mstatus` are not 0. In the simulator they are on from the start. GNU `as` needs an option such as `-march=rv32imv`, and QEMU `-cpu rv32,v=true`.',
-    'The button **Vectors** above the registers shows them, with element 0 on the left. [[vector-masks]] has comparisons, sums and moving elements, and [[vector-widths]] has wider and narrower results, fixed point and structures. The simulator does not have the floating-point instructions of V yet.',
+    'The button **Vectors** above the registers shows them, with element 0 on the left. [[vector-masks]] has comparisons, sums and moving elements, and [[vector-widths]] has wider and narrower results, fixed point and structures. [[vector-floats]] is about floating point.',
   ] },
   { id: 'vector-types', title: 'Vector types and groups', blocks: [
     'A type such as `e32, m1, ta, ma` has four parts. [[vsetvli]] puts it into the control register `vtype`.',
@@ -394,6 +394,21 @@ export const CHAPTERS: Chapter[] = [
     'There are also forms with a fixed distance, [[vlsseg3e8.v|vlsseg]] and [[vssseg3e8.v|vssseg]], and with a list of offsets, [[vluxseg3ei8.v|vluxseg]] and its relatives.',
     '**No mixing.** One register cannot be a source for two widths in the same instruction. Wide results may overlap a narrow source only in their last registers, and narrow results a wide source only in its first. Anything else is an illegal instruction.',
   ] },
+  { id: 'vector-floats', title: 'Floating point in vectors', blocks: [
+    'Vectors can hold floating-point numbers. The registers `v0` to `v31` do not know what is in them. The names of the instructions tell: those for floating point begin with `vf`, and comparisons with `vmf`. The width in the type is the precision:',
+    { table: [['Type', 'Precision', 'In C', 'Numbers per register'], ['`e16`', 'half, from the extension Zvfh', '`_Float16`', '8'], ['`e32`', 'single', '`float`', '4'], ['`e64`', 'double', '`double`', '2']] },
+    'Loading, storing and moving elements is the same as for integers. In the simulator, choose **Single precision** below the vector registers to see the numbers.',
+    program('la   a0, x\nla   a1, y\nli   a2, 5\nli   t0, 10\nfcvt.s.w fa0, t0\n1:\nvsetvli t0, a2, e32, m1, ta, ma\nvle32.v v1, (a0)\nvle32.v v2, (a1)\nvfmacc.vf v2, fa0, v1   # v2 = 50.5\nvse32.v v2, (a1)\nslli t1, t0, 2\nadd  a0, a0, t1\nadd  a1, a1, t1\nsub  a2, a2, t0\nbnez a2, 1b\nflw  fa1, y, t0         # fa1 = 10.5\nret\n.data\n.align 2\nx: .float 1, 2, 3, 4, 5\ny: .float 0.5, 0.5, 0.5, 0.5, 0.5'),
+    '**With a register.** The ending `.vf` means that the last operand is one of the registers `fa0`, `ft0` and so on. It must hold a number of the same precision as the elements. Otherwise it counts as not a number, as in [[floating-point]].',
+    '**Rounding and exceptions** work as for single numbers: `frm` chooses the mode, and `fflags` collects what happens in any element. The instructions have no mode of their own, except conversions with `rtz` in the name.',
+    '**Conditions.** [[vmfeq.vv|vmflt]] and the others give a mask, as in [[vector-masks]]. This takes the roots of all numbers that have one:',
+    program('la   a0, x\nvsetivli zero, 4, e32, m1, ta, mu\nvle32.v v1, (a0)\nfmv.w.x fa0, zero\nvmfge.vf v0, v1, fa0    # v0 = mask 1 0 1 1\nvfsqrt.v v1, v1, v0.t   # v1 = 3.0 -4.0 0.5 2.0\nret\n.data\n.align 2\nx: .float 9, -4, 0.25, 4'),
+    '**Conversions.** The names give the result first, and then the source. `x` is a signed integer, `xu` an unsigned one, and `f` a floating-point number:',
+    { table: [['From', 'To the same width', 'Twice', 'Half'], ['integer', '[[vfcvt.x.f.v|vfcvt.f.x.v]]', '[[vfwcvt.f.f.v|vfwcvt.f.x.v]]', '[[vfncvt.f.f.w|vfncvt.f.x.w]]'], ['floating point', '[[vfcvt.x.f.v]]', '[[vfwcvt.f.f.v|vfwcvt.x.f.v]]', '[[vfncvt.f.f.w|vfncvt.x.f.w]]'], ['other precision', '-', '[[vfwcvt.f.f.v]]', '[[vfncvt.f.f.w]]']] },
+    '**Sums and order.** [[vfredusum.vs]] adds all elements. Each addition rounds, so another order gives a slightly different result. That is why there are two names: `vfredosum` keeps the order of the elements, and `vfredusum` leaves it to the CPU. A sum in several lanes, as in [[vectors]], also changes the order.',
+    '**Estimates.** [[vfrec7.v]] and `vfrsqrt7.v` give reciprocals to about two digits. One or two steps with [[vfmacc.vv|vfnmsac]] make them good enough for graphics, without a slow division.',
+    'GNU `as` needs an option such as `-march=rv32imafdv`, and `_zvfh` after it for half precision.',
+  ] },
   { id: 'syntax', title: 'Writing assembly', blocks: [
     'A line holds labels, one instruction or directive, and a comment, all optional. The simulator follows GNU `as`.',
     { table: [['Element', 'Meaning'], ['`# text`', 'comment to the end of the line'], ['`/* text */`', 'comment over any number of lines'], ['`name:`', 'label: a name for this address'], ['`1:`', 'local label, which may be used again and again; `1b` is the last one before, `1f` the next one after'], ['`;`', 'separates two instructions on one line'], ['`.`', 'the current address'], ['`42`, `0x2a`, `0b101010`, `\'*\'`', 'numbers; a character stands for its code'], ['`(LIMIT + 1) * 4`', 'constants may be calculated']] },
@@ -428,8 +443,8 @@ export const CHAPTERS: Chapter[] = [
     '**When a return goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
-    'The simulator has the base and M, A from [[atomics]], and Zba, Zbb, Zbc, Zbs and Zicond from [[bit-manipulation]], C and Zcb from [[compressed]], F, D and Zfh from [[floating-point]], [[double-precision]] and [[half-precision]], and a part of V from [[vectors]]. It also has Zicsr, Zifencei from [[changing-code]], the modes [[machine-mode|machine]], [[supervisor-mode|supervisor]] and user, and [[paging]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
-    { table: [['Extension', 'Adds', 'For example'], ['V', 'floating point for vectors', '`vfadd.vv`, `vfmacc.vf`'], ['Zfa', 'more for floating point, such as constants', '`fli.s`, `fround.s`'], ['Zcmp', 'compressed instructions for the start and end of functions', '`cm.push`, `cm.popret`'], ['Zbkb', 'more bit work, for encryption', '`pack`, `brev8`']] },
+    'The simulator has the base and M, A from [[atomics]], and Zba, Zbb, Zbc, Zbs and Zicond from [[bit-manipulation]], C and Zcb from [[compressed]], F, D and Zfh from [[floating-point]], [[double-precision]] and [[half-precision]], and V with Zvfh from [[vectors]]. It also has Zicsr, Zifencei from [[changing-code]], the modes [[machine-mode|machine]], [[supervisor-mode|supervisor]] and user, and [[paging]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
+    { table: [['Extension', 'Adds', 'For example'], ['Zfa', 'more for floating point, such as constants', '`fli.s`, `fround.s`'], ['Zcmp', 'compressed instructions for the start and end of functions', '`cm.push`, `cm.popret`'], ['Zbkb', 'more bit work, for encryption', '`pack`, `brev8`']] },
     '**G** is short for I, M, A, F, D, Zicsr and Zifencei together, so the simulator has all of it. A name such as `rv32imac` lists the extensions of many microcontrollers.',
     '**RV64** has the same instructions with 64-bit registers, and more with a `w` at the end, such as `addw`, for 32-bit calculations. Machine code for RV32 does not run on it unchanged.',
     '**RV32E** is the base for very small CPUs, with 16 registers instead of 32.',

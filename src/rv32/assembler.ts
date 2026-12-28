@@ -37,6 +37,7 @@ const ALIASES: Record<string, string> = {
   rdcycle: 'csrrs $0, cycle, zero', rdcycleh: 'csrrs $0, cycleh, zero', rdtime: 'csrrs $0, time, zero', rdtimeh: 'csrrs $0, timeh, zero', rdinstret: 'csrrs $0, instret, zero', rdinstreth: 'csrrs $0, instreth, zero',
   'vneg.v': 'vrsub.vx $0, $1, zero', 'vnot.v': 'vxor.vi $0, $1, -1', 'vl1r.v': 'vl1re8.v $0, $1', 'vl2r.v': 'vl2re8.v $0, $1', 'vl4r.v': 'vl4re8.v $0, $1', 'vl8r.v': 'vl8re8.v $0, $1',
   'vwcvt.x.x.v': 'vwadd.vx $0, $1, zero', 'vwcvtu.x.x.v': 'vwaddu.vx $0, $1, zero', 'vncvt.x.x.w': 'vnsrl.wx $0, $1, zero',
+  'vfneg.v': 'vfsgnjn.vv $0, $1, $1', 'vfabs.v': 'vfsgnjx.vv $0, $1, $1', 'vmfgt.vv': 'vmflt.vv $0, $2, $1', 'vmfge.vv': 'vmfle.vv $0, $2, $1',
   'vmmv.m': 'vmand.mm $0, $1, $1', 'vmnot.m': 'vmnand.mm $0, $1, $1', 'vmclr.m': 'vmxor.mm $0, $0, $0', 'vmset.m': 'vmxnor.mm $0, $0, $0',
   'vmsgt.vv': 'vmslt.vv $0, $2, $1', 'vmsgtu.vv': 'vmsltu.vv $0, $2, $1', 'vmsge.vv': 'vmsle.vv $0, $2, $1', 'vmsgeu.vv': 'vmsleu.vv $0, $2, $1',
 }
@@ -318,6 +319,9 @@ export function assemble(source: string, short?: boolean, library = true): { pro
             if (!m || regNumber(m[2]) < 0) throw new AsmError(`${op} needs an address in a register, such as (a1). To use a label, load its address with la first`)
             if (m[1].trim() && value(m[1].trim())) throw new AsmError(`${op} takes no offset. Add it to the register first`)
             f.rs1 = regNumber(m[2])
+          } else if (name[0] === 'f') {
+            if (vectorNumber(text) >= 0 || regNumber(text) >= 0) throw new AsmError(`${op} needs a floating-point register such as fa0 here, not ${text}`)
+            f[slot] = floatReg(k)
           } else if (name[0] === 'r') {
             if (vectorNumber(text) >= 0) throw new AsmError(`${op} needs an integer register such as a0 here, not ${text}${op.endsWith('.vx') && n === 3 && VECTOR_ISA.has(op.replace('.vx', '.vv')) ? `. For vectors only, write ${op.replace('.vx', '.vv')}` : ''}`)
             f[slot] = reg(k)
@@ -363,7 +367,7 @@ export function assemble(source: string, short?: boolean, library = true): { pro
       if (op in ALIASES) {
         const n = ALIAS_COUNT.get(op)!
         // These may also have a mask at the end.
-        const mask = /^v(neg|not)\.v$|^v[wn]cvt|^vmsg.*\.vv$/.test(op) && args.length === n + 1 ? args.slice(n) : []
+        const mask = /^v(neg|not)\.v$|^vf(neg|abs)\.v$|^v[wn]cvt|^vm[sf]g.*\.vv$/.test(op) && args.length === n + 1 ? args.slice(n) : []
         if (!mask.length) count(n, (op.startsWith('vl') ? 'vd, (rs1)' : op.startsWith('v') ? ['', 'vd', 'vd, vs', 'vd, vs2, vs1[, v0.t]'][n] : SHORT[op]?.syntax) ?? ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
         const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
         return instruction(name, !operands ? [] : [...operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), ...mask], size)

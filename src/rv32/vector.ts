@@ -1,4 +1,7 @@
+import type { Env } from '../core/softfloat'
+import { arithmetic, box, boxHalf, environment, flagsOf, formatDouble, formatRegister, unbox } from './float'
 import type { Instr } from './isa'
+import { COMPARISONS, REDUCTIONS, calculation, conversionOf, convertElement, estimate, formatOf, usesOld } from './vector-float'
 import { VECTOR_ISA, formatType, type VectorDefinition } from './vector-isa'
 
 /** A vector register has 128 bits, as in QEMU by default. */
@@ -15,6 +18,8 @@ export const UNSET: Settings = { vl: 0, vtype: VILL, vstart: 0 }
 export interface Hart {
   readonly r: Uint32Array
   readonly v: Uint8Array
+  readonly f: BigUint64Array
+  fcsr: number
   settings: Settings
   /** Bit 0 is set if a result was cut off, and bits 1 and 2 choose how to round. */
   vcsr: number
@@ -112,6 +117,10 @@ export function elementsOf(v: Uint8Array, register: number, vtype: number): bigi
   const bits = vtype >= VILL ? 32 : sewOf(vtype)
   return Array.from({ length: VLEN / bits }, (_, k) => signed(element(v, register, k, bits / 8), bits))
 }
+/** The elements as floating-point numbers, for the page. */
+export const floatsOf = (v: Uint8Array, register: number, bits: number): string[] => Array.from({ length: VLEN / bits }, (_, k) => { const x = element(v, register, k, bits / 8); return bits === 64 ? formatDouble(x) : formatRegister(bits === 32 ? box(x) : boxHalf(x)) })
+/** The width in vtype if there can be floating-point numbers of it, or else 0. */
+export const floatWidth = (vtype: number): number => (vtype < VILL && sewOf(vtype) > 8 ? sewOf(vtype) : 0)
 function setElement(v: Uint8Array, register: number, k: number, size: number, value: bigint): void {
   const at = register * VLENB + k * size, low = Number(value & 0xffffffffn), high = size === 8 ? Number((value >> 32n) & 0xffffffffn) : 0
   for (let j = 0; j < size; j++) v[at + j] = (j < 4 ? low : high) >>> (8 * (j & 3))
@@ -131,12 +140,24 @@ export function changedBy(i: Instr, vtype: number): [first: number, count: numbe
   if (!d || !d.operands.includes('vd')) return [0, 0]
   const whole = d.memory?.how === 'whole' ? d.memory.registers : Number(/^vmv(\d)r/.exec(i.op)?.[1] ?? 0)
   const { memory } = d, lmul = vtype >= VILL ? 1 : lmulOf(vtype)
-  const count = whole || (memory && memory.how !== 'index' ? lmul * memory.bits / sewOf(vtype & 63) : lmul) * (memory?.fields ?? (WIDEN[i.op.slice(0, i.op.indexOf('.'))] ? 2 : 1))
+  const count = whole || (memory && memory.how !== 'index' ? lmul * memory.bits / sewOf(vtype & 63) : lmul) * (memory?.fields ?? (/^vf?w/.test(i.op) ? 2 : 1))
   return [i.rd, Math.min(32 - i.rd, Math.max(memory?.fields ?? 1, Math.ceil(count)))]
 }
 
+/** Whether an instruction calculates with floating-point numbers or registers. */
+export const isFloating = (op: string): boolean => VECTOR_ISA.get(op)?.type.startsWith('OPF') ?? false
+/** Those that only move numbers work as they do for integers. */
+const SAME: Record<string, string> = { vfmerge: 'vmerge', vfmv: 'vmv', vfslide1up: 'vslide1up', vfslide1down: 'vslide1down' }
+
 /** Carries out an instruction of the V extension. If a load or store fails in the middle, vstart tells where, and what came before stays done. */
 export function executeVector(i: Instr, hart: Hart): void {
+  const mode = hart.fcsr >> 5
+  if (isFloating(i.op) && mode > 4) throw hart.illegal(i, `the mode for rounding in frm is ${mode}, which does not exist`)
+  const env = environment(mode)
+  execute(i, hart, env)
+  hart.fcsr |= flagsOf(env)
+}
+function execute(i: Instr, hart: Hart, env: Env): void {
   const d = VECTOR_ISA.get(i.op)!
   if (d.type.startsWith('vset')) { set(i, d, hart); return }
   const { v, r, settings } = hart, { vl, vtype, vstart } = settings
@@ -205,20 +226,23 @@ export function executeVector(i: Instr, hart: Hart): void {
     return
   }
 
-  const size = sew / 8, name = i.op.slice(0, i.op.indexOf('.'))
+  const size = sew / 8, plain = i.op.slice(0, i.op.indexOf('.')), name = SAME[plain] ?? plain, floating = isFloating(i.op), conversion = conversionOf(i.op), format = formatOf(sew)
+  // Bytes are possible if they are the integers that numbers of 16 bits are converted to or from.
+  if (floating && sew === 8 && !(conversion && (conversion.size === 'w' ? conversion.to === 'f' && conversion.from !== 'f' : conversion.size === 'n' && conversion.to !== 'f'))) throw refuse('there are no floating-point numbers of 8 bits')
   if (whole) {
     group(i.rs2, whole, 'the source'); group(i.rd, whole, 'the destination')
     v.copyWithin(i.rd * VLENB + Math.min(vstart * size, whole * VLENB), i.rs2 * VLENB + Math.min(vstart * size, whole * VLENB), (i.rs2 + whole) * VLENB)
     done()
     return
   }
-  const scalar = () => BigInt.asUintN(sew, d.operands.includes('uimm') ? BigInt(i.imm) : d.operands.includes('imm') ? BigInt(i.imm) : BigInt(r[i.rs1] | 0))
+  const scalar = () => BigInt.asUintN(sew, d.operands.includes('frs1') ? unbox(hart.f[i.rs1], format) : d.operands.includes('uimm') ? BigInt(i.imm) : d.operands.includes('imm') ? BigInt(i.imm) : BigInt(r[i.rs1] | 0))
   if (i.op === 'vmv.x.s') { r[i.rd] = Number(BigInt.asUintN(32, signed(element(v, i.rs2, 0, size), sew))); done(); return }
-  if (i.op === 'vmv.s.x') { if (vstart < vl) setElement(v, i.rd, 0, size, scalar()); done(); return }
+  if (i.op === 'vfmv.f.s') { const x = element(v, i.rs2, 0, size); hart.f[i.rd] = sew === 64 ? x : sew === 32 ? box(x) : boxHalf(x); done(); return }
+  if (i.op === 'vmv.s.x' || i.op === 'vfmv.s.f') { if (vstart < vl) setElement(v, i.rd, 0, size, scalar()); done(); return }
 
   const maskOnly = /\.(mm|m)$/.test(i.op)
   // Results that depend on all elements cannot go on from the middle.
-  if (vstart && (/^vw?red|^vcompress|^v(cpop|first|iota|ms[bio]f)\./.test(i.op))) throw refuse(`it cannot begin at element ${vstart}, which vstart asks for`)
+  if (vstart && (/^vf?w?red|^vcompress|^v(cpop|first|iota|ms[bio]f)\./.test(i.op))) throw refuse(`it cannot begin at element ${vstart}, which vstart asks for`)
   const overlaps = (from: number, count: number, to: number, size = lmul) => to < from + Math.max(1, count) && from < to + Math.max(1, size)
   /** Instructions that write elements to other places would destroy their own source. */
   const separate = (from: number, count: number, to = lmul) => { if (overlaps(from, count, i.rd, to)) throw refuse(`the result cannot go to v${i.rd}, since it would overwrite the source at v${from}`) }
@@ -233,11 +257,11 @@ export function executeVector(i: Instr, hart: Hart): void {
     list.forEach((k, n) => setBit(v, i.rd, k, name === 'vmsbf' ? n < end : name === 'vmsif' ? n <= end : n === end))
     return
   }
-  if (name.startsWith('vred')) {
+  if (/^vf?red/.test(name)) {
     group(i.rs2, lmul, 'the source')
     free(i.rs2); free(i.rs1)
     if (!vl) return
-    const combine = TWO[{ vredsum: 'vadd', vredminu: 'vminu', vredmaxu: 'vmaxu' }[name] ?? name.replace('red', '')]
+    const combine = floating ? (a: bigint, b: bigint) => arithmetic(REDUCTIONS[name], a, b, 0n, format, env) : TWO[{ vredsum: 'vadd', vredminu: 'vminu', vredmaxu: 'vmaxu' }[name] ?? name.replace('red', '')]
     let sum = element(v, i.rs1, 0, size)
     for (let k = 0; k < vl; k++) if (active(k)) sum = BigInt.asUintN(sew, combine(sum, element(v, i.rs2, k, size), sew))
     setElement(v, i.rd, 0, size, sum)
@@ -246,39 +270,45 @@ export function executeVector(i: Instr, hart: Hart): void {
   const vector = d.operands.includes('vs1')
   /** One register cannot be read as two widths. */
   const sameWidth = (a: number, aCount: number, b: number, bCount: number) => { if (overlaps(a, aCount, b, bCount)) throw refuse(`v${a} and v${b} are parts of overlapping groups, whose elements have different widths`) }
+  /** The same number with twice the bits. */
+  const wider = (x: bigint) => convertElement(x, { from: 'f', to: 'f', size: 'w', rounding: undefined }, sew, 2 * sew, env)
   const twice = () => {
     if (sew === 64) throw refuse('elements of 128 bits do not exist. This works on up to 32 bits')
-    if (lmul === 8 && !name.startsWith('vwred')) throw refuse('elements of twice the width would need a group of 16 registers. Groups have 1/8 to 8')
+    if (lmul === 8 && !/^vf?wred/.test(name)) throw refuse('elements of twice the width would need a group of 16 registers. Groups have 1/8 to 8')
   }
-  if (name.startsWith('vwred')) {
+  /** Checks the registers of a calculation whose sources or result may have twice the width. `adds` means that it also reads the result. */
+  const prepare = (aBits: number, toBits: number, adds: boolean) => {
+    if (aBits !== sew || toBits !== sew) twice()
+    const aCount = (lmul * aBits) / sew, toCount = (lmul * toBits) / sew
+    group(i.rd, toCount, 'the destination'); group(i.rs2, aCount, aBits > sew ? 'the wide source' : 'a source')
+    keepMask()
+    free(i.rs2)
+    apart(i.rs2, aCount, aBits, i.rd, toCount, toBits)
+    if (adds && aBits !== toBits) sameWidth(i.rs2, aCount, i.rd, toCount)
+    if (!vector) return
+    group(i.rs1, lmul, 'a source')
+    free(i.rs1)
+    apart(i.rs1, lmul, sew, i.rd, toCount, toBits)
+    if (aBits !== sew) sameWidth(i.rs1, lmul, i.rs2, aCount)
+    if (adds && toBits !== sew) sameWidth(i.rs1, lmul, i.rd, toCount)
+  }
+  if (/^vf?wred/.test(name)) {
     twice()
     group(i.rs2, lmul, 'the source')
     free(i.rs2); free(i.rs1)
     sameWidth(i.rs1, 1, i.rs2, lmul)
     if (!vl) return
     let sum = element(v, i.rs1, 0, 2 * size)
-    for (let k = 0; k < vl; k++) if (active(k)) { const x = element(v, i.rs2, k, size); sum += name === 'vwredsum' ? signed(x, sew) : x }
+    for (let k = 0; k < vl; k++) if (active(k)) { const x = element(v, i.rs2, k, size); if (floating) sum = arithmetic('fadd', sum, wider(x), 0n, formatOf(2 * sew), env); else sum += name === 'vwredsum' ? signed(x, sew) : x }
     setElement(v, i.rd, 0, 2 * size, sum)
     return
   }
   const widen = WIDEN[name], fixed = FIXED[name]
   if (widen || isNarrowing(name)) {
-    twice()
     // The wide side is the result, or vs2, or both.
-    const [signA, signB, f] = widen ?? [], wide = !widen || /\.w/.test(i.op), aBits = wide ? 2 * sew : sew, aCount = wide ? 2 * lmul : lmul, toBits = widen ? 2 * sew : sew, toCount = widen ? 2 * lmul : lmul
+    const [signA, signB, f] = widen ?? [], wide = !widen || /\.w/.test(i.op), aBits = wide ? 2 * sew : sew, toBits = widen ? 2 * sew : sew
     const adds = name.startsWith('vwmacc')
-    group(i.rd, toCount, 'the destination'); group(i.rs2, aCount, wide ? 'the wide source' : 'a source')
-    keepMask()
-    free(i.rs2)
-    apart(i.rs2, aCount, aBits, i.rd, toCount, toBits)
-    if (adds) sameWidth(i.rs2, lmul, i.rd, toCount)
-    if (vector) {
-      group(i.rs1, lmul, 'a source')
-      free(i.rs1)
-      apart(i.rs1, lmul, sew, i.rd, toCount, toBits)
-      if (wide) sameWidth(i.rs1, lmul, i.rs2, aCount)
-      if (adds) sameWidth(i.rs1, lmul, i.rd, toCount)
-    }
+    prepare(aBits, toBits, adds)
     const b = vector ? (k: number) => element(v, i.rs1, k, size) : ((x) => () => x)(scalar()), by = fixedPoint(hart, sew)
     for (let k = vstart; k < vl; k++) if (active(k)) {
       const x = element(v, i.rs2, k, aBits / 8), y = b(k)
@@ -287,14 +317,31 @@ export function executeVector(i: Instr, hart: Hart): void {
     done()
     return
   }
-  if (COMPARE[name] || name === 'vmadc' || name === 'vmsbc') {
+  const real = floating ? calculation(name.replace('vfw', 'vf')) : undefined, single = floating && /^vf(sqrt|rsqrt7|rec7|class)$/.test(name)
+  if (real || single || conversion) {
+    const wide = /\.w[vf]$/.test(i.op), widens = name.startsWith('vfw')
+    const aBits = wide || conversion?.size === 'n' ? 2 * sew : sew, toBits = widens ? 2 * sew : sew, to = formatOf(toBits)
+    prepare(aBits, toBits, usesOld(name))
+    const b = vector ? (k: number) => element(v, i.rs1, k, size) : d.operands.includes('frs1') ? ((x) => () => x)(scalar()) : () => 0n
+    for (let k = vstart; k < vl; k++) if (active(k)) {
+      const a = element(v, i.rs2, k, aBits / 8)
+      const result = conversion ? convertElement(a, conversion, aBits, toBits, env)
+        : name === 'vfsqrt' || name === 'vfclass' ? arithmetic(name.slice(1), a, 0n, 0n, format, env)
+          : single ? estimate(name === 'vfrsqrt7', a, format, env)
+            : real!(widens && !wide ? wider(a) : a, widens ? wider(b(k)) : b(k), usesOld(name) ? element(v, i.rd, k, toBits / 8) : 0n, to, env)
+      setElement(v, i.rd, k, toBits / 8, result)
+    }
+    done()
+    return
+  }
+  if (COMPARE[name] || COMPARISONS[name] || name === 'vmadc' || name === 'vmsbc') {
     // The result is a single register, and may only take the place of the first one of a source.
     for (const from of vector ? [i.rs2, i.rs1] : [i.rs2]) {
       group(from, lmul, 'a source')
       free(from)
       if (from !== i.rd && overlaps(from, lmul, i.rd, 1)) throw refuse(`the mask cannot go to v${i.rd}, which is inside the group of the source at v${from}`)
     }
-    const b = vector ? (k: number) => element(v, i.rs1, k, size) : ((x) => () => x)(scalar()), compare = COMPARE[name], carry = d.operands.includes('v0')
+    const b = vector ? (k: number) => element(v, i.rs1, k, size) : ((x) => () => x)(scalar()), real = COMPARISONS[name], compare = real ? (a: bigint, b: bigint) => real(a, b, format, env) : COMPARE[name], carry = d.operands.includes('v0')
     // All of it is known before the first bit changes, since the result may go to v0.
     const bits = Array.from({ length: vl }, (_, k) => { if (k < vstart || !active(k)) return null; const a = element(v, i.rs2, k, size); return compare ? compare(a, b(k), sew) : CARRY[name](a, b(k), BigInt(carry ? bitOf(v, k) : 0), sew) !== 0n })
     bits.forEach((on, k) => { if (on !== null) setBit(v, i.rd, k, on) })

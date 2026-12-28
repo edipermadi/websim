@@ -66,8 +66,8 @@ for (const store of [false, true]) {
 
 // ---- calculations ----------------------------------------------------------
 /** By the ending of the name: the last operand, and funct3 for calculations and for multiplications. */
-const KINDS: Record<string, [operand: string, plain: string, multiply: string]> = { vv: ['vs1', '000', '010'], vx: ['rs1', '100', '110'], vi: ['imm', '011', ''], wv: ['vs1', '000', '010'], wx: ['rs1', '100', '110'], wi: ['imm', '011', ''] }
-const TYPES: Record<string, string> = { '000': 'OPIVV', '010': 'OPMVV', '100': 'OPIVX', '110': 'OPMVX', '011': 'OPIVI' }
+const KINDS: Record<string, [operand: string, plain: string, multiply: string]> = { vv: ['vs1', '000', '010'], vx: ['rs1', '100', '110'], vi: ['imm', '011', ''], wv: ['vs1', '000', '010'], wx: ['rs1', '100', '110'], wi: ['imm', '011', ''], vf: ['frs1', '101', ''], wf: ['frs1', '101', ''] }
+const TYPES: Record<string, string> = { '000': 'OPIVV', '010': 'OPMVV', '100': 'OPIVX', '110': 'OPMVX', '011': 'OPIVI', '001': 'OPFVV', '101': 'OPFVF' }
 const calculation = (f6: number, vm: string, vs2: string, vs1: string, f3: string, vd = 'vd') => `funct6=${bits(f6, 6)} ${vm} ${vs2} ${vs1} funct3=${f3} ${vd} opcode=1010111`
 function family(name: string, f6: number, kinds: string, multiply = false, last = 'imm'): void {
   for (const kind of kinds.split(' ')) {
@@ -121,6 +121,33 @@ family('vslide1up', 0x0e, 'vx', true); family('vslide1down', 0x0f, 'vx', true)
 family('vrgather', 0x0c, 'vv vx vi', false, 'uimm'); family('vrgatherei16', 0x0e, 'vv')
 add('vcompress.vm', define('OPMVV', 'vd, vs2, vs1', calculation(0x17, 'vm=1', 'vs2', 'vs1', '010')))
 
+// ---- floating point --------------------------------------------------------
+/** With vf and wf, the last operand is a floating-point register. The third part of the list tells whether the factors are named first, as for vmacc. */
+function real(name: string, f6: number, kinds = 'vv vf', first = false): void {
+  for (const kind of kinds.split(' ')) {
+    const operand = kind[1] === 'f' ? 'frs1' : 'vs1', f3 = kind[1] === 'f' ? '101' : '001'
+    add(`${name}.${kind}`, define(TYPES[f3], first ? `vd, ${operand}, vs2, vm` : `vd, vs2, ${operand}, vm`, calculation(f6, 'vm', 'vs2', operand, f3)))
+  }
+}
+real('vfadd', 0x00); real('vfsub', 0x02); real('vfrsub', 0x27, 'vf'); real('vfmul', 0x24); real('vfdiv', 0x20); real('vfrdiv', 0x21, 'vf')
+real('vfmin', 0x04); real('vfmax', 0x06); real('vfsgnj', 0x08); real('vfsgnjn', 0x09); real('vfsgnjx', 0x0a)
+;['vfmadd', 'vfnmadd', 'vfmsub', 'vfnmsub', 'vfmacc', 'vfnmacc', 'vfmsac', 'vfnmsac'].forEach((name, k) => real(name, 0x28 + k, 'vv vf', true))
+real('vmfeq', 0x18); real('vmfle', 0x19); real('vmflt', 0x1b); real('vmfne', 0x1c); real('vmfgt', 0x1d, 'vf'); real('vmfge', 0x1f, 'vf')
+real('vfwadd', 0x30); real('vfwsub', 0x32); real('vfwadd', 0x34, 'wv wf'); real('vfwsub', 0x36, 'wv wf'); real('vfwmul', 0x38)
+;['vfwmacc', 'vfwnmacc', 'vfwmsac', 'vfwnmsac'].forEach((name, k) => real(name, 0x3c + k, 'vv vf', true))
+for (const [name, f6] of [['vfredusum', 0x01], ['vfredosum', 0x03], ['vfredmin', 0x05], ['vfredmax', 0x07], ['vfwredusum', 0x31], ['vfwredosum', 0x33]] as const) add(`${name}.vs`, define('OPFVV', 'vd, vs2, vs1, vm', calculation(f6, 'vm', 'vs2', 'vs1', '001')))
+for (const [name, k] of [['vfsqrt.v', 0], ['vfrsqrt7.v', 4], ['vfrec7.v', 5], ['vfclass.v', 16]] as const) add(name, define('OPFVV', 'vd, vs2, vm', calculation(0x13, 'vm', 'vs2', `vs1=${bits(k, 5)}`, '001')))
+// The names tell what the result is, and then the source: xu and x are integers without and with a sign.
+for (const [size, first, end] of [['', 0, 'v'], ['w', 8, 'v'], ['n', 16, 'w']] as const) for (const [k, what] of ['xu.f', 'x.f', 'f.xu', 'f.x', 'f.f', 'rod.f.f', 'rtz.xu.f', 'rtz.x.f'].entries()) {
+  if ((what === 'f.f' && !size) || (what === 'rod.f.f' && size !== 'n')) continue
+  add(`vf${size}cvt.${what}.${end}`, define('OPFVV', 'vd, vs2, vm', calculation(0x12, 'vm', 'vs2', `vs1=${bits(first + k, 5)}`, '001')))
+}
+add('vfmerge.vfm', define('OPFVF', 'vd, vs2, frs1, v0', calculation(0x17, 'vm=0', 'vs2', 'frs1', '101')))
+add('vfmv.v.f', define('OPFVF', 'vd, frs1', calculation(0x17, 'vm=1', 'vs2=00000', 'frs1', '101')))
+add('vfmv.f.s', define('OPFVV', 'frd, vs2', calculation(0x10, 'vm=1', 'vs2', 'vs1=00000', '001', 'frd')))
+add('vfmv.s.f', define('OPFVF', 'vd, frs1', calculation(0x10, 'vm=1', 'vs2=00000', 'frs1', '101')))
+real('vfslide1up', 0x0e, 'vf'); real('vfslide1down', 0x0f, 'vf')
+
 export const VECTOR_ISA: ReadonlyMap<string, VectorDefinition> = new Map(LIST)
 
 const byShape = new Map<number, [string, VectorDefinition][]>()
@@ -129,7 +156,7 @@ for (const x of LIST) { const k = x[1].opcode | (x[1].f3 << 7); byShape.set(k, [
 export const findVector = (raw: number): [string, VectorDefinition] | undefined => byShape.get((raw & 0x7f) | (((raw >>> 12) & 7) << 7))?.find(([, d]) => ((raw & d.mask) >>> 0) === d.value)
 
 /** The field of an instruction in this simulator that holds an operand. */
-export const slotOf = (name: string): 'rd' | 'rs1' | 'rs2' | 'imm' | 'vm' => (/^(vd|vs3|rd)$/.test(name) ? 'rd' : /^([rv]s1|avl)$/.test(name) ? 'rs1' : /^[rv]s2$/.test(name) ? 'rs2' : name === 'vm' ? 'vm' : 'imm')
+export const slotOf = (name: string): 'rd' | 'rs1' | 'rs2' | 'imm' | 'vm' => (/^(vd|vs3|f?rd)$/.test(name) ? 'rd' : /^(f?rs1|vs1|avl)$/.test(name) ? 'rs1' : /^[rv]s2$/.test(name) ? 'rs2' : name === 'vm' ? 'vm' : 'imm')
 
 export interface VectorFields { rd?: number; rs1?: number; rs2?: number; imm?: number; masked?: boolean }
 export function encodeVector(d: VectorDefinition, f: VectorFields): number {

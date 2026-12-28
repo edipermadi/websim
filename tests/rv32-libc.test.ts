@@ -143,6 +143,7 @@ describe('RV32 project for QEMU', () => {
     ['services after printf', `la a0, f\nli a1, 1\ncall printf\nli a0, -5\n${say(1)}la a0, f\nli a1, 2\ncall printf${EXIT}.data\nf: .asciz "<%d>"`, ''],
     ['atomics and conditional zeros', `la a1, n\nli a2, 3\namoadd.w a0, a2, (a1)\n${say(1)}lw a0, 0(a1)\nczero.eqz a0, a0, a2\n${say(1)}sh1add a0, a0, a0\nrev8 a0, a0\n${say(34)}${EXIT}.data\nn: .word 4`, ''],
     ['half precision, and the short forms of Zcb', `.option arch, +zcb\nflh fa0, h, t0\nfsqrt.h fa0, fa0\nfcvt.s.h fa0, fa0\n${say(2)}la a1, h\nlbu a0, 1(a1)\nnot a0, a0\nc.sext.b a0\nclmul a0, a0, a0\n${say(1)}${EXIT}.data\n.align 1\nh: .float16 3`, ''],
+    ['vectors in half and double precision', `la a1, h\nvsetivli zero, 4, e16, mf2, ta, ma\nvle16.v v1, (a1)\nvfadd.vv v1, v1, v1\nvfwcvt.f.f.v v2, v1\nvsetvli zero, zero, e32, m1, ta, ma\nvfwmul.vv v4, v2, v2\nvsetvli zero, zero, e64, m2, ta, ma\nvmv.s.x v1, zero\nvfredosum.vs v1, v4, v1\nvfmv.f.s fa0, v1\n${say(3)}${EXIT}.data\n.align 1\nh: .float16 1.5, 2, -3, 0.25`, ''],
     ['compressed instructions and a breakpoint', `.option rvc\nli a0, 5\nebreak\nc.ebreak\naddi a0, a0, 1\n${say(1)}${EXIT}`, ''],
     ['sorting', SORT, ''],
     ['heap and rand', `${IN}li a0, 3000\ncall malloc\nmv s0, a0\nli a1, 0\nli a2, 3000\ncall memset\nla a1, s\naddi a0, s0, 1\ncall strcpy\naddi a0, s0, 1\ncall puts\ncall rand\nmv a2, a0\nla a0, f\nmv a1, s0\ncall printf\nmv a0, s0\ncall free\nli a0, 0${OUT}.data\ns: .asciz "unaligned"\nf: .asciz "%p %d\\n"`, ''],

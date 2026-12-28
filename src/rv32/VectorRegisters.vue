@@ -2,13 +2,12 @@
 import { computed, ref } from 'vue'
 import { useSimulator } from '../composables/useSimulator'
 import { hex } from '../core/bits'
-import { formatFloat } from '../core/vfp'
 import type { Machine } from './machine'
-import { VILL, VLENB, elementsOf, explainSettings, maskOf } from './vector'
+import { VILL, VLENB, elementsOf, explainSettings, floatsOf, maskOf } from './vector'
 import { VECTORS, parseType } from './vector-isa'
 
 const { machine, tick, previousFp } = useSimulator<Machine>()
-const VIEWS = { type: 'As in vtype', e8: '8-bit', e16: '16-bit', e32: '32-bit', e64: '64-bit', mask: 'Mask', f32: 'Single precision', f64: 'Double precision' }
+const VIEWS = { type: 'As in vtype', e8: '8-bit', e16: '16-bit', e32: '32-bit', e64: '64-bit', mask: 'Mask', f16: 'Half precision', f32: 'Single precision', f64: 'Double precision' }
 const view = ref<keyof typeof VIEWS>('type')
 /** The words of the vector registers follow those of the 32 for floating point. */
 const FIRST = 64
@@ -18,9 +17,8 @@ const regs = computed(() => {
   const words = new Uint32Array(machine.v.buffer), old = previousFp.value
   return VECTORS.map((name, n) => {
     const w = n * (VLENB / 4), parts = [0, 1, 2, 3].map((k) => w + k)
-    const values = view.value === 'f32' ? [...new Float32Array(machine.v.buffer, n * VLENB, 4)].map((x) => formatFloat(x, true))
+    const values = view.value[0] === 'f' ? floatsOf(machine.v, n, Number(view.value.slice(1)))
       : view.value === 'mask' ? [maskOf(machine.v, n, machine.settings.vl)]
-      : view.value === 'f64' ? [...new Float64Array(machine.v.buffer, n * VLENB, 2)].map((x) => formatFloat(x, false))
         : elementsOf(machine.v, n, view.value === 'type' ? machine.settings.vtype : parseType([view.value])!).map(String)
     return { name, values, raw: [...parts].reverse().map((k) => hex(words[k])).join(''), changed: parts.some((k) => words[k] !== old[FIRST + k]) }
   })

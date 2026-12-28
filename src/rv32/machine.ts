@@ -8,7 +8,7 @@ import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, LIBC_THREAD, libcAddress, lib
 import { isPaged, rangesOf, walk, type Range } from './paging'
 import { PLIC, PLIC_SIZE, PLIC_START, explainSerial, isPending, passes, readPlic, writePlic, type Plic } from './plic'
 import { ARRIVED, PORT, UART, asks, decodeByte, readPort, sends, writePort, type Port } from './serial'
-import { UNSET, VLEN, VLENB, changedBy, executeVector, type Hart, type Settings } from './vector'
+import { UNSET, VLEN, VLENB, changedBy, executeVector, isFloating, type Hart, type Settings } from './vector'
 
 export const CODE_BASE = 0x00010000
 export const CODE_SIZE = 0x00020000
@@ -989,8 +989,11 @@ export class Machine implements CoreMachine, Hart {
 
   private vector(i: Instr): void {
     this.checkVector(i)
+    if (isFloating(i.op)) this.checkFloat(i)
+    const { fcsr } = this
     executeVector(i, this)
     this.markVector()
+    if (this.fcsr !== fcsr || i.op === 'vfmv.f.s') this.markFloat()
   }
   private checkVector(i: Instr): void { if (!(this.system.mstatus & VS)) throw this.illegal(i, 'vectors are off. Bits 9 and 10 of mstatus turn them on') }
   private markVector(): void { if ((this.system.mstatus & VS) !== VS) this.system = { ...this.system, mstatus: this.system.mstatus | VS } }

@@ -5,7 +5,7 @@ import { ISA, decode } from '../isa'
 import { INTERNAL, shiftedImage } from '../libc'
 import { ADDRESSES } from '../libc/image'
 import { CODE_BASE } from '../machine'
-import { VLEN } from '../vector'
+import { VLEN, isFloating } from '../vector'
 import LINK from './link.ld?raw'
 import MAKEFILE from './Makefile?raw'
 import START from './start.s?raw'
@@ -41,6 +41,8 @@ function cpuFor(p: Program): string {
       if (extension === 'Zicond' || extension === 'Zfh') used.add(extension.toLowerCase())
       // The length of the registers is the one that the simulator has.
       if (extension === 'V') used.add('v').add('vlen')
+      // The type may be half precision, which only shows when the program runs. It needs Zfh, too.
+      if (isFloating(op)) used.add('zvfh').add('zfh')
       next = at + bytes
     }
   }

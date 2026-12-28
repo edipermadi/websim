@@ -8,7 +8,7 @@ import { EXCEPTIONS, ROUNDING, formatRegister } from '../float'
 import { FLOATS, REGISTERS, decode, disassemble, fieldsOf, floatNumber, isShort, nameOf, regNumber, registerOf, typeOf, type Format, type Instr } from '../isa'
 import { Machine, typist } from '../machine'
 import { describeOp } from '../reference'
-import { elementsOf } from '../vector'
+import { elementsOf, floatWidth, floatsOf } from '../vector'
 import { VECTORS, VECTOR_ISA, formatType, vectorNumber } from '../vector-isa'
 import { EXPANSIONS } from './articles'
 
@@ -43,7 +43,7 @@ export function draw(pattern: string, raw: number): { type: string; fields: BitF
     if (i.format === 'vector') {
       const at = VECTOR_ISA.get(op)!.parts[k].value === undefined ? slots.indexOf(name) : -1, operand = given[at]
       const fixed = at < 0 || operand === undefined || isRegister(operand) || /^-?\d/.test(operand)
-      return fixed ? { text: bits, width: bits.length, fixed, name: '', role: name } : { text: /^[rv]s?[d123]$/.test(name) ? operand : name, width: bits.length, fixed, name: /^[rv]s?[d123]$/.test(name) ? operand : name }
+      return fixed ? { text: bits, width: bits.length, fixed, name: '', role: name } : { text: /^f?[rv]s?[d123]$/.test(name) ? operand : name, width: bits.length, fixed, name: /^f?[rv]s?[d123]$/.test(name) ? operand : name }
     }
     // Set by an ending of the name, which the syntax leaves out.
     if (name === 'aq' || name === 'rl') return { text: name, width: 1, fixed: false, name }
@@ -91,7 +91,9 @@ export function runExample(source: string, input = ''): Outcome {
     // Registers the example names are listed even if they are zero, but not the number of a service.
     .filter(([name], k) => k && !(name === 'a7' && /\becall\b/.test(code)) && (m.r[k] !== before[k] || (!/^(ra|sp)$/.test(name) && new RegExp(`\\b${name}\\b`).test(code))))
   FLOATS.forEach((name, k) => { if (m.f[k] || mentioned(name, code)) registers.push([name, formatRegister(m.f[k])]) })
-  VECTORS.forEach((name, k) => { const list = elementsOf(m.v, k, m.settings.vtype); if (list.some(Boolean) || mentioned(name, code)) registers.push([name, list.join(' ')]) })
+  // Vectors look like numbers with a point if the program calculates with such.
+  const width = /^\s*vf/m.test(code) ? floatWidth(m.settings.vtype) : 0
+  VECTORS.forEach((name, k) => { const list = elementsOf(m.v, k, m.settings.vtype); if (list.some(Boolean) || mentioned(name, code)) registers.push([name, (width ? floatsOf(m.v, k, width) : list).join(' ')]) })
   const raised = EXCEPTIONS.filter((_, k) => m.fcsr & (16 >> k)).map(([name]) => name)
   if (raised.length) registers.push(['fflags', raised.join(', ')])
   return { registers, flags: '', output: m.output, message: m.stopped?.message ?? 'It is still running.', ok: m.stopped?.kind === 'exit' }

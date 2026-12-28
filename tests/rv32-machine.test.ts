@@ -62,6 +62,15 @@ describe('RV32 machine', () => {
       while (m.undo()) expect(state()).toBe(states.pop())
       expect(states.length).toBe(0)
     })
+    it('goes back over floating point and its flags', () => {
+      const m = load('la a0, x\nvsetivli t0, 4, e32, m1, ta, ma\nvle32.v v1, (a0)\nvfdiv.vv v2, v1, v1\nvfmv.f.s fa0, v1\nvfwcvt.f.f.v v4, v1\nvfredosum.vs v3, v1, v2\nvmflt.vf v0, v1, fa0\nvfncvt.x.f.w v6, v4\nret\n.data\n.align 2\nx: .float 3, 0, 1e30, -7')
+      const states: string[] = []
+      const state = () => JSON.stringify([m.pc, [...m.r], [...m.f].map(String), [...m.v], m.settings, m.fcsr, m.system.mstatus])
+      do states.push(state()); while (m.step())
+      expect([m.stopped?.kind, m.fcsr & 16, m.system.mstatus >>> 13 & 3]).toEqual(['exit', 16, 3])
+      while (m.undo()) expect(state()).toBe(states.pop())
+      expect(states.length).toBe(0)
+    })
     it('rounds in four ways', () => {
       expect([0, 1, 2, 3].map((mode) => [-3n, -2n, -1n, 1n, 2n, 3n, 5n, 6n].map((v) => Number(roundShift(v, 2n, mode))).join(' '))).toEqual(['-1 0 0 0 1 1 1 2', '-1 0 0 0 0 1 1 2', '-1 -1 -1 0 0 0 1 1', '-1 -1 -1 1 1 1 1 1'])
     })
@@ -115,6 +124,9 @@ describe('RV32 machine', () => {
       expect(why(`${type}vwadd.vv v2, v2, v5`)).toMatch(/v2 and v2 are parts of overlapping groups/)
       expect(why('vsetvli a0, zero, e8, m4, ta, ma\nvlseg3e8.v v0, (sp)')).toMatch(/3 groups of 4 registers are too many/)
       expect(why(`${type}vlseg3e32.v v30, (sp)`)).toMatch(/v31 is the last one/)
+      expect(why(`${type}csrwi frm, 5\nvfadd.vv v1, v2, v3`)).toMatch(/the mode for rounding in frm is 5/)
+      expect(why('vsetivli zero, 4, e8, m1, ta, ma\nvfadd.vv v1, v2, v3')).toMatch(/no floating-point numbers of 8 bits/)
+      expect(why(`${type}li t0, 0x6000\ncsrc mstatus, t0\nvfadd.vv v1, v2, v3`)).toMatch(/floating point is off/)
       expect(why('li t0, 0x600\ncsrc mstatus, t0\ncsrr a0, vxrm')).toMatch(/vectors are off/)
       expect(why(`${type}csrwi vstart, 1\nvredsum.vs v1, v2, v3`)).toMatch(/cannot begin at element 1/)
     })
@@ -132,6 +144,7 @@ describe('RV32 machine', () => {
       expect(error('vadd.vv v1, v2, v3, v4')).toBe('1: "v4" is not a mask. The only one is v0.t: vadd.vv vd, vs2, vs1[, v0.t]')
       expect(error('vadd.vv v1, v2')).toBe('1: vadd.vv needs 3 operands: vadd.vv vd, vs2, vs1[, v0.t]')
       expect(error('vmerge.vvm v1, v2, v3, v4')).toMatch(/vmerge\.vvm takes its mask from v0 only/)
+      expect(error('vfadd.vf v1, v2, a0')).toBe('1: vfadd.vf needs a floating-point register such as fa0 here, not a0')
       expect(error('vmslt.vi v1, v2, 17')).toMatch(/17 does not fit: vmslt\.vi takes -15 to 16/)
       expect(error('vmsge.vx v0, v1, a0, v0.t')).toMatch(/needs a spare register if the result goes to v0/)
       expect(error('vsetvli a0, a1, e24, m1')).toMatch(/^1: "e24, m1" is not a type of vectors\. It has a width e8, e16, e32 or e64/)

@@ -192,5 +192,12 @@ for (let n = 1; n <= 9; n++) for (const bits of [8, 16, 32, 64]) {
   for (const m of [`vluxseg${n}ei${bits}`, `vloxseg${n}ei${bits}`, `vsuxseg${n}ei${bits}`, `vsoxseg${n}ei${bits}`]) vector.push(...['v1, (a0), v16', 'v20, (t6), v8, v0.t', 'v1, (a0), a1'].map((r) => `${m}.v ${r}`))
 }
 vector.push('csrr a0, vxrm', 'csrwi vxrm, 2', 'csrr a0, vxsat', 'csrwi vxsat, 0', 'csrr a0, vcsr', 'csrw vcsr, a1')
+const rows = (names, operands) => { for (const m of names) vector.push(...operands.map((r) => `${m} ${r}`)) }
+const ends = (names, kinds) => names.split(' ').flatMap((m) => kinds.split(' ').map((k) => `${m}.${k}`))
+rows(ends('vfadd vfsub vfrsub vfmul vfdiv vfrdiv vfmin vfmax vfsgnj vfsgnjn vfsgnjx vmfeq vmfne vmflt vmfle vmfgt vmfge vfwadd vfwsub vfwmul vfslide1up vfslide1down', 'vv vf wv wf'), ['v2, v4, v6', 'v30, v28, v26, v0.t', 'v2, v4, fa0', 'v2, v4, ft11, v0.t', 'v2, v4, a0', 'v2, v4'])
+rows(ends('vfmacc vfnmacc vfmsac vfnmsac vfmadd vfnmadd vfmsub vfnmsub vfwmacc vfwnmacc vfwmsac vfwnmsac', 'vv vf'), ['v2, v4, v6', 'v30, v28, v26, v0.t', 'v2, fa0, v6', 'v30, ft11, v28, v0.t', 'v2, v4, fa0'])
+rows(ends('vfredusum vfredosum vfredmin vfredmax vfwredusum vfwredosum', 'vs'), ['v1, v2, v3', 'v31, v30, v29, v0.t', 'v1, v2, fa0'])
+rows(['vfsqrt.v', 'vfrsqrt7.v', 'vfrec7.v', 'vfclass.v', 'vfneg.v', 'vfabs.v', ...['xu.f', 'x.f', 'f.xu', 'f.x', 'f.f', 'rod.f.f', 'rtz.xu.f', 'rtz.x.f'].flatMap((w) => [`vfcvt.${w}.v`, `vfwcvt.${w}.v`, `vfncvt.${w}.w`])], ['v2, v4', 'v30, v28, v0.t', 'v2', 'v2, fa0'])
+rows(['vfmerge.vfm', 'vfmv.v.f', 'vfmv.f.s', 'vfmv.s.f'], ['v1, v2, fa0, v0', 'v1, v2, ft11, v0', 'v1, v2, fa0, v0.t', 'v1, fa0', 'v31, ft11', 'fa0, v1', 'ft11, v31', 'a0, v1', 'v1, a0'])
 await generate('encodings-rv32-v.json', vector, 'rv32imv_zicsr')
 rmSync(dir, { recursive: true })

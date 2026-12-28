@@ -278,7 +278,7 @@ const fenceSet = (bits: number) => [...'iorw'].filter((_, k) => bits & (8 >> k))
 
 /** The name of the register that a field of an instruction selects. */
 export const registerOf = (i: Instr, field: string, n: number): string =>
-  (/^v/.test(field) ? VECTORS : field === 'rs3' || i.floats?.includes(field.replace(/^r|s|'/g, '')) ? FLOATS : REGISTERS)[n]
+  (/^v/.test(field) ? VECTORS : field === 'rs3' || field[0] === 'f' || i.floats?.includes(field.replace(/^r|s|'/g, '')) ? FLOATS : REGISTERS)[n]
 const csrText = (n: number) => csrName(n) ?? `0x${n.toString(16)}`
 
 /** The instruction itself, never a pseudo-instruction: what the CPU sees. */
@@ -314,7 +314,7 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
       case 'vector': return VECTOR_ISA.get(i.op)!.operands.flatMap((name) => {
         const field = name.replace(/[()]/g, ''), slot = slotOf(field)
         if (slot === 'vm') return i.masked ? ['v0.t'] : []
-        const text = field === 'v0' ? 'v0' : field === 'vtypei' ? formatType(i.imm) : /^[rv][ds]/.test(field) ? registerOf(i, field, i[slot]) : String(i[slot])
+        const text = field === 'v0' ? 'v0' : field === 'vtypei' ? formatType(i.imm) : /^f?[rv][ds]/.test(field) ? registerOf(i, field, i[slot]) : String(i[slot])
         return [name === field ? text : `(${text})`]
       }).join(', ')
       default: return ''
@@ -363,7 +363,7 @@ export function fieldsOf(i: Instr): Field[] {
   let at = 0
   const layout = i.format === 'vector' ? VECTOR_ISA.get(i.op)!.parts.map((p) => [p.name, p.width] as const) : LAYOUTS[i.format]
   return layout.map(([name, width]) => {
-    const kind = /^r[ds]|^v[sd]/.test(name) ? 'reg' : /^(imm|shamt|uimm|avl)/.test(name) ? 'imm' : 'ctl'
+    const kind = /^f?r[ds]|^v[sd]/.test(name) ? 'reg' : /^(imm|shamt|uimm|avl)/.test(name) ? 'imm' : 'ctl'
     return { name, bits: bits.slice(at, (at += width)), kind }
   })
 }
