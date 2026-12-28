@@ -44,6 +44,67 @@ message:
 `,
   },
   {
+    id: 'printf', title: 'C library: printf',
+    output: 'The C library prints through a serial port.\n 1 squared is  1\n 2 squared is  4\n 3 squared is  9\nresult of copy: "RISC-V", 6 characters\nhalf of 5 is 2.50\n',
+    source: `# Calls functions of picolibc, a C library for small systems. It prints through the serial port.
+# The QEMU button downloads this program, ready to run in QEMU with the same library.
+
+        .text
+        .globl  main
+main:
+        addi    sp, sp, -16             # sp stays a multiple of 16
+        sw      ra, 12(sp)
+        sw      s0, 8(sp)
+        la      a0, title
+        call    puts                    # prints a string and a new line
+
+        li      s0, 1
+1:
+        la      a0, line                # first argument: the format
+        mv      a1, s0                  # for the first %2d
+        mul     a2, s0, s0              # for the second
+        call    printf                  # may change a0-a7 and t0-t6, but not s0
+        addi    s0, s0, 1
+        li      t0, 3
+        ble     s0, t0, 1b
+
+        la      a0, copy                # to
+        la      a1, name                # from
+        li      a2, 7                   # bytes, with the 0 at the end
+        call    memcpy
+        la      a0, copy
+        call    strlen
+        mv      a2, a0
+        la      a1, copy
+        la      a0, result
+        call    printf
+
+        la      a0, half
+        la      t0, number
+        lw      a2, 0(t0)               # %f takes a double, here in a2 and a3
+        lw      a3, 4(t0)
+        call    printf
+
+        li      a0, 0                   # the exit code
+        lw      s0, 8(sp)
+        lw      ra, 12(sp)
+        addi    sp, sp, 16
+        ret                             # returning from main ends the program
+
+        .section .rodata
+        .balign 8
+number: .double 2.5
+title:  .asciz  "The C library prints through a serial port."
+line:   .asciz  "%2d squared is %2d\\n"
+result: .asciz  "result of copy: \\"%s\\", %d characters\\n"
+half:   .asciz  "half of 5 is %.2f\\n"
+name:   .asciz  "RISC-V"
+
+        .bss
+copy:   .space  8
+`,
+  },
+  {
     id: 'input', title: 'Keyboard input: guess the number', input: '50\n30\n42\n',
     output: 'Guess a number from 1 to 100: 50\nToo high. Try again: 30\nToo low. Try again: 42\nRight! Guesses: 3\n',
     source: `# Reads numbers from the line below the output. The program waits there until you press Enter.

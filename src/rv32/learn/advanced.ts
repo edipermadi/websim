@@ -262,6 +262,7 @@ export const ADVANCED: Unit[] = [
   { title: 'After the course', lessons: [
     { id: 'tools', title: 'On your own computer', goal: 'Build a program with GNU tools, run it in QEMU and debug it with GDB.', blocks: [
       'So far, everything ran in this page. Real projects use separate tools: an **assembler** makes object files, a **linker** joins them and places them in memory, and the result runs on a board or in an emulator. QEMU can emulate a whole RISC-V computer, so you need no hardware.',
+      '**The short way.** The **QEMU** button of the simulator downloads your program with everything around it: start code, a Makefile, the services of `ecall`, and a C library with `printf`. Unpack it and type `make run`. The rest of this section does the same by hand, so that you know what is needed.',
       'On Debian or Ubuntu, this installs what you need. The tools are named after the 64-bit version, but they also build for 32 bits.',
       { plain: true, code: 'sudo apt install make gcc-riscv64-unknown-elf \\\n                 qemu-system-misc gdb-multiarch' },
       'Put these three files in an empty folder. `main.s` is your program. The others stay the same from one project to the next.',

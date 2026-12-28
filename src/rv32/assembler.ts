@@ -5,6 +5,7 @@ import { SHORT } from './compressed'
 import { CSRS } from './csr'
 import { ROUNDING } from './float'
 import { ISA, ORDERED, compress, decode, encode, floatNumber, isPrivileged, pack, regNumber } from './isa'
+import { libcAddress } from './libc'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
 
 export interface Program extends Image, CoreProgram {}
@@ -58,7 +59,7 @@ const signed = (v: number) => (v > 0x7fffffff && v <= 0xffffffff ? v - 2 ** 32 :
 export const startsComment = (line: string, at: number) => line[at] === '#'
 
 /** `short` assembles the program for a CPU with or without the C extension, whatever it says itself. Without it, compressed instructions become their long forms. */
-export function assemble(source: string, short?: boolean): { program: Program | null; errors: Diagnostic[] } {
+export function assemble(source: string, short?: boolean, library = true): { program: Program | null; errors: Diagnostic[] } {
   const errors: Diagnostic[] = []
   const statements: Statement[] = parseSource(source, errors, startsComment, {}).map((st) => ({ ...st, size: 0 }))
   const equs = new Map<string, { expr: string; st: Statement }>()
@@ -79,6 +80,14 @@ export function assemble(source: string, short?: boolean): { program: Program | 
     if (st.op && st.op[0] !== '.' && !MNEMONICS.has(st.op)) errors.push(errorAt(st, st.op === '//' ? 'Comments start with #' : unknownInstruction(st.op, MNEMONICS)))
   }
   if (errors.length) return { program: null, errors }
+
+  /** The functions of the C library that the program uses. */
+  const imported = new Map<string, number>()
+  const libraryFunction = (name: string): number | undefined => {
+    const address = library && !defined.has(name) ? libcAddress(name) : undefined
+    if (address !== undefined) imported.set(name, address)
+    return address
+  }
 
   let symbols = new Map<string, number>()
   let locals = new Map<string, number[]>()
@@ -123,7 +132,7 @@ export function assemble(source: string, short?: boolean): { program: Program | 
         const defined = newPlaces.get(name) ?? places.get(name) ?? from
         return evaluate(equ.expr, { here: defined.at, lookup: (n) => resolve(n, inner, defined) })
       }
-      return symbols.get(name) ?? (!final && defined.has(name) ? here() + 4 : undefined)
+      return symbols.get(name) ?? (!final && defined.has(name) ? here() + 4 : libraryFunction(name))
     }
     const env = (): ExprEnv => ({ here: here(), lookup: (n) => resolve(n, new Set(), place()) })
     const emit = (value: number, size: number) => { for (let k = 0; k < size; k++) bytes[section].push(Math.floor(value / 2 ** (8 * k)) & 0xff) }
@@ -485,5 +494,5 @@ export function assemble(source: string, short?: boolean): { program: Program | 
   symbols.delete('\0rodata')
   symbols.delete('\0bss')
   const entry = symbols.get('_start') ?? symbols.get('main') ?? CODE_BASE
-  return { program: { compressed: halves, privileged, code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols, listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
+  return { program: { compressed: halves, privileged, libc: imported.size > 0, code: Uint8Array.from(code), data: Uint8Array.from(data), entry, symbols: new Map([...symbols, ...imported]), listing: listing.sort((a, b) => a.address - b.address), lineOf }, errors: [] }
 }

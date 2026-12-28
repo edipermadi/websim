@@ -1,4 +1,5 @@
 import type { Block, Chapter } from '../../thumb2/types'
+import { GROUPS as FUNCTIONS } from '../libc'
 import { SHORT } from '../compressed'
 import { CAUSE_TABLE } from '../csr'
 import { ISA, REGISTERS, type Format } from '../isa'
@@ -410,6 +411,21 @@ export const CHAPTERS: Chapter[] = [
     '**When the port can send again.** With bit 1 at `0x10000001`, it interrupts after each byte sent, and at once when you set the bit. Loading `0x10000002` ends the request. Here, sending takes no time.',
     '**In the simulator**, the serial port is the only source, and there is one core. The speed and the format have no effect. QEMU has some small differences: after completing, it does not ask again for a byte that was left, and of several interrupts it takes the one with the lowest number first.',
     'The example "Interrupts from the keyboard" uses all this.',
+  ] },
+  { id: 'library', title: 'C library and QEMU', blocks: [
+    'Programs in the simulator can call functions of **picolibc**, such as `printf` and `memcpy`. It is a C library for small systems that comes from newlib. Its code runs in the simulator like yours. To use a function, call it with [[call]]. The arguments go in `a0` to `a7`, and the result is in `a0`; see [[calls]].',
+    program('addi sp, sp, -16\nsw   ra, 12(sp)\nla   a0, format      # first argument: the format\nli   a1, 6           # for the first %d\nli   a2, 7           # for the second\nli   a3, 42          # for the third\ncall printf          # print 6*7=42\nli   a0, 0           # the exit code\nlw   ra, 12(sp)\naddi sp, sp, 16\nret\n.data\nformat: .asciz "%d*%d=%d"'),
+    { table: [['For', 'Functions'], ...Object.entries(FUNCTIONS).map(([title, names]) => [title.toLowerCase(), names.map((n) => `\`${n}\``).join(', ')])] },
+    '**Decimal numbers.** `%f` takes a double, but `printf` wants it in two integer registers, since it does not know what its arguments are. The pair is `a2` and `a3`, `a4` and `a5`, or `a6` and `a7`, with the low half first. A register that is left out stays unused. Convert a single with [[fcvt.d.s]] first.',
+    program('addi sp, sp, -16\nsw   ra, 12(sp)\nla   a0, format\nla   t0, number\nlw   a2, 0(t0)       # not a1: the pair begins at an even number\nlw   a3, 4(t0)\ncall printf          # print 2.50\nli   a0, 0\nlw   ra, 12(sp)\naddi sp, sp, 16\nret\n.data\n.balign 8\nnumber: .double 2.5\nformat: .asciz "%.2f"'),
+    'Other functions with a double use floating-point registers as usual: `atof` returns it in `fa0`.',
+    '**What to watch for**',
+    { list: ['A call may change `ra`, `a0`-`a7`, `t0`-`t6`, `fa0`-`fa7` and `ft0`-`ft11`. Keep other values in `s0`-`s11`, and save `ra` before your first call.', '`sp` must be a multiple of 16.', 'Leave `tp` alone. The library finds `errno` and other variables with it.', 'If your program has a label with the name of a function, the label wins.', 'There are no files.'] },
+    'Stepping goes through a library function at once, because there is no source to show. The library is at `0x00030000`, after your code. Its data and the heap for `malloc` are at `0x20010000`, above the stack.',
+    '**Input.** `scanf` and `getchar` wait until you type a line below the output and press Enter. The library reads from the [[serial-port|serial port]] a line at a time, so use either the library or your own code to read, not both.',
+    '**Running in QEMU.** The **QEMU** button of the simulator downloads your program as a project. Unpack it and type `make run`. It needs only QEMU and the RISC-V assembler and linker, whose packages are named at the top of the Makefile. A C compiler is not needed, because the library is in the project. The [[services|services of ecall]] work there too, and [[ebreak]] is skipped.',
+    '**Addresses in QEMU.** The RAM of the `virt` board begins at `0x80000000`, so your code and data are that much higher: code at `0x80010000`, and data at `0xa0000000`. Labels take care of this. Do not write addresses of your own code or data as numbers. The devices have the same addresses in both.',
+    'Your own [[traps|trap handler]] works in QEMU as well. As in the simulator, the services end when `mtvec` points to it.',
   ] },
   { id: 'from-arm', title: 'Coming from ARM', blocks: [
     'If you know the ARM side of this site, this is what differs most:',

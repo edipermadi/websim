@@ -10,6 +10,7 @@ import { decode, disassemble, floatNumber, regNumber } from './isa'
 import { riscv } from './language'
 import { CODE_BASE, Machine, RAM_BASE, RETURN_ADDRESS, STACK_TOP } from './machine'
 import { RV32_KEY } from './learn/key'
+import { qemuProject } from './qemu'
 import ReferenceView from './ReferenceView.vue'
 import RegisterPanel from './RegisterPanel.vue'
 
@@ -62,6 +63,10 @@ export const RV32: Arch<Machine, Program> = {
     // x0 is always 0.
     return n > 0 ? { read: () => machine.r[n], write: (v) => { machine.r[n] = Number(v) }, size: 4 } : null
   },
+  inLibrary: (address) => machine.inLibrary(address),
+  libraryCaller: () => machine.libraryCall.from,
+  hint: (value) => (value === machine.startReturn ? 'end of program' : ''),
+  project: { label: 'QEMU', title: 'Downloads your program as a project for QEMU: unpack it and type make run', name: 'qemu-program', files: qemuProject },
   emptyStack: 'The stack is empty. A function makes room by subtracting from sp, then stores registers with sw.',
   registers: RegisterPanel,
   inspector: InstructionInspector,

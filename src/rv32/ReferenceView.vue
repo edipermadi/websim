@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { GROUPS as FUNCTIONS } from './libc'
 import { ABI, GROUPS, SERVICES } from './reference'
 
+const LIBRARY = Object.values(FUNCTIONS).flat().join(', ')
 const filter = ref('')
 const groups = computed(() => {
   const q = filter.value.trim().toLowerCase()
@@ -17,16 +19,20 @@ const groups = computed(() => {
         <h3>Simulator services</h3>
         <p>Put the number in <code>a7</code> and use <code>ecall</code>. The numbers are those of the RARS simulator.</p>
         <dl><template v-for="[n, d] in SERVICES" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
+        <h3>C library</h3>
+        <p>Call functions of picolibc with <code>call</code>: {{ LIBRARY }}. See <a href="./reference/#library" target="_blank">C library and QEMU</a>.</p>
         <h3>Registers</h3>
         <dl><template v-for="[n, d] in ABI" :key="n"><dt>{{ n }}</dt><dd>{{ d }}</dd></template></dl>
         <h3>Memory map</h3>
         <dl>
           <dt>00010000</dt><dd>Code and .rodata, 128 KB, read-only</dd>
+          <dt>00030000</dt><dd>The C library, if the program calls it</dd>
           <dt>02000000</dt><dd>Timer and software interrupts</dd>
           <dt>0c000000</dt><dd>Interrupt controller for devices: a PLIC</dd>
           <dt>10000000</dt><dd>Serial port: a 16550. See <a href="./reference/#serial-port" target="_blank">Serial port and its interrupt</a></dd>
           <dt>20000000</dt><dd>.data, then .bss, 64 KB of RAM</dd>
           <dt>20010000</dt><dd>Initial sp; the stack grows down from here</dd>
+          <dt>20010000</dt><dd>Data and heap of the C library, 64 KB, if the program calls it</dd>
         </dl>
         <h3>Keys</h3>
         <dl>

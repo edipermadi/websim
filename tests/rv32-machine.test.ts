@@ -27,8 +27,8 @@ describe('RV32 machine', () => {
     }
     expect(m.stopped?.message).toBe('Program exited.')
     expect(m.output).toBe(e.output)
-    // Those for machine mode bring their own stacks.
-    if (!m.privileged) expect(m.sp).toBe(STACK_TOP)
+    // Those for machine mode bring their own stacks, and those with the C library end in exit.
+    if (!m.privileged && !m.libc) expect(m.sp).toBe(STACK_TOP)
   })
   it('steps back to exactly where it was', () => {
     for (const e of examples) {

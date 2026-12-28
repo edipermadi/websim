@@ -14,6 +14,8 @@ export interface Help {
   extra?: [name: string, title: string][]
   /** Instructions that take a function. */
   calls: RegExp
+  /** Instructions that take the address of a function after their first comma. */
+  addresses?: RegExp
   functions?: Record<string, [declaration: string, text: string]>
   /** The chapter about the functions. */
   library?: string
@@ -167,7 +169,7 @@ export function suggest(help: Help, source: string, line: number, column: number
     add('label', names.labels.keys(), (n) => `line ${names.labels.get(n)}`)
     add('constant', names.constants.keys(), (n) => names.constants.get(n)!)
     add('register', names.registers.keys(), (n) => names.registers.get(n)!)
-    if (help.functions && (help.calls.test(st.op) || text[from - 1] === '=')) add('function', Object.keys(help.functions), () => 'C library', (n) => functionEntry(help, n))
+    if (help.functions && (help.calls.test(st.op) || text[from - 1] === '=' || (help.addresses?.test(st.op) && text.slice(st.to, from).includes(',')))) add('function', Object.keys(help.functions), () => 'C library', (n) => functionEntry(help, n))
   }
   const seen = new Set<string>()
   const list = all.filter((s) => s.name.toLowerCase().startsWith(typed) && !seen.has(s.name) && seen.add(s.name))

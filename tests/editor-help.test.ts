@@ -5,7 +5,7 @@ import { MNEMONICS as A64_NAMES } from '../src/arm-v8/assembler'
 import { GROUPS } from '../src/core/libc'
 import { FUNCTIONS } from '../src/core/libc/docs'
 import { explain, namesIn, statementAt, suggest, type Help } from '../src/editor-help'
-import { RV32_HELP } from '../src/rv32/help'
+import { RV32_COURSE_HELP, RV32_HELP } from '../src/rv32/help'
 import { MNEMONICS as RV32_NAMES } from '../src/rv32/assembler'
 
 /** `|` marks the place in the text. */
@@ -47,6 +47,10 @@ describe('suggestions', () => {
     expect(names(ARM_COURSE_HELP, 'bl prin|')).toEqual([])
     expect(names(A64_HELP, 'bl prin|')).toEqual(['printf'])
     expect(names(A64_COURSE_HELP, 'bl prin|')).toEqual([])
+    expect(names(RV32_HELP, 'call prin|')).toEqual(['printf'])
+    expect(names(RV32_HELP, 'la a0, prin|')).toEqual(['printf'])
+    for (const t of ['la prin|', 'li a0, prin|']) expect(names(RV32_HELP, t), t).toEqual([])
+    expect(names(RV32_COURSE_HELP, 'call prin|')).toEqual([])
   })
   it('keeps out of the way', () => {
     for (const t of ['a|', 'mov r0, #12|', 'nop|', '.cpu cort|', '|']) expect(names(ARM_HELP, t), t).toEqual([])
@@ -91,7 +95,7 @@ describe('explanations', () => {
       const book = help.book('')
       for (const t of ['.', 'a', 'v', 'c']) for (const s of suggest(help, t, 1, 1, true)?.list ?? []) expect(book.lookup(s.entry!()!.link), s.name).toBeDefined()
     }
-    expect(ARM_HELP.book('').lookup('library')).toBeDefined()
+    for (const help of [ARM_HELP, A64_HELP, RV32_HELP]) expect(help.book('').lookup(help.library!)).toBeDefined()
   })
   it('splits lines', () => {
     expect(statementAt('a: mov r0, r1; nop', 5)).toEqual({ op: 'mov', from: 3, to: 6, operands: ' r0, r1' })

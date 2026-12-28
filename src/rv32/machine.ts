@@ -4,6 +4,7 @@ import { doubleBits, singleBits } from '../core/vfp'
 import { CAUSE, EXTERNAL, FS, MIE, MPIE, MPP, MPRV, SOFTWARE, TIMER, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isMachine, isReadOnly, permits, rulesOf, type Rule } from './csr'
 import { DYNAMIC, ROUNDING, box, calculate, formatDouble, formatSingle } from './float'
 import { decode, isShort, type Instr } from './isa'
+import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, LIBC_THREAD, libcAddress, libcImage, libcName } from './libc'
 import { PLIC, PLIC_SIZE, PLIC_START, explainSerial, isPending, passes, readPlic, writePlic, type Plic } from './plic'
 import { ARRIVED, PORT, UART, asks, decodeByte, readPort, sends, writePort, type Port } from './serial'
 
@@ -16,7 +17,9 @@ export const STACK_TOP = RAM_BASE + RAM_SIZE
 export const RETURN_ADDRESS = 0xfffffffc
 
 const HISTORY = 20000
-const RA = 1, SP = 2, A0 = 10, A1 = 11, A2 = 12, A7 = 17
+const RA = 1, SP = 2, TP = 4, A0 = 10, A1 = 11, A2 = 12, A7 = 17
+/** The hint pause, a fence without effect. The C library uses it while it waits for input. */
+const PAUSE = 0x0100000f
 /** These around an ebreak make it a semihosting call, by convention. */
 const SEMIHOST_BEFORE = 0x01f01013, SEMIHOST_AFTER = 0x40705013
 
@@ -77,7 +80,7 @@ export interface System {
 /** Floating point is on from the start, unlike on a real CPU. The timer interrupt waits from the start, as in QEMU: mtimecmp is 0. */
 const START: System = { user: false, mstatus: 1 << 13, mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [], port: PORT, plic: PLIC_START, reserved: -1 }
 
-export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; /** Whether it uses machine mode. */ privileged: boolean; code: Uint8Array; data: Uint8Array; entry: number }
+export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; /** Whether it uses machine mode. */ privileged: boolean; /** Calls the C library, which then gets loaded too. */ libc: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
 interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; system: System; writes: MemWrite[]; outLen: number }
 const NONE: MemWrite[] = []
@@ -114,8 +117,17 @@ export class Machine implements CoreMachine {
   /** The rounding mode in bits 5 to 7, and the exception flags below. */
   fcsr = 0
   pc = 0
-  readonly code = new Uint8Array(CODE_SIZE)
-  readonly ram = new Uint8Array(RAM_SIZE)
+  private readonly allCode = new Uint8Array(CODE_SIZE + LIBC_CODE_SIZE)
+  private readonly allRam = new Uint8Array(RAM_SIZE + LIBC_RAM_SIZE)
+  /** Both are longer if the C library is loaded. Its code follows the program, and its data is above the stack. */
+  code = this.allCode.subarray(0, CODE_SIZE)
+  ram = this.allRam.subarray(0, RAM_SIZE)
+  /** The addresses after them. */
+  private codeEnd = CODE_BASE + CODE_SIZE
+  private ramEnd = STACK_TOP
+  libc = false
+  /** The instruction that called the C library, and the function it called. */
+  libraryCall = { from: 0, to: 0 }
   codeLength = 0
   /** Whether it has the C extension. */
   compressed = false
@@ -142,8 +154,17 @@ export class Machine implements CoreMachine {
 
   get sp(): number { return this.r[SP] }
   get canUndo(): boolean { return this.depth > 0 }
+  /** What ra holds at the start. With the C library that is exit, as after the start code of a C program. */
+  get startReturn(): number { return this.libc ? libcAddress('exit')! : RETURN_ADDRESS }
+  /** Whether an address is in the code of the C library. */
+  inLibrary(address: number): boolean { return this.libc && address >= LIBC_CODE && address < this.codeEnd }
 
   load(image: Image): void {
+    this.libc = image.libc
+    this.code = this.allCode.subarray(0, CODE_SIZE + (image.libc ? LIBC_CODE_SIZE : 0))
+    this.ram = this.allRam.subarray(0, RAM_SIZE + (image.libc ? LIBC_RAM_SIZE : 0))
+    this.codeEnd = CODE_BASE + this.code.length
+    this.ramEnd = RAM_BASE + this.ram.length
     this.code.fill(0)
     this.code.set(image.code)
     this.codeLength = image.code.length
@@ -153,11 +174,17 @@ export class Machine implements CoreMachine {
     this.input = []
     this.ram.fill(0)
     this.ram.set(image.data)
+    if (image.libc) {
+      const { code, data } = libcImage()
+      this.code.set(code, LIBC_CODE - CODE_BASE)
+      this.ram.set(data, RAM_SIZE)
+    }
     this.cache = []
     this.r.fill(0)
     this.f.fill(0n)
     this.fcsr = 0
-    this.r[RA] = RETURN_ADDRESS
+    this.r[RA] = this.startReturn
+    if (image.libc) this.r[TP] = LIBC_THREAD
     this.r[SP] = STACK_TOP
     this.pc = image.entry
     this.output = ''
@@ -190,6 +217,7 @@ export class Machine implements CoreMachine {
       this.execute(i, pc)
       this.r[0] = 0
       undo.writes = this.lastWrites = this.writes
+      if (this.libc && this.inLibrary(this.next) && !this.inLibrary(pc)) this.libraryCall = { from: pc, to: this.next }
       this.commit(undo)
       const halt = this.stopped as StopReason | null
       // Only an interrupt can end this. The time until then has no effect, so it is skipped.
@@ -213,7 +241,7 @@ export class Machine implements CoreMachine {
         this.commit(undo)
         if (this.next !== pc) return true
       }
-      this.stopped = { kind: 'fault', message: `${e.trap && this.handles ? 'The trap handler causes the same exception again. Check mtvec. ' : ''}${e.message} (at 0x${hex(pc)})` }
+      this.stopped = { kind: 'fault', message: `${e.trap && this.handles ? 'The trap handler causes the same exception again. Check mtvec. ' : ''}${e.message} (at 0x${hex(pc)}${this.inLibrary(pc) ? `, in ${libcName(this.libraryCall.to) ?? 'the C library'}` : ''})` }
     }
     return this.stopped === null
   }
@@ -440,7 +468,7 @@ export class Machine implements CoreMachine {
       if (a >> 3 === MTIMECMP >> 3) { this.system = { ...s, compare: half(s.compare) }; return }
       if (a >> 3 === MTIME >> 3) { const now = this.time; this.system = { ...s, time: (s.time + half(now) - now - 1n) & M64 }; return }
       if (a === FINISHER) {
-        const code = (v & 0xffff) === 0x5555 ? 0 : (v & 0xffff) === 0x3333 ? v >>> 16 : null
+        const code = (v & 0xffff) === 0x5555 ? 0 : (v & 0xffff) === 0x3333 ? v >> 16 : null
         if (code !== null) { this.stopped = { kind: 'exit', message: code ? `Program exited with code ${code}.` : 'Program exited.' }; return }
         throw new Fault(`0x${hex(v)} does not end the program. Store 0x5555, or 0x3333 with a code in the upper half`)
       }
@@ -498,8 +526,8 @@ export class Machine implements CoreMachine {
 
   peek(address: number): number | null {
     const a = address >>> 0
-    if (a >= RAM_BASE && a < STACK_TOP) return this.ram[a - RAM_BASE]
-    if (a >= CODE_BASE && a < CODE_BASE + CODE_SIZE) return this.code[a - CODE_BASE]
+    if (a >= RAM_BASE && a < this.ramEnd) return this.ram[a - RAM_BASE]
+    if (a >= CODE_BASE && a < this.codeEnd) return this.code[a - CODE_BASE]
     return null
   }
 
@@ -525,8 +553,8 @@ export class Machine implements CoreMachine {
     this.aligned(address, size, 'Store')
     this.protect(address, size, WRITE)
     if (this.isDevice(address)) { this.writeDevice(address, size, value); return }
-    if (address < RAM_BASE || address + size > STACK_TOP) {
-      const code = address >= CODE_BASE && address < CODE_BASE + CODE_SIZE
+    if (address < RAM_BASE || address + size > this.ramEnd) {
+      const code = address >= CODE_BASE && address < this.codeEnd
       throw new Fault(`Store access fault: ${code ? `0x${hex(address)} is in the program, which is read-only` : `nothing is mapped at 0x${hex(address)}`}`, { cause: CAUSE.store, value: address })
     }
     const { reserved } = this.system
@@ -538,7 +566,7 @@ export class Machine implements CoreMachine {
 
   /** Stores any number of bytes for a service. */
   private writeBytes(address: number, bytes: number[]): void {
-    if (address < RAM_BASE || address + bytes.length > STACK_TOP) throw new Fault(`Store access fault: the ${bytes.length} bytes at 0x${hex(address)} are not all in RAM`, { cause: CAUSE.store, value: address })
+    if (address < RAM_BASE || address + bytes.length > this.ramEnd) throw new Fault(`Store access fault: the ${bytes.length} bytes at 0x${hex(address)} are not all in RAM`, { cause: CAUSE.store, value: address })
     for (let k = 0; k < bytes.length; k++) this.protect(address + k, 1, WRITE)
     const { reserved } = this.system
     if (reserved >= 0 && address < reserved + 4 && address + bytes.length > reserved) this.system = { ...this.system, reserved: -1 }
@@ -553,7 +581,7 @@ export class Machine implements CoreMachine {
     this.protect(address, 4, WRITE)
     if (!this.checkRules(address, 4, READ)) throw new Fault(`Store access fault: an atomic instruction also loads, which the memory protection does not allow at 0x${hex(address)}`, { cause: CAUSE.store, value: address })
     if (this.isDevice(address)) throw new Fault(`Store access fault: 0x${hex(address)} belongs to a device, and atomic instructions work only in memory`, { cause: CAUSE.store, value: address })
-    if (address < RAM_BASE || address >= STACK_TOP) this.write(address, 4, 0)
+    if (address < RAM_BASE || address >= this.ramEnd) this.write(address, 4, 0)
     return this.word(address)
   }
   /** lr.w, sc.w, and the instructions that load, calculate and store in one step. */
@@ -595,7 +623,7 @@ export class Machine implements CoreMachine {
   private instruction(pc: number): Instr {
     const o = pc - CODE_BASE
     const cached = this.cache[o >>> 1]
-    if (cached && o >= 0 && o < CODE_SIZE) return cached
+    if (cached && o >= 0 && o < this.code.length) return cached
     if (o >= this.codeLength && o < CODE_SIZE) throw new Fault('Execution ran past the end of the program. End with an exit ecall (a7 = 10), or return with ret')
     // Data can be executed, but it can also change, so only code is cached.
     let raw = 0
@@ -607,7 +635,7 @@ export class Machine implements CoreMachine {
       raw = (raw << 8) | b
     }
     const i: Instr = size === 4 && isShort(raw) ? { op: 'illegal', format: 'illegal', rd: 0, rs1: 0, rs2: 0, imm: 0, raw: raw >>> 0, size } : decode(raw)
-    if (o >= 0 && o < CODE_SIZE) this.cache[o >>> 1] = i
+    if (o >= 0 && o < this.code.length) this.cache[o >>> 1] = i
     return i
   }
 
@@ -709,7 +737,9 @@ export class Machine implements CoreMachine {
       case 'bexti': r[rd] = (a >>> imm) & 1; return
       case 'czero.eqz': r[rd] = b ? a : 0; return
       case 'czero.nez': r[rd] = b ? 0 : a; return
-      case 'fence': return
+      case 'fence':
+        if (i.raw === PAUSE && !this.unread && this.inLibrary(pc) && this.idle(false) !== 'ready') throw new NeedsInput()
+        return
       case 'lr.w': case 'sc.w': case 'amoswap.w': case 'amoadd.w': case 'amoxor.w': case 'amoand.w': case 'amoor.w': case 'amomin.w': case 'amomax.w': case 'amominu.w': case 'amomaxu.w': this.atomic(i); return
       case 'flw': this.checkFloat(i); this.f[rd] = box(this.read((a + imm) >>> 0, 4)); this.markFloat(); return
       case 'fsw': this.checkFloat(i); this.write((a + imm) >>> 0, 4, Number(this.f[i.rs2] & 0xffffffffn)); return

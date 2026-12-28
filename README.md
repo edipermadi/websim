@@ -36,7 +36,7 @@ Every reference can also decode machine code: enter hex, at `#decode` or in the 
 - On ARM, Cortex-M exceptions: vector table, SysTick, NVIC, priorities, fault handlers and both stacks
 - On RV32, machine and user mode: trap handlers, memory protection, the timer and software interrupts of QEMU's `virt` board
 - Registers and memory can be edited while a program is paused, and step back undoes that too
-- On ARM v7 and v8, `printf`, `memcpy` and other functions of newlib, a serial port, and a download that runs the same program in QEMU
+- `printf`, `memcpy` and other functions of a C library (newlib on ARM v7 and v8, picolibc on RV32), a serial port, and a download that runs the same program in QEMU
 - Editor help from the references: suggestions while typing (Tab accepts), and explanations under the mouse, with the current value of registers and labels
 - On ARM v7, a cookbook of 15 small tasks, each solved in pure Thumb-2 and in pure ARM code
 - On ARM v8, a cookbook of 22 small tasks with text, arrays, numbers and data structures; six of them are also solved with NEON, to compare the number of instructions
@@ -221,6 +221,12 @@ What is typed below the output arrives at the serial port, for the program and f
 
 `wfi` skips ahead to the next timer interrupt, or waits for input. `src/rv32/csr.ts` has the registers and the rules of the memory protection. `tests/qemu-rv32-machine.test.ts` compares random kernels with QEMU; set `SEEDS` to run more of them. The simulator follows the specification where QEMU does not: `mret` to user mode without any memory protection succeeds, and the first instruction there fails. The PLIC asks again after completion if bytes are left, a claim ignores the threshold, only enabled sources can be completed, and of several interrupts the external one comes first, then software, then the timer.
 
+### C library and QEMU for RV32
+
+A program can call `printf`, `scanf`, `malloc`, `qsort` and other functions with `call`, as on ARM. The library is picolibc, which comes from newlib and which Debian has for RISC-V. `tests/generate-libc-rv32.mjs` links it into `src/rv32/libc/image.ts`; only making that file again needs `gcc-riscv64-unknown-elf` and `picolibc-riscv64-unknown-elf`. It is built for RV32IMFD, without compressed instructions, and doubles are passed in floating-point registers.
+
+The **QEMU** button downloads the program as a project for the `virt` board (from `src/rv32/qemu`). `make run` needs only `make`, `binutils-riscv64-unknown-elf` and `qemu-system-riscv32`, and no C compiler. Machine mode has no address translation and the RAM of the board begins at `0x80000000`, so there everything is `0x80000000` higher than in the simulator. The image lists the words that contain an address, and the project gets a library with those changed. Programs that write addresses of their own code or data as numbers do not work there. The start code answers the same `ecall` services, until the program sets `mtvec`. The notices of picolibc are in the project.
+
 ## Development
 
 ```sh
@@ -255,7 +261,7 @@ The ARM core in `src/core` has no DOM or Vue dependency. `source.ts`, `expr.ts` 
 
 - Encodings are compared byte for byte with GNU `as` output stored in `tests/fixtures`. Regenerate it with `node tests/generate-encodings.mjs` (needs `arm-none-eabi` binutils), `node tests/generate-encodings-a64.mjs` and `node tests/generate-encodings-a64-simd.mjs` (need `aarch64-linux-gnu` binutils) and `node tests/generate-encodings-rv32.mjs` (needs `riscv64-unknown-elf` binutils). For A64, the disassembly is also compared with `objdump`.
 - Execution is compared with QEMU's Cortex-M3, M4, M7 and A15 on thousands of random instructions, and exceptions on random programs that mix interrupts, priorities, faults and stacks. For A64, this includes EL1, the timers and the interrupt controller. A64 (on a Cortex-A53, and on a Cortex-A76 for later extensions) and RV32IM are compared in the same way. These tests are skipped when `qemu-system-arm`, `qemu-system-aarch64` or `qemu-system-riscv32` is not installed.
-- The C library examples and most other ARM examples are built with GCC, run in QEMU and compared with the simulator, output and exit code. This needs `gcc-arm-none-eabi` and newlib.
+- The C library examples and most other ARM examples are built with GCC, run in QEMU and compared with the simulator, output and exit code. This needs `gcc-arm-none-eabi` and newlib. For A64 and RV32, the downloaded projects are built and run for every example.
 
 ## Deployment
 

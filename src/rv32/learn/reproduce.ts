@@ -26,7 +26,7 @@ export const stackSpace = (words: number) => (4 * words + 15) & ~15
 export const IN_REGISTERS = 8
 
 /** Only offer a program that the simulator can run. A learner's own `_start`, for example, gets in the way. */
-const usable = (source: string) => (assemble(source).program ? source : undefined)
+const usable = (source: string) => (assemble(source, undefined, false).program ? source : undefined)
 const MARKER = '# ---- Added to step through a failed check. It starts at _start. ----'
 
 /** The learner's program, started with the call of one case. Their code comes first, so that it keeps its line numbers. */
