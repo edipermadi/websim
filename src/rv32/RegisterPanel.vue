@@ -8,11 +8,12 @@ import FloatRegisters from './FloatRegisters.vue'
 import { REGISTERS } from './isa'
 import type { Machine } from './machine'
 import SystemRegisters from './SystemRegisters.vue'
+import VectorRegisters from './VectorRegisters.vue'
 
 const emit = defineEmits<{ inspect: [address: number] }>()
 const { machine, tick, previous } = useSimulator<Machine>()
 
-const chosen = ref<'integer' | 'floats' | 'system'>('integer')
+const chosen = ref<'integer' | 'floats' | 'vectors' | 'system'>('integer')
 // Only a program that uses machine or supervisor mode has something to see in the last one.
 const view = computed(() => { void tick.value; return chosen.value === 'system' && !machine.privileged ? 'integer' : chosen.value })
 const mode = computed(() => { void tick.value; return !machine.privileged ? '' : `, ${modeName(machine.system.mode)} mode` })
@@ -28,10 +29,12 @@ const pc = computed(() => { void tick.value; return machine.pc })
     <div class="reg-switch">
       <button type="button" :aria-pressed="view === 'integer'" @click="chosen = 'integer'">Integer</button>
       <button type="button" :aria-pressed="view === 'floats'" @click="chosen = 'floats'">Floating point</button>
+      <button type="button" :aria-pressed="view === 'vectors'" @click="chosen = 'vectors'">Vectors</button>
       <button v-if="mode" type="button" :aria-pressed="view === 'system'" @click="chosen = 'system'">System</button>
       <span class="state">RV32{{ mode }}</span>
     </div>
     <FloatRegisters v-if="view === 'floats'" />
+    <VectorRegisters v-else-if="view === 'vectors'" />
     <SystemRegisters v-else-if="view === 'system'" @inspect="emit('inspect', $event)" />
     <template v-else>
     <div class="regs all32">

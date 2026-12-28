@@ -11,8 +11,8 @@
 __boot:
         la      t0, trap
         csrw    mtvec, t0               # where traps go, until the program has a handler of its own
-        li      t0, 0x2000
-        csrs    mstatus, t0             # floating point on
+        li      t0, 0x2200
+        csrs    mstatus, t0             # floating point and vectors on
         li      t0, 0x80010000 >> 2     # protect: the code of the program and of the library is read-only
         csrw    pmpaddr0, t0
         li      t0, 0x80040000 >> 2

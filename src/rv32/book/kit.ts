@@ -8,16 +8,18 @@ import { EXCEPTIONS, ROUNDING, formatRegister } from '../float'
 import { FLOATS, REGISTERS, decode, disassemble, fieldsOf, floatNumber, isShort, nameOf, regNumber, registerOf, typeOf, type Format, type Instr } from '../isa'
 import { Machine, typist } from '../machine'
 import { describeOp } from '../reference'
+import { elementsOf } from '../vector'
+import { VECTORS, VECTOR_ISA, formatType, vectorNumber } from '../vector-isa'
 import { EXPANSIONS } from './articles'
 
 /** The fields that the operands of an instruction go to, in the order of the syntax. */
 const OPERANDS: Record<Format, string[]> = {
   R: ['rd', 'rs1', 'rs2'], I: ['rd', 'rs1', 'imm'], shift: ['rd', 'rs1', 'imm'], load: ['rd', 'imm', 'rs1'], S: ['rs2', 'imm', 'rs1'],
   B: ['rs1', 'rs2', 'imm'], U: ['rd', 'imm'], J: ['rd', 'imm'], fence: ['pred', 'succ'], system: [], unary: ['rd', 'rs1'],
-  round: ['rd', 'rs1', 'rs2', 'rm'], roundUnary: ['rd', 'rs1', 'rm'], R4: ['rd', 'rs1', 'rs2', 'rs3', 'rm'], csr: ['rd', 'csr', 'rs1'], csrImm: ['rd', 'csr', 'uimm'], amo: ['rd', 'rs2', 'rs1'], reserve: ['rd', 'rs1'], sfence: ['rs1', 'rs2'],
+  round: ['rd', 'rs1', 'rs2', 'rm'], roundUnary: ['rd', 'rs1', 'rm'], R4: ['rd', 'rs1', 'rs2', 'rs3', 'rm'], csr: ['rd', 'csr', 'rs1'], csrImm: ['rd', 'csr', 'uimm'], amo: ['rd', 'rs2', 'rs1'], reserve: ['rd', 'rs1'], sfence: ['rs1', 'rs2'], vector: [],
 }
 
-const isRegister = (name: string) => regNumber(name) >= 0 || floatNumber(name) >= 0
+const isRegister = (name: string) => regNumber(name) >= 0 || floatNumber(name) >= 0 || vectorNumber(name) >= 0
 
 /** The bit fields of an instruction. Operands that the pattern gives as a register or number are fixed, and so are opcodes. */
 export function draw(pattern: string, raw: number): { type: string; fields: BitField[] } {
@@ -34,10 +36,15 @@ export function draw(pattern: string, raw: number): { type: string; fields: BitF
     return { type: typeOf(i), fields }
   }
   if (i.format === 'illegal' || nameOf(i) !== op) throw new Error(`${pattern} does not describe 0x${hex(raw)}`)
-  const slots = i.op === 'jalr' ? OPERANDS.load : OPERANDS[i.format]
+  const slots = i.op === 'jalr' ? OPERANDS.load : i.format === 'vector' ? VECTOR_ISA.get(op)!.operands.map((o) => o.replace(/[()]/g, '')) : OPERANDS[i.format]
   // Both operands of sfence.vma may be left out.
   if (given.length !== slots.length && i.format !== 'sfence') throw new Error(`${pattern} should have ${slots.length} operands`)
-  const fields = fieldsOf(i).map(({ name, bits }): BitField => {
+  const fields = fieldsOf(i).map(({ name, bits }, k): BitField => {
+    if (i.format === 'vector') {
+      const at = VECTOR_ISA.get(op)!.parts[k].value === undefined ? slots.indexOf(name) : -1, operand = given[at]
+      const fixed = at < 0 || isRegister(operand) || /^-?\d/.test(operand)
+      return fixed ? { text: bits, width: bits.length, fixed, name: '', role: name } : { text: /^[rv]s?[d123]$/.test(name) ? operand : name, width: bits.length, fixed, name: /^[rv]s?[d123]$/.test(name) ? operand : name }
+    }
     // Set by an ending of the name, which the syntax leaves out.
     if (name === 'aq' || name === 'rl') return { text: name, width: 1, fixed: false, name }
     const operand = given[slots.indexOf(/^(imm|shamt)/.test(name) ? 'imm' : name)]
@@ -84,6 +91,7 @@ export function runExample(source: string, input = ''): Outcome {
     // Registers the example names are listed even if they are zero, but not the number of a service.
     .filter(([name], k) => k && !(name === 'a7' && /\becall\b/.test(code)) && (m.r[k] !== before[k] || (!/^(ra|sp)$/.test(name) && new RegExp(`\\b${name}\\b`).test(code))))
   FLOATS.forEach((name, k) => { if (m.f[k] || mentioned(name, code)) registers.push([name, formatRegister(m.f[k])]) })
+  VECTORS.forEach((name, k) => { const list = elementsOf(m.v, k, m.settings.vtype); if (list.some(Boolean) || mentioned(name, code)) registers.push([name, list.join(' ')]) })
   const raised = EXCEPTIONS.filter((_, k) => m.fcsr & (16 >> k)).map(([name]) => name)
   if (raised.length) registers.push(['fflags', raised.join(', ')])
   return { registers, flags: '', output: m.output, message: m.stopped?.message ?? 'It is still running.', ok: m.stopped?.kind === 'exit' }
@@ -106,7 +114,7 @@ function decodeCode(units: number[]): Decoded[] {
       code: hex(raw, 2 * i.size), text: known ? `${mnemonic} ${operands}`.trim() : 'unknown', known, form: i.format === 'illegal' ? '' : typeOf(i),
       about: unimp ? 'Always illegal, to stop a program where it should never get' : known ? describeOp(nameOf(i)) : wrong ? 'Not one instruction. The lowest two bits are not 11, so the last four digits are a 16-bit compressed instruction, or the bytes are in another order' : raw === 0 ? 'Zeros are illegal on purpose, to stop a program that runs into empty memory' : describeOp(''),
       article: known ? mnemonic : null, rows: [row], tops: [8 * i.size - 1],
-      fields: row.filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: /^r[ds]/.test(f.name) ? registerOf(i, f.name.split('/')[0], f.value + (f.bits.length === 3 ? 8 : 0)) : f.name === 'rm' ? ROUNDING[f.value] ?? 'the mode in frm' : f.name === 'csr' ? Object.keys(CSRS).find((k) => CSRS[k] === f.value) ?? '' : '' })),
+      fields: row.filter((f) => f.name).map((f) => ({ name: f.name, bits: f.bits, value: f.value, meaning: f.name === 'vm' ? (f.value ? 'all elements' : 'those whose bit in v0 is 1') : f.name.startsWith('vtypei') ? formatType(f.value) : /^(r[ds]|v[ds]\d?$)/.test(f.name) ? registerOf(i, f.name.split('/')[0], f.value + (f.bits.length === 3 ? 8 : 0)) : f.name === 'rm' ? ROUNDING[f.value] ?? 'the mode in frm' : f.name === 'csr' ? Object.keys(CSRS).find((k) => CSRS[k] === f.value) ?? '' : '' })),
     }
   })
 }

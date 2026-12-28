@@ -34,7 +34,7 @@ function rows(p: Program): Row[] {
 
 export const RV32: Arch<Machine, Program> = {
   title: 'RV32 simulator',
-  subtitle: 'RV32GC, Zfh, Zb, Zcb, Zicond, supervisor mode',
+  subtitle: 'RV32GC, V, Zfh, Zb, Zicond, supervisor mode',
   storageKey: 'websim.rv32.source',
   course: RV32_KEY,
   examples,
@@ -49,7 +49,7 @@ export const RV32: Arch<Machine, Program> = {
   machine,
   assemble,
   load: (p) => machine.load(p),
-  snapshot: () => [Uint32Array.from([...machine.r, ...machine.systemValues().map(([, v]) => v)]), new Uint32Array(machine.f.slice().buffer)],
+  snapshot: () => [Uint32Array.from([...machine.r, ...machine.systemValues().map(([, v]) => v)]), Uint32Array.from([...new Uint32Array(machine.f.buffer), ...new Uint32Array(machine.v.buffer)])],
   rows,
   callReturn() {
     const i = machine.instructionAt(machine.place)

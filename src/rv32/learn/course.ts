@@ -12,8 +12,9 @@ import { INTERMEDIATE } from './intermediate'
 import { KERNEL } from './kernel'
 import { RV32_KEY } from './key'
 import { restore } from './reproduce'
+import { VECTORS } from './vectors'
 import { VIRTUAL } from './virtual'
 
 /** The levels come in this order, so that beginners can leave out the rest. Every program and solution is run by the tests. */
-export const UNITS: Unit[] = [...BEGINNER, ...INTERMEDIATE, FLOATS, ...ADVANCED.filter((u) => u.level), KERNEL, VIRTUAL, EXTENSIONS, ...ADVANCED.filter((u) => !u.level)]
+export const UNITS: Unit[] = [...BEGINNER, ...INTERMEDIATE, FLOATS, ...ADVANCED.filter((u) => u.level), KERNEL, VIRTUAL, EXTENSIONS, VECTORS, ...ADVANCED.filter((u) => !u.level)]
 export const RV32_COURSE = createCourse({ title: 'Learn RISC-V assembly', simulator: 'RV32 simulator', key: RV32_KEY, units: UNITS, language: riscv, help: RV32_COURSE_HELP, book: () => RV32_BOOK, check, restore })

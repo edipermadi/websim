@@ -18,6 +18,8 @@ import { layout } from '../src/rv32/learn/frame'
 import { RV32_KEY } from '../src/rv32/learn/key'
 import { junk, restore } from '../src/rv32/learn/reproduce'
 import { Machine, typist } from '../src/rv32/machine'
+import { elementsOf } from '../src/rv32/vector'
+import { vectorNumber } from '../src/rv32/vector-isa'
 import type { Block } from '../src/thumb2/types'
 
 const { lessons: LESSONS, exercises: EXERCISES, progress, receive, received } = RV32_COURSE
@@ -75,7 +77,7 @@ describe('RV32 course', () => {
       for (const source of [...programs(l).map((b) => b.code), ...l.exercises.map((x) => x.solution)]) for (const line of source.split('\n')) { const w = /^\s+([a-z][\w.]*)/.exec(line); if (w) { used.add(RV32_BOOK.lookup(w[1])?.id ?? ''); named.add(w[1]) } }
       for (const t of blocksOf(l).flatMap(strings)) for (const x of t.matchAll(/`([^`]*)`|\[\[([^\]]*)\]\]/g)) for (const w of (x[1] ?? x[2]).match(/[a-z][a-z0-9.]*/g) ?? []) named.add(w)
     }
-    const taught = RV32_BOOK.articles.filter((x) => !/^(Z|A |C |F |D )|\(/.test(x.since ?? ''))
+    const taught = RV32_BOOK.articles.filter((x) => !/^(Z|A |C |F |D |V )|\(/.test(x.since ?? ''))
     // The extensions: every article is named, and all but some of the compressed instructions, which the assembler chooses, and rare ones are used.
     const added = RV32_BOOK.articles.filter((x) => !taught.includes(x))
     expect(added.filter((x) => !x.names.some((n) => named.has(n)) && !x.id.startsWith('c.')).map((x) => x.id)).toEqual([])
@@ -93,13 +95,15 @@ describe('RV32 course', () => {
     }
     for (const { code: source, input } of [...programs(l), ...l.exercises.map((x) => ({ code: x.solution, input: x.trials?.[0].input }))]) {
       const lines = source.split('\n')
-      const claims = lines.map((t) => /^[^#]*\S *# (f?[ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+(?:\.\d+)?))$/.exec(t))
+      const claims = lines.map((t) => /^[^#]*\S *# (?:(f?[ast]\d+) = (-?(?:0x[\da-f]+|0b[01]+|\d+(?:\.\d+)?))|(v\d+) = (-?\d+(?: -?\d+)*))$/.exec(t))
       if (!claims.some(Boolean)) continue
       const seen = new Set<number>()
       run(source, (line) => {
         const c = claims[line - 1]
         if (!c || seen.has(line)) return
         seen.add(line)
+        // The first elements of a vector.
+        if (c[3]) { expect(elementsOf(m.v, vectorNumber(c[3]), m.settings.vtype).slice(0, c[4].split(' ').length).join(' '), lines[line - 1].trim()).toBe(c[4]); return }
         const v = c[2].startsWith('-') ? -c[2].slice(1) : +c[2]
         const f = m.f[floatNumber(c[1])]
         if (f !== undefined) expect(toNumber(f), lines[line - 1].trim()).toBe({ half: halfValue(Number(halfBits(v))), single: Math.fround(v), double: v }[precisionOf(f)])

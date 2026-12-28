@@ -19,6 +19,26 @@ const MANDELBROT = [
   '',
 ].join('\n')
 
+const BALL = [
+  '                    .                   ',
+  '             ..:::::::::::..            ',
+  '          ..::--=========--::..         ',
+  '        .::--==+++++++++++==--::.       ',
+  '       .:--=+++*****#*****+++=--:.      ',
+  '      .:-==++**###########**++==-:.     ',
+  '     .:-==++**##%%%%%%%%%##**++==-:.    ',
+  '     .:-=++**##%%%%%%%%%%%##**++=-:.    ',
+  '    ..:-=++*###%%%%%@%%%%%###*++=-:..   ',
+  '     .:-=++**##%%%%%%%%%%%##**++=-:.    ',
+  '     .:-==++**##%%%%%%%%%##**++==-:.    ',
+  '      .:-==++**###########**++==-:.     ',
+  '       .:--=+++*****#*****+++=--:.      ',
+  '        .::--==+++++++++++==--::.       ',
+  '          ..::--=========--::..         ',
+  '             ..:::::::::::..            ',
+  '',
+].join('\n')
+
 const list: Example[] = [
   {
     id: 'hello', title: 'Hello, world', output: 'Hello, RISC-V!\n',
@@ -749,6 +769,70 @@ top:    .float  -1.2
 step_x: .float  0.06
 step_y: .float  0.2
 four:   .float  4
+`,
+  },
+  {
+    id: 'vectors', title: 'V: a ball in light', output: BALL,
+    source: String.raw`# Draws a ball, one row at a time. Each instruction for vectors works on up to 16 pixels.
+# The same loop would do 32 pixels per round on a CPU with registers of 256 bits.
+# Click Vectors above the registers to watch.
+
+        .equ    WIDTH, 40
+        .equ    HEIGHT, 16
+
+        .globl  _start
+_start:
+        li      s0, 0                   # row
+row:
+        la      a0, line
+        mv      a1, s0
+        call    draw_row
+        li      a7, 4
+        la      a0, line
+        ecall
+        addi    s0, s0, 1
+        li      t0, HEIGHT
+        blt     s0, t0, row
+
+        li      a7, 10
+        ecall
+
+# Writes the characters of row a1 to a0.
+#   brightness = 288 - (x - 20)^2 - (2 * row - 16)^2, but at least 0
+#   character  = shades[brightness / 32]
+draw_row:
+        slli    a1, a1, 1               # a row is twice as high as a column is wide
+        addi    a1, a1, -16
+        mul     a1, a1, a1
+        li      t0, 288
+        sub     a1, t0, a1              # what is left for the columns
+        la      a2, shades
+        li      a3, WIDTH               # pixels left
+        li      a4, -20                 # the first column of this round
+1:
+        vsetvli t0, a3, e16, m2, ta, ma # t0 = pixels in this round
+        vid.v   v2
+        vadd.vx v2, v2, a4              # x - 20
+        vmul.vv v2, v2, v2
+        vrsub.vx v2, v2, a1
+        vmax.vx v2, v2, zero
+        vsrl.vi v2, v2, 5
+        # Look up all characters at once. They are bytes, and their places are halfwords.
+        vsetvli zero, t0, e8, m1, ta, ma
+        vluxei16.v v1, (a2), v2
+        vse8.v  v1, (a0)
+        add     a0, a0, t0
+        add     a4, a4, t0
+        sub     a3, a3, t0
+        bnez    a3, 1b
+        ret
+
+        .section .rodata
+shades: .ascii  " .:-=+*#%@"
+
+        .data
+line:   .space  WIDTH
+        .asciz  "\n"
 `,
   },
   {

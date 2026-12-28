@@ -91,6 +91,27 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     csrrw: 'Read the register and write rs1 to it', csrrs: 'Read the register and set the bits that are 1 in rs1', csrrc: 'Read the register and clear the bits that are 1 in rs1',
     csrrwi: 'Read the register and write a constant to it', csrrsi: 'Read the register and set the bits of a constant', csrrci: 'Read the register and clear the bits of a constant',
   } },
+  { title: 'Vectors (V): settings and memory', entries: {
+    vsetvli: 'Choose the type of the elements, and how many the next instructions work on', vsetivli: 'The same, with a constant for the number of elements', vsetvl: 'The same, with the type in a register',
+    'vle8.v, vle16.v, vle32.v, vle64.v': 'Load elements that follow each other', 'vse8.v, vse16.v, vse32.v, vse64.v': 'Store elements one after the other',
+    'vlse8.v, vlse16.v, vlse32.v, vlse64.v': 'Load elements that are rs2 bytes apart', 'vsse8.v, vsse16.v, vsse32.v, vsse64.v': 'Store elements rs2 bytes apart',
+    'vluxei8.v, vluxei16.v, vluxei32.v, vluxei64.v': 'Load elements from the offsets in a vector', 'vloxei8.v, vloxei16.v, vloxei32.v, vloxei64.v': 'Load elements from the offsets in a vector, in order',
+    'vsuxei8.v, vsuxei16.v, vsuxei32.v, vsuxei64.v': 'Store elements to the offsets in a vector', 'vsoxei8.v, vsoxei16.v, vsoxei32.v, vsoxei64.v': 'Store elements to the offsets in a vector, in order',
+    'vle8ff.v, vle16ff.v, vle32ff.v, vle64ff.v': 'Load elements up to the first that cannot be loaded, and set vl to their number', 'vlm.v': 'Load a mask', 'vsm.v': 'Store a mask',
+    ...Object.fromEntries([1, 2, 4, 8].map((n) => [[8, 16, 32, 64].map((bits) => `vl${n}re${bits}.v`).join(', '), `Load ${n === 1 ? 'a whole register' : `${n} whole registers`}, whatever vl is`])),
+    ...Object.fromEntries([1, 2, 4, 8].map((n) => [`vs${n}r.v`, `Store ${n === 1 ? 'a whole register' : `${n} whole registers`}, whatever vl is`])),
+  } },
+  { title: 'Vectors (V): integers', entries: {
+    'vadd.vv, vadd.vx, vadd.vi': 'Add', 'vsub.vv, vsub.vx': 'Subtract', 'vrsub.vx, vrsub.vi': 'Subtract the vector from a number',
+    'vand.vv, vand.vx, vand.vi': 'Bitwise AND', 'vor.vv, vor.vx, vor.vi': 'Bitwise OR', 'vxor.vv, vxor.vx, vxor.vi': 'Bitwise exclusive OR',
+    'vsll.vv, vsll.vx, vsll.vi': 'Shift left', 'vsrl.vv, vsrl.vx, vsrl.vi': 'Shift right, filling with zeros', 'vsra.vv, vsra.vx, vsra.vi': 'Shift right, copying the sign',
+    'vmin.vv, vmin.vx': 'Smaller of two signed numbers', 'vminu.vv, vminu.vx': 'Smaller of two unsigned numbers', 'vmax.vv, vmax.vx': 'Larger of two signed numbers', 'vmaxu.vv, vmaxu.vx': 'Larger of two unsigned numbers',
+    'vmul.vv, vmul.vx': 'Multiply, and keep the lower half', 'vmulh.vv, vmulh.vx': 'Upper half of a signed product', 'vmulhu.vv, vmulhu.vx': 'Upper half of an unsigned product', 'vmulhsu.vv, vmulhsu.vx': 'Upper half of signed vs2 times unsigned',
+    'vdiv.vv, vdiv.vx': 'Divide signed numbers', 'vdivu.vv, vdivu.vx': 'Divide unsigned numbers', 'vrem.vv, vrem.vx': 'Remainder of a signed division', 'vremu.vv, vremu.vx': 'Remainder of an unsigned division',
+    'vmacc.vv, vmacc.vx': 'Multiply, and add to vd', 'vnmsac.vv, vnmsac.vx': 'Multiply, and subtract from vd', 'vmadd.vv, vmadd.vx': 'Multiply vd, and add vs2', 'vnmsub.vv, vnmsub.vx': 'Multiply vd, and subtract from vs2',
+    'vzext.vf2, vzext.vf4, vzext.vf8': 'Widen elements, filling with zeros', 'vsext.vf2, vsext.vf4, vsext.vf8': 'Widen elements, copying the sign', 'vid.v': 'Give each element its number: 0, 1, 2 and so on',
+    'vmv.v.v': 'Copy a vector', 'vmv.v.x, vmv.v.i': 'Put the same number into all elements', 'vmv.x.s': 'Copy element 0 to an integer register', 'vmv.s.x': 'Copy an integer register to element 0', 'vmv1r.v, vmv2r.v, vmv4r.v, vmv8r.v': 'Copy whole registers, whatever vl is',
+  } },
   { title: 'Compressed (C)', entries: {
     'c.li': 'Load a constant from -32 to 31', 'c.lui': 'Put a constant in bits 12 to 17 and extend its sign', 'c.mv': 'Copy a register',
     'c.addi': 'Add a constant, -32 to 31', 'c.nop': 'Do nothing', 'c.addi16sp': 'Move the stack pointer by a multiple of 16', 'c.addi4spn': 'Calculate an address on the stack',
@@ -122,8 +143,9 @@ export const GROUPS: { title: string; entries: Record<string, string> }[] = [
     'j label': 'Jump: jal zero', 'jr rs': 'Jump to an address: jalr zero', 'call label': 'Call a function: jal ra', 'ret': 'Return: jalr zero, 0(ra)', 'tail label': 'Jump to a function that returns to your caller',
     'beqz, bnez': 'Compare with zero and branch; also blez, bgez, bltz, bgtz', 'bgt, ble': 'blt and bge with the registers swapped; also bgtu, bleu', 'lw rd, label': 'Load from a label: auipc and lw', 'sw rs, label, t0': 'Store to a label, using t0 for the address',
     'fmv.s, fneg.s, fabs.s': 'Copy a floating-point number, change its sign, or remove it; also with .d and .h', 'fgt.s, fge.s': 'flt.s and fle.s with the registers swapped; also with .d and .h', 'csrr, csrw': 'Read or write a control and status register; also csrs, csrc', 'frflags, fsflags': 'Read or write the exception flags; also frrm, fsrm, frcsr, fscsr', 'rdcycle, rdtime': 'Read a counter; also rdinstret, and with h at the end the upper half',
+    'vneg.v, vnot.v': 'Negate or invert all elements: vrsub.vx with zero, vxor.vi with -1', 'vl1r.v': 'Load a whole register: vl1re8.v; also vl2r.v, vl4r.v, vl8r.v',
     'sext.b, zext.b': 'Extend a byte to 32 bits, signed or unsigned; also sext.h, zext.h',
   } },
 ]
-const ALL = new Map(GROUPS.flatMap((g) => Object.entries(g.entries)))
+const ALL = new Map(GROUPS.flatMap((g) => Object.entries(g.entries)).flatMap(([names, text]) => [[names, text] as const, ...(names.startsWith('v') ? names.split(', ').map((op) => [op, text] as const) : [])]))
 export const describeOp = (op: string): string => ALL.get(op) ?? 'Not an instruction that the simulator knows'

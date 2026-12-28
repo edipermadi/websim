@@ -1,4 +1,4 @@
-// Regenerates fixtures/encodings-rv32.json, encodings-rv32-a.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json, encodings-rv32-d.json, encodings-rv32-h.json, encodings-rv32-zcb.json and encodings-rv32-s.json: [source, hex bytes from GNU as + ld], or the error from as.
+// Regenerates fixtures/encodings-rv32.json, encodings-rv32-a.json, encodings-rv32-bits.json, encodings-rv32-c.json, encodings-rv32-f.json, encodings-rv32-d.json, encodings-rv32-h.json, encodings-rv32-zcb.json, encodings-rv32-s.json and encodings-rv32-v.json: [source, hex bytes from GNU as + ld], or the error from as.
 // Needs riscv64-unknown-elf binutils. Usage: node tests/generate-encodings-rv32.mjs [file ...]
 import { execFile } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -159,4 +159,19 @@ await generate('encodings-rv32-zcb.json', later, 'rv32imc_zbb_zcb')
 const supervisor = ['sret', 'mret', 'wfi', 'sret a0', 'sfence.vma', 'sfence.vma a0', 'sfence.vma zero, a1', 'sfence.vma a0, a1', 'sfence.vma t6, x31', 'sfence.vma a0, a1, a2', 'sfence.vma 5', 'sfence.vma a0, 5', 'sfence.vma fa0', '.option rvc; sfence.vma a0; sret; ecall']
 for (const c of ['sstatus', 'sie', 'stvec', 'scounteren', 'sscratch', 'sepc', 'scause', 'stval', 'sip', 'satp', 'medeleg', 'mideleg']) supervisor.push(`csrr a0, ${c}`, `csrw ${c}, t6`, `csrsi ${c}, 2`, `csrrc a0, ${c}, a1`)
 await generate('encodings-rv32-s.json', supervisor, 'rv32im_zicsr')
+
+// Vectors.
+const vector = ['vneg.v v1, v2', 'vneg.v v1, v2, v0.t', 'vnot.v v31, v30, v0.t', 'vnot.v v1, v2, v3', 'vneg.v v1', 'vid.v v1', 'vid.v v31, v0.t', 'vid.v v1, v2', 'csrr a0, vl', 'csrr a0, vtype', 'csrr a0, vlenb', 'csrw vstart, zero', 'csrwi vstart, 3']
+for (const t of ['e8, m1, ta, ma', 'e16, mf2, tu, mu', 'e32, m8, ta, mu', 'e64, mf8, tu, ma', 'e8, mf4', 'e8', 'e16, m2, ta', 'e32, ta, ma', 'e32, ma', 'e128, m1', 'e32, m3', 'm1, e32', 'e32, m1, ma, ta', '0', '208', '255', '256', '1023', '1024', '2047', '2048', '-1', 'x'])
+  for (const m of ['vsetvli a0, a1', 'vsetvli zero, t6', 'vsetivli a0, 4']) vector.push(`${m}, ${t}`)
+vector.push('vsetivli a0, 31, e8, m1, ta, ma', 'vsetivli a0, 32, e8, m1, ta, ma', 'vsetivli a0, a1, e8, m1, ta, ma', 'vsetvli a0, 4, e8, m1, ta, ma', 'vsetvli a0, a1', 'vsetvl a0, a1, a2', 'vsetvl zero, zero, t6', 'vsetvl a0, a1, 5')
+const places = ['v1, (a0)', 'v31, (x31), v0.t', 'v8, 0(a0)', 'v1, 4(a0)', 'v1, a0', 'a0, (a1)', 'v1', 'v1, (a0), a1', 'v1, (a0), v4', 'v31, (sp), t6, v0.t', 'v24, (t6), v16, v0.t', 'v1, (a0), v1', 'v32, (a0)', 'v0, (a0), v0.t', 'v1, (a0), v0']
+for (const p of ['vl', 'vs']) {
+  for (const n of [8, 16, 32, 64]) for (const m of [`e${n}`, `se${n}`, `uxei${n}`, `oxei${n}`, ...(p === 'vl' ? [`e${n}ff`, ...[1, 2, 4, 8].map((k) => `${k}re${n}`)] : [])]) vector.push(...places.map((r) => `${p}${m}.v ${r}`))
+  for (const m of ['m', '1r', '2r', '4r', '8r']) vector.push(...places.map((r) => `${p}${m}.v ${r}`), `${p}${m}.v v16, (a0)`)
+}
+const both3 = ['v1, v2, v3', 'v31, v30, v29, v0.t', 'v1, v2, a0', 'v1, v2, x31, v0.t', 'v1, v2, 0', 'v1, v2, 15', 'v1, v2, 16', 'v1, v2, -16, v0.t', 'v1, v2, -17', 'v1, v2, 31', 'v1, v2, 32', 'v1, a0, v2', 'v1, t6, v31, v0.t', 'v1, v2', 'v0, v2, v3, v0.t', 'v0, v0, v0', 'a0, v1, v2', 'v1, v2, v3, v1']
+for (const m of ['vadd', 'vsub', 'vrsub', 'vand', 'vor', 'vxor', 'vsll', 'vsrl', 'vsra', 'vminu', 'vmin', 'vmaxu', 'vmax', 'vmul', 'vmulh', 'vmulhsu', 'vmulhu', 'vdiv', 'vdivu', 'vrem', 'vremu', 'vmacc', 'vnmsac', 'vmadd', 'vnmsub']) for (const kind of ['vv', 'vx', 'vi']) vector.push(...both3.map((r) => `${m}.${kind} ${r}`))
+for (const m of ['vzext.vf2', 'vzext.vf4', 'vzext.vf8', 'vsext.vf2', 'vsext.vf4', 'vsext.vf8', 'vmv.v.v', 'vmv.v.x', 'vmv.v.i', 'vmv.x.s', 'vmv.s.x', 'vmv1r.v', 'vmv2r.v', 'vmv4r.v', 'vmv8r.v']) vector.push(...['v8, v16', 'v31, v30, v0.t', 'v1, a0', 'a0, v1', 'v1, 15', 'v1, 16', 'v1, -16', 'v1, v2', 'v1'].map((r) => `${m} ${r}`))
+await generate('encodings-rv32-v.json', vector, 'rv32imv_zicsr')
 rmSync(dir, { recursive: true })

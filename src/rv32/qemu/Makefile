@@ -11,7 +11,7 @@ main.elf: $(OBJS) link.ld
 	$(CROSS)ld -m elf32lriscv --no-relax --no-warn-rwx-segments -T link.ld -o $@ $(OBJS)
 
 %.o: %.s
-	$(CROSS)as -march=rv32imafd_zicsr_zifencei_zfh_zba_zbb_zbc_zbs_zicond -mabi=ilp32d -mno-relax -g -o $@ $<
+	$(CROSS)as -march=rv32imafdv_zicsr_zifencei_zfh_zba_zbb_zbc_zbs_zicond -mabi=ilp32d -mno-relax -g -o $@ $<
 
 library.o: library.s library-code.bin library-data.bin
 

@@ -2,6 +2,7 @@ import { StreamLanguage } from '@codemirror/language'
 import { highlighting } from '../editor-language'
 import { MNEMONICS } from './assembler'
 import { floatNumber, regNumber } from './isa'
+import { vectorNumber } from './vector-isa'
 
 const language = StreamLanguage.define<{ block: boolean }>({
   startState: () => ({ block: false }),
@@ -21,7 +22,7 @@ const language = StreamLanguage.define<{ block: boolean }>({
     if (s.match(/^-?(0[xX][\da-fA-F]+|0[bB][01]+|\d+)\b/)) return 'number'
     const w = s.match(/^[A-Za-z_$][\w.$]*/) as RegExpMatchArray | null
     if (w) {
-      if (regNumber(w[0]) >= 0 || floatNumber(w[0]) >= 0) return 'variableName'
+      if (regNumber(w[0]) >= 0 || floatNumber(w[0]) >= 0 || vectorNumber(w[0].replace(/\.t$/i, '')) >= 0) return 'variableName'
       return MNEMONICS.has(w[0].toLowerCase()) ? 'keyword' : null
     }
     s.next()

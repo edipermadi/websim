@@ -5,6 +5,7 @@ import { examples } from '../src/rv32/examples'
 import { ISA } from '../src/rv32/isa'
 import { Machine, RAM_BASE, STACK_TOP } from '../src/rv32/machine'
 import { GROUPS, SERVICES } from '../src/rv32/reference'
+import { elementsOf } from '../src/rv32/vector'
 import { speedOf } from './speed'
 
 function load(source: string): Machine {
@@ -29,6 +30,71 @@ describe('RV32 machine', () => {
     expect([m.r[10], m.r[12]]).toEqual([0, 0])
     expect(run('flh fa0, 1(sp)').stopped?.message).toMatch(/not a multiple of 2/)
     expect(run('.option norvc\nli t0, 0x6000\ncsrc mstatus, t0\nflh fa0, -4(sp)').stopped?.message).toMatch(/floating point is off/)
+  })
+  describe('vectors', () => {
+    const type = 'vsetivli zero, 4, e32, m1, ta, ma\n'
+    const list = (m: Machine, register: number) => elementsOf(m.v, register, m.settings.vtype).join(' ')
+    it('goes back over groups of registers, settings and stores', () => {
+      const m = load(`la a0, x\nvsetvli t0, zero, e32, m4, ta, ma\nvid.v v4\nvse32.v v4, (a0)\nvsetivli t0, 2, e8, m1, ta, ma\nret\n.data\n.align 2\nx: .space 64`)
+      const states: string[] = []
+      const state = () => JSON.stringify([m.pc, [...m.r], [...m.v], m.settings, m.system.mstatus, [...m.ram.subarray(0, 64)]])
+      do states.push(state()); while (m.step())
+      expect(list(m, 7)).not.toBe('0 0 0 0')
+      expect(m.settings.vl).toBe(2)
+      while (m.undo()) expect(state()).toBe(states.pop())
+      expect(states.length).toBe(0)
+    })
+    it('stores several elements in one step, and shows where', () => {
+      const m = load(`${type}vse32.v v1, (sp)`)
+      m.step(); m.r[2] -= 32; m.step()
+      expect(m.lastWrites.map((w) => w.address - m.r[2])).toEqual([0, 4, 8, 12])
+    })
+    it('leaves everything as it was if it stops at an error', () => {
+      // The last word of RAM is the only one that can be stored.
+      const m = run(`${type}vmv.v.i v1, 7\naddi a0, sp, -4\nvse32.v v1, (a0)`)
+      expect(m.stopped?.message).toMatch(/^Store access fault: nothing is mapped at 0x20010000/)
+      expect([m.peek(STACK_TOP - 4), m.settings.vstart, m.lastWrites.length]).toEqual([0, 0, 0])
+    })
+    it('tells a handler the element that failed, and goes on from there', () => {
+      const m = run(`la t0, trap\ncsrw mtvec, t0\n${type}la a0, x\naddi a0, sp, -8\nvle32.v v1, (a0)\nli a7, 1\nli t0, 0\ncsrw mtvec, t0\nvmv.x.s a3, v1\nret\n.balign 4\ntrap: csrr a1, vstart\ncsrr a2, mtval\naddi a0, a0, -8\nmret\n.data\nx: .word 1`)
+      expect(m.stopped?.kind).toBe('exit')
+      expect([m.r[11], m.r[12], m.settings.vstart]).toEqual([2, STACK_TOP, 0])
+    })
+    it('ends a load at the first element that cannot be loaded, but not at element 0', () => {
+      const m = run(`${type}addi a0, sp, -8\nvle32ff.v v1, (a0)\nret`)
+      expect([m.stopped?.kind, m.settings.vl]).toEqual(['exit', 2])
+      expect(run(`${type}vle32ff.v v1, (sp)`).stopped?.message).toMatch(/Load access fault/)
+    })
+    it('explains what is wrong', () => {
+      const why = (source: string) => run(source).stopped?.message
+      expect(why('vadd.vv v1, v2, v3')).toMatch(/no valid vector type\. Use vsetvli first/)
+      expect(why('vsetvli a0, zero, e64, mf2, ta, ma\nvid.v v1')).toMatch(/no valid vector type/)
+      expect(why('vsetvli a0, zero, e32, m2, ta, ma\nvadd.vv v2, v3, v4')).toMatch(/a source is a group of 2 registers, which must start at a multiple of 2, not at v3/)
+      expect(why(`${type}vadd.vi v0, v1, 1, v0.t`)).toMatch(/v0 holds the mask, so the result cannot go there/)
+      expect(why(`${type}vadd.vi v1, v0, 1, v0.t`)).toMatch(/v0 holds the mask, so it cannot be a source/)
+      expect(why(`${type}vluxei64.v v1, (sp), v2`)).toMatch(/only in RV64/)
+      expect(why('vsetvli a0, zero, e8, m4, ta, ma\nvle32.v v0, (sp)')).toMatch(/would need a group of 16 registers/)
+      expect(why('vsetvli a0, zero, e8, m1, ta, ma\nvzext.vf2 v1, v2')).toMatch(/less than a byte/)
+      expect(why(`${type}addi a0, sp, -62\nvle32.v v1, (a0)`)).toMatch(/not a multiple of 4/)
+      expect(why('li t0, 0x600\ncsrc mstatus, t0\nvsetvli a0, zero, e8, m1, ta, ma')).toMatch(/vectors are off\. Bits 9 and 10/)
+      expect(why('li t0, 0x600\ncsrc mstatus, t0\ncsrr a0, vl')).toMatch(/vectors are off/)
+      expect(why('csrw vl, a0')).toMatch(/read-only/)
+    })
+    it('lets user mode read vl, and notes changes in mstatus', () => {
+      const m = run(`csrr a0, mstatus\n${type}csrr a1, mstatus\ncsrr a2, vl\nret`)
+      expect([m.r[10] >>> 9 & 3, m.r[10] >>> 31, m.r[11] >>> 9 & 3, m.r[11] >>> 31, m.r[12]]).toEqual([1, 0, 3, 1, 4])
+      expect(run(`li t0, -1\ncsrw pmpaddr0, t0\nli t0, 0x1f\ncsrw pmpcfg0, t0\nla t0, u\ncsrw mepc, t0\nli t0, 0x1800\ncsrc mstatus, t0\nmret\nu: ${type}csrr a0, vl\nli a7, 1\necall\nli a7, 10\necall`).output).toBe('4')
+    })
+    it('explains wrong operands', () => {
+      expect(error('vadd.vv v1, v2, a0')).toBe('1: vadd.vv needs a vector register, v0 to v31, here and not a0. To use an integer register, write vadd.vx')
+      expect(error('vadd.vx v1, v2, v3')).toBe('1: vadd.vx needs an integer register such as a0 here, not v3. For vectors only, write vadd.vv')
+      expect(error('vadd.vi v1, v2, 16')).toBe('1: 16 does not fit: vadd.vi takes -16 to 15. Put larger constants in a register')
+      expect(error('vle32.v v1, a0')).toBe('1: Put the address register in parentheses: vle32.v v1, (a0)')
+      expect(error('vle32.v v1, 4(a0)')).toBe('1: vle32.v takes no offset. Add it to the register first')
+      expect(error('vadd.vv v1, v2, v3, v4')).toBe('1: "v4" is not a mask. The only one is v0.t: vadd.vv vd, vs2, vs1[, v0.t]')
+      expect(error('vadd.vv v1, v2')).toBe('1: vadd.vv needs 3 operands: vadd.vv vd, vs2, vs1[, v0.t]')
+      expect(error('vsetvli a0, a1, e24, m1')).toMatch(/^1: "e24, m1" is not a type of vectors\. It has a width e8, e16, e32 or e64/)
+    })
   })
   it('explains what the short forms of Zcb take', () => {
     expect(error('c.lbu a0, 4(a1)')).toMatch(/imm from 0 to 3; registers s0, s1, a0-a5/)
@@ -317,7 +383,7 @@ describe('RV32 machine', () => {
     expect(error('sc.w a0, (a1)')).toMatch(/sc.w needs 3 operands: sc.w rd, rs2, \(rs1\)/)
   })
   it('describes every instruction', () => {
-    const names = new Set(GROUPS.flatMap((g) => Object.keys(g.entries)))
+    const names = new Set(GROUPS.flatMap((g) => Object.keys(g.entries)).flatMap((k) => (k.startsWith('v') ? k.split(', ') : [k])))
     for (const op of ISA.keys()) expect(names.has(op), op).toBe(true)
   })
   it('runs fast enough for interactive use', () => {

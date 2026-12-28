@@ -1,13 +1,14 @@
 import type { CoreMachine, MemWrite, StopReason } from '../arch'
 import { hex } from '../core/bits'
 import { doubleBits, singleBits } from '../core/vfp'
-import { CAUSE, DELEGABLE, EXTERNAL, FS, MIE, MPIE, MPP, MPRV, MXR, SIE, SOFTWARE, SPIE, SPP, SSTATUS, SUM, S_EXTERNAL, S_INTERRUPTS, S_SOFTWARE, S_TIMER, TIMER, TSR, TVM, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isReadOnly, modeName, modeOf, permits, rulesOf, type Mode, type Rule } from './csr'
+import { CAUSE, DELEGABLE, EXTERNAL, FS, MIE, MPIE, MPP, MPRV, MXR, SIE, SOFTWARE, SPIE, SPP, SSTATUS, SUM, VS, S_EXTERNAL, S_INTERRUPTS, S_SOFTWARE, S_TIMER, TIMER, TSR, TVM, TW, CSRS, EXECUTE, READ, WRITE, isAddressLocked, isLocked, isReadOnly, modeName, modeOf, permits, rulesOf, type Mode, type Rule } from './csr'
 import { DYNAMIC, ROUNDING, box, boxHalf, calculate, formatDouble, formatSingle } from './float'
 import { decode, isShort, type Instr } from './isa'
 import { LIBC_CODE, LIBC_CODE_SIZE, LIBC_RAM_SIZE, LIBC_THREAD, libcAddress, libcImage, libcName } from './libc'
 import { isPaged, rangesOf, walk, type Range } from './paging'
 import { PLIC, PLIC_SIZE, PLIC_START, explainSerial, isPending, passes, readPlic, writePlic, type Plic } from './plic'
 import { ARRIVED, PORT, UART, asks, decodeByte, readPort, sends, writePort, type Port } from './serial'
+import { UNSET, VLEN, VLENB, changedBy, executeVector, type Hart, type Settings } from './vector'
 
 export const CODE_BASE = 0x00010000
 export const CODE_SIZE = 0x00020000
@@ -44,7 +45,9 @@ const DECIMAL = /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/i
 const FOREVER = 2n ** 52n
 const M64 = (1n << 64n) - 1n
 /** The bits of mstatus that exist here. */
-const STATUS = SIE | MIE | SPIE | MPIE | SPP | MPP | FS | MPRV | SUM | MXR | TVM | TW | TSR
+const STATUS = SIE | MIE | SPIE | MPIE | SPP | MPP | VS | FS | MPRV | SUM | MXR | TVM | TW | TSR
+/** Bit 31 of mstatus. */
+const dirty = (mstatus: number): number => ((mstatus & FS) === FS || (mstatus & VS) === VS ? 1 << 31 : 0)
 /** The interrupts, from the most important. */
 const ORDER = [EXTERNAL, SOFTWARE, TIMER, S_EXTERNAL, S_SOFTWARE, S_TIMER]
 
@@ -94,12 +97,12 @@ export interface System {
   /** The address of the word that lr.w has reserved, or -1. */
   reserved: number
 }
-/** Floating point is on from the start, unlike on a real CPU. The timer interrupt waits from the start, as in QEMU: mtimecmp is 0. */
-const START: System = { mode: 3, mstatus: 1 << 13, mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, medeleg: 0, mideleg: 0, stvec: 0, sscratch: 0, sepc: 0, scause: 0, stval: 0, scounteren: 0, satp: 0, seen: 0, asked: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [], port: PORT, plic: PLIC_START, reserved: -1 }
+/** Floating point and vectors are on from the start, unlike on a real CPU. The timer interrupt waits from the start, as in QEMU: mtimecmp is 0. */
+const START: System = { mode: 3, mstatus: (1 << 13) | (1 << 9), mie: 0, mtvec: 0, mscratch: 0, mepc: 0, mcause: 0, mtval: 0, mcounteren: 0, medeleg: 0, mideleg: 0, stvec: 0, sscratch: 0, sepc: 0, scause: 0, stval: 0, scounteren: 0, satp: 0, seen: 0, asked: 0, config: Array(16).fill(0), addresses: Array(16).fill(0), software: false, compare: 0n, skipped: 0, trapped: 0, time: 0n, cycles: 0n, retired: 0n, partial: [], port: PORT, plic: PLIC_START, reserved: -1 }
 
 export interface Image { /** Whether the CPU needs the C extension for it. */ compressed: boolean; /** Whether it uses machine or supervisor mode. */ privileged: boolean; /** Whether it uses supervisor mode. */ supervisor: boolean; /** Calls the C library, which then gets loaded too. */ libc: boolean; code: Uint8Array; data: Uint8Array; entry: number }
 
-interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; system: System; writes: MemWrite[]; outLen: number }
+interface Undo { pc: number; rd: number; old: number; oldFloat: bigint; fcsr: number; system: System; settings: Settings; vectors: Uint8Array | null; writes: MemWrite[]; outLen: number }
 const NONE: MemWrite[] = []
 
 /** The high 32 bits of the product of two unsigned numbers. */
@@ -135,14 +138,18 @@ function combine(op: string, old: number, b: number): number {
 /** Where a page is, and all that this depends on. The two entries are the same for a superpage. */
 interface Translation { page: number; satp: number; mode: number; flags: number; rules: Rule[]; first: number; firstValue: number; second: number; secondValue: number; base: number }
 
-/** An RV32IM hart with A, F, D, C, Zfh, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb and Zicond with machine, supervisor and user mode, and Sv32. */
-export class Machine implements CoreMachine {
+/** An RV32IM hart with A, F, D, C, Zfh, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb, Zicond and V with machine, supervisor and user mode, and Sv32. */
+export class Machine implements CoreMachine, Hart {
   /** x0-x31. x0 stays 0. */
   readonly r = new Uint32Array(32)
   /** f0-f31, as bits. Single-precision numbers have ones in the upper half. */
   readonly f = new BigUint64Array(32)
   /** The rounding mode in bits 5 to 7, and the exception flags below. */
   fcsr = 0
+  /** v0-v31, one after the other, with the lowest byte first. */
+  readonly v = new Uint8Array(32 * VLENB)
+  /** vl, vtype and vstart. */
+  settings: Settings = UNSET
   pc = 0
   private readonly allCode = new Uint8Array(CODE_SIZE + LIBC_CODE_SIZE)
   private readonly allRam = new Uint8Array(RAM_SIZE + LIBC_RAM_SIZE)
@@ -216,6 +223,8 @@ export class Machine implements CoreMachine {
     this.cache = []
     this.r.fill(0)
     this.f.fill(0n)
+    this.v.fill(0)
+    this.settings = UNSET
     this.fcsr = 0
     this.r[RA] = this.startReturn
     if (image.libc) this.r[TP] = LIBC_THREAD
@@ -240,7 +249,7 @@ export class Machine implements CoreMachine {
     this.stopped = null
     const { pc } = this
     this.writes = NONE
-    const undo: Undo = { pc, rd: 0, old: 0, oldFloat: this.f[0], fcsr: this.fcsr, system: this.system, writes: NONE, outLen: this.output.length }
+    const undo: Undo = { pc, rd: 0, old: 0, oldFloat: this.f[0], fcsr: this.fcsr, system: this.system, settings: this.settings, vectors: null, writes: NONE, outLen: this.output.length }
     try {
       if (this.system.mie && this.interrupt(pc)) { this.lastWrites = NONE; this.commit(undo); return true }
       const i = this.fetch(pc)
@@ -250,6 +259,7 @@ export class Machine implements CoreMachine {
       undo.rd = rd
       undo.old = this.r[rd]
       undo.oldFloat = this.f[rd]
+      if (i.format === 'vector') { const [first, count] = changedBy(i, this.settings.vtype); if (count) undo.vectors = this.v.slice(first * VLENB, (first + count) * VLENB) }
       this.execute(i, pc)
       this.r[0] = 0
       undo.writes = this.lastWrites = this.writes
@@ -270,14 +280,16 @@ export class Machine implements CoreMachine {
         return false
       }
       if (!(e instanceof Fault)) throw e
-      // Every check comes before the first change, so a faulting instruction has done nothing.
-      this.lastWrites = NONE
+      // Every check comes before the first change, so a faulting instruction has done nothing. Only one for vectors can have done a part.
+      undo.writes = this.lastWrites = this.writes
       const target = e.trap ? this.target(e.trap.cause) : 3, handled = e.trap !== undefined && this.handles(target)
       if (e.trap && handled) {
         this.enter(e.trap, pc)
         this.commit(undo)
         if (this.next !== pc) return true
       }
+      // A program that stops here stays as it was before the instruction.
+      else { this.restore(undo); this.lastWrites = NONE }
       this.stopped = { kind: 'fault', message: `${handled ? `The trap handler causes the same exception again. Check ${target === 1 ? 'stvec' : 'mtvec'}. ` : ''}${e.message}${e.trap && !handled && target === 1 ? '. medeleg leaves this to supervisor mode, but stvec has no address of a handler' : ''} (at 0x${hex(pc)}${this.inLibrary(pc) ? `, in ${libcName(this.libraryCall.to) ?? 'the C library'}` : ''})` }
     }
     return this.stopped === null
@@ -294,17 +306,23 @@ export class Machine implements CoreMachine {
     if (!this.canUndo) return false
     this.executed--
     this.depth--
-    const u = this.history[this.executed % HISTORY]
+    this.restore(this.history[this.executed % HISTORY])
+    this.lastWrites = NONE
+    this.stopped = null
+    return true
+  }
+
+  private restore(u: Undo): void {
     this.pc = u.pc
     if (u.rd) this.r[u.rd] = u.old
     this.f[u.rd] = u.oldFloat
     this.fcsr = u.fcsr
     this.system = u.system
+    this.settings = u.settings
+    // It is at the register that the instruction names as its destination.
+    if (u.vectors) this.v.set(u.vectors, u.rd * VLENB)
     for (let k = u.writes.length - 1; k >= 0; k--) this.ram.set(u.writes[k].old, u.writes[k].address - RAM_BASE)
     this.output = this.output.slice(0, u.outLen)
-    this.lastWrites = NONE
-    this.stopped = null
-    return true
   }
 
   // ---- machine and supervisor mode ----------------------------------------
@@ -399,7 +417,7 @@ export class Machine implements CoreMachine {
   /** An address that instructions can have. */
   private even(address: number): number { return (address & (this.compressed ? ~1 : ~3)) >>> 0 }
 
-  private illegal(i: Instr, why = ''): Fault { return new Fault(`Illegal instruction 0x${hex(i.raw, 2 * i.size)}${why && `: ${why}`}`, { cause: CAUSE.illegal, value: i.raw }) }
+  illegal(i: Instr, why = ''): Fault { return new Fault(`Illegal instruction 0x${hex(i.raw, 2 * i.size)}${why && `: ${why}`}`, { cause: CAUSE.illegal, value: i.raw }) }
 
   /** The regions of the memory protection. */
   get regions(): Rule[] { return rulesOf(this.system.config, this.system.addresses) }
@@ -469,16 +487,20 @@ export class Machine implements CoreMachine {
       case 1: return this.fcsr & 31
       case 2: return this.fcsr >> 5
       case 3: return this.fcsr
+      case CSRS.vstart: return this.settings.vstart
+      case CSRS.vl: return this.settings.vl
+      case CSRS.vtype: return this.settings.vtype
+      case CSRS.vlenb: return VLENB
       case CSRS.cycle: case CSRS.mcycle: return low(cycles())
       case CSRS.cycleh: case CSRS.mcycleh: return high(cycles())
       case CSRS.instret: case CSRS.minstret: return low(retired())
       case CSRS.instreth: case CSRS.minstreth: return high(retired())
       case CSRS.time: return low(this.time)
       case CSRS.timeh: return high(this.time)
-      // Bit 31 tells that floating-point registers have changed.
-      case CSRS.mstatus: return (s.mstatus | ((s.mstatus & FS) === FS ? 1 << 31 : 0)) >>> 0
-      // 32 bits, and the letters A, F, D, I, M, S, U and perhaps C.
-      case CSRS.misa: return 0x40141129 + (this.compressed ? 4 : 0)
+      // Bit 31 tells that floating-point or vector registers have changed.
+      case CSRS.mstatus: return (s.mstatus | dirty(s.mstatus)) >>> 0
+      // 32 bits, and the letters A, F, D, I, M, S, U, V and perhaps C.
+      case CSRS.misa: return 0x40341129 + (this.compressed ? 4 : 0)
       case CSRS.mie: return s.mie
       case CSRS.mtvec: return s.mtvec
       case CSRS.mcounteren: return s.mcounteren
@@ -486,7 +508,7 @@ export class Machine implements CoreMachine {
       case CSRS.mepc: return this.even(s.mepc)
       case CSRS.medeleg: return s.medeleg
       case CSRS.mideleg: return s.mideleg
-      case CSRS.sstatus: return ((s.mstatus & SSTATUS) | ((s.mstatus & FS) === FS ? 1 << 31 : 0)) >>> 0
+      case CSRS.sstatus: return ((s.mstatus & SSTATUS) | dirty(s.mstatus)) >>> 0
       case CSRS.sie: return s.mie & s.mideleg
       case CSRS.sip: return this.waiting & s.mideleg
       case CSRS.stvec: return s.stvec
@@ -521,6 +543,7 @@ export class Machine implements CoreMachine {
       case 1: this.fcsr = (this.fcsr & ~31) | (v & 31); break
       case 2: this.fcsr = (this.fcsr & 31) | ((v & 7) << 5); break
       case 3: this.fcsr = v & 255; break
+      case CSRS.vstart: this.settings = { ...this.settings, vstart: v & (VLEN - 1) }; this.markVector(); return
       case CSRS.mstatus: {
         // There is no mode 2.
         const mode = v & MPP
@@ -686,7 +709,9 @@ export class Machine implements CoreMachine {
     const { reserved } = this.system
     if (reserved >= 0 && at < reserved + 4 && at + size > reserved) this.system = { ...this.system, reserved: -1 }
     const o = at - RAM_BASE
-    this.writes = [{ address: at, old: this.ram.slice(o, o + size) }]
+    const change = { address: at, old: this.ram.slice(o, o + size) }
+    // Only an instruction for vectors stores more than once.
+    if (this.writes === NONE) this.writes = [change]; else this.writes.push(change)
     for (let k = 0; k < size; k++) this.ram[o + k] = (k < 4 ? value : high) >>> (8 * (k & 3))
   }
 
@@ -931,7 +956,7 @@ export class Machine implements CoreMachine {
         else if (this.handles(this.target(CAUSE.breakpoint))) throw new Fault('ebreak', { cause: CAUSE.breakpoint, value: pc })
         else this.stopped = { kind: 'breakpoint', message: 'Hit ebreak.' }
         return
-      default: if (i.floats) { this.float(i); return } throw this.illegal(i)
+      default: if (i.floats) { this.float(i); return } if (i.format === 'vector') { this.vector(i); return } throw this.illegal(i)
     }
   }
 
@@ -952,6 +977,24 @@ export class Machine implements CoreMachine {
   /** Notes in mstatus that floating-point registers have changed. */
   private markFloat(): void { if ((this.system.mstatus & FS) !== FS) this.system = { ...this.system, mstatus: this.system.mstatus | FS } }
 
+  private vector(i: Instr): void {
+    this.checkVector(i)
+    executeVector(i, this)
+    this.markVector()
+  }
+  private checkVector(i: Instr): void { if (!(this.system.mstatus & VS)) throw this.illegal(i, 'vectors are off. Bits 9 and 10 of mstatus turn them on') }
+  private markVector(): void { if ((this.system.mstatus & VS) !== VS) this.system = { ...this.system, mstatus: this.system.mstatus | VS } }
+  /** An element of a vector in memory. */
+  loadElement(address: number, size: number): bigint {
+    if (size < 8) return BigInt(this.read(address, size))
+    this.aligned(address, 8, 'Load')
+    this.protect(address, 8, READ, this.locate(address, READ))
+    const low = this.read(address, 4)
+    return (BigInt(this.read(address + 4, 4)) << 32n) | BigInt(low)
+  }
+  storeElement(address: number, size: number, value: bigint): void { this.write(address, size, Number(value & 0xffffffffn), Number(value >> 32n)) }
+  isTrap(e: unknown): boolean { return e instanceof Fault && e.trap !== undefined }
+
   /** Reads and changes a control and status register. */
   private control(i: Instr): void {
     const { op, imm: n } = i, { mode, mcounteren, scounteren, mstatus } = this.system
@@ -959,8 +1002,9 @@ export class Machine implements CoreMachine {
     const old = this.csr(n)
     if (old === null) throw this.illegal(i, `the simulator has no control and status register 0x${hex(n, 3)}`)
     if (n <= 3) this.checkFloat(i)
+    if (n === CSRS.vstart || (n >= CSRS.vl && n <= CSRS.vlenb)) this.checkVector(i)
     // The registers of user mode for counting come one after the other, as do the bits that allow them.
-    if (mode < 3 && n >= CSRS.cycle && n < CSRS.mvendorid) for (const [name, allowed] of [['mcounteren', mcounteren], ...(mode ? [] : [['scounteren', scounteren]])] as [string, number][]) if (!(allowed & (1 << (n & 3)))) throw this.illegal(i, `${name} does not allow ${modeName(mode)} mode to read this counter`)
+    if (mode < 3 && n >= CSRS.cycle && n < CSRS.mvendorid && !(n >= CSRS.vl && n <= CSRS.vlenb)) for (const [name, allowed] of [['mcounteren', mcounteren], ...(mode ? [] : [['scounteren', scounteren]])] as [string, number][]) if (!(allowed & (1 << (n & 3)))) throw this.illegal(i, `${name} does not allow ${modeName(mode)} mode to read this counter`)
     if (n === CSRS.satp && mode === 1 && mstatus & TVM) throw this.illegal(i, 'TVM in mstatus forbids supervisor mode to use satp')
     // Setting or clearing nothing is only reading.
     if (/^csrrw/.test(op) || i.rs1) {

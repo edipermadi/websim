@@ -7,6 +7,7 @@ import { ROUNDING } from './float'
 import { ISA, ORDERED, compress, decode, encode, floatNumber, isPrivileged, isSupervisor, pack, regNumber } from './isa'
 import { libcAddress } from './libc'
 import { CODE_BASE, CODE_SIZE, RAM_BASE, RAM_SIZE, type Image } from './machine'
+import { VECTOR_ISA, parseType, slotOf, vectorNumber } from './vector-isa'
 
 export interface Program extends Image, CoreProgram {}
 
@@ -34,6 +35,7 @@ const ALIASES: Record<string, string> = {
   csrr: 'csrrs $0, $1, zero', csrw: 'csrrw zero, $0, $1', csrs: 'csrrs zero, $0, $1', csrc: 'csrrc zero, $0, $1', csrwi: 'csrrwi zero, $0, $1', csrsi: 'csrrsi zero, $0, $1', csrci: 'csrrci zero, $0, $1',
   frcsr: 'csrrs $0, fcsr, zero', frrm: 'csrrs $0, frm, zero', frflags: 'csrrs $0, fflags, zero',
   rdcycle: 'csrrs $0, cycle, zero', rdcycleh: 'csrrs $0, cycleh, zero', rdtime: 'csrrs $0, time, zero', rdtimeh: 'csrrs $0, timeh, zero', rdinstret: 'csrrs $0, instret, zero', rdinstreth: 'csrrs $0, instreth, zero',
+  'vneg.v': 'vrsub.vx $0, $1, zero', 'vnot.v': 'vxor.vi $0, $1, -1', 'vl1r.v': 'vl1re8.v $0, $1', 'vl2r.v': 'vl2re8.v $0, $1', 'vl4r.v': 'vl4re8.v $0, $1', 'vl8r.v': 'vl8re8.v $0, $1',
 }
 /** Compressed instructions are their long form with a smaller encoding. */
 for (const [name, { long }] of Object.entries(SHORT)) ALIASES[name] = long.includes(' ') ? long : `${long} `
@@ -290,13 +292,52 @@ export function assemble(source: string, short?: boolean, library = true): { pro
         if (Math.abs(offset) >= reach && final) throw new AsmError('The target is too far away')
         return offset
       }
+      const vector = (op: string, args: string[]): number => {
+        const { operands } = VECTOR_ISA.get(op)!, f: Parameters<typeof encode>[1] = {}
+        const masks = operands.at(-1) === 'vm', typed = operands.includes('vtypei'), n = operands.length - (masks ? 1 : 0)
+        const form = operands.join(', ').replace(', vm', '[, v0.t]').replace('vtypei', 'e32, m1, ta, ma').replace(/u?imm/, 'constant').replace('avl', 'count')
+        const last = args[n]?.trim().toLowerCase()
+        if (masks && args.length === n + 1 && last !== 'v0.t') throw new AsmError(`"${args[n]}" is not a mask. The only one is v0.t: ${op} ${form}`)
+        if (!(typed ? args.length >= n && args.every((a) => a) : masks && args.length === n + 1)) count(n, form)
+        f.masked = masks && args.length === n + 1
+        operands.slice(0, n).forEach((name, k) => {
+          const text = args[k], slot = slotOf(name.replace(/[()]/g, '')) as 'rd' | 'rs1' | 'rs2' | 'imm'
+          if (name[0] === 'v' && name !== 'vtypei') {
+            f[slot] = vectorNumber(text)
+            const other = operands.length > 2 && regNumber(text) >= 0 && op.endsWith('.vv') && k === n - 1 ? `. To use an integer register, write ${op.replace('.vv', '.vx')}` : ''
+            if (f[slot]! < 0) throw new AsmError(`${op} needs a vector register, v0 to v31, here and not ${text}${other}`)
+          } else if (name === '(rs1)') {
+            const m = /^(.*)\(\s*(\w+)\s*\)$/s.exec(text)
+            if (regNumber(text) >= 0) throw new AsmError(`Put the address register in parentheses: ${op} ${args.map((a, j) => (j === k ? `(${a})` : a)).join(', ')}`)
+            if (!m || regNumber(m[2]) < 0) throw new AsmError(`${op} needs an address in a register, such as (a1). To use a label, load its address with la first`)
+            if (m[1].trim() && value(m[1].trim())) throw new AsmError(`${op} takes no offset. Add it to the register first`)
+            f.rs1 = regNumber(m[2])
+          } else if (name[0] === 'r') {
+            if (vectorNumber(text) >= 0) throw new AsmError(`${op} needs an integer register such as a0 here, not ${text}${op.endsWith('.vx') && n === 3 && VECTOR_ISA.has(op.replace('.vx', '.vv')) ? `. For vectors only, write ${op.replace('.vx', '.vv')}` : ''}`)
+            f[slot] = reg(k)
+          } else if (name === 'vtypei') {
+            const words = args.slice(k), most = op === 'vsetvli' ? 2047 : 1023
+            const v = parseType(words) ?? (words.length === 1 && !/^e\d+$/i.test(words[0]) ? value(words[0]) : -1)
+            if (v < 0 || v > most) throw new AsmError(`"${words.join(', ')}" is not a type of vectors. It has a width e8, e16, e32 or e64, then a group m1, m2, m4, m8, mf2, mf4 or mf8, then ta or tu, then ma or mu, such as e32, m1, ta, ma`)
+            f.imm = v
+          } else {
+            if (regNumber(text) >= 0 || vectorNumber(text) >= 0) throw new AsmError(`${op} takes a constant here, not the register ${text}`)
+            const v = signed(value(text)), [low, high] = name === 'imm' ? [-16, 15] : [0, 31]
+            if (v < low || v > high) throw new AsmError(`${v} does not fit: ${op} takes ${low} to ${high}. Put ${name === 'imm' ? 'larger constants' : 'it'} in a register`)
+            f[slot] = v
+          }
+        })
+        return encode(op, f)
+      }
       const jal = (rd: number, text: string) => [encode('jal', { rd, imm: target(text, 2 ** 20) })]
 
       if (op in ALIASES) {
         const n = ALIAS_COUNT.get(op)!
-        count(n, SHORT[op]?.syntax ?? ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
+        // These may also have a mask at the end.
+        const mask = (op === 'vneg.v' || op === 'vnot.v') && args.length === 3 ? args.slice(2) : []
+        if (!mask.length) count(n, (op.startsWith('vl') ? 'vd, (rs1)' : op.startsWith('v') ? 'vd, vs' : SHORT[op]?.syntax) ?? ['', 'label', 'rd, rs', 'rd, rs1, rs2'][n].replace(/^rd, rs$/, op[0] === 'b' ? 'rs, label' : 'rd, rs').replace(/^rd, rs1, rs2$/, op[0] === 'b' ? 'rs1, rs2, label' : 'rd, rs1, rs2'))
         const [, name, operands] = /^(\S+) (.*)$/.exec(ALIASES[op])!
-        return instruction(name, !operands ? [] : operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), size)
+        return instruction(name, !operands ? [] : [...operands.split(', ').map((a) => a.replace(/\$(\d)/, (_, k) => args[+k])), ...mask], size)
       }
       if (op in EXTEND && !zbb) {
         count(2, 'rd, rs')
@@ -364,6 +405,7 @@ export function assemble(source: string, short?: boolean, library = true): { pro
       const [base, order] = ORDERED.get(op) ?? [op, 0]
       const { format, floats } = ISA.get(base)!
       switch (format) {
+        case 'vector': return [vector(op, args)]
         case 'round': case 'roundUnary': case 'R4': {
           const n = { round: 3, roundUnary: 2, R4: 4 }[format]
           let rm = 7

@@ -5,6 +5,7 @@ import { ISA, decode } from '../isa'
 import { INTERNAL, shiftedImage } from '../libc'
 import { ADDRESSES } from '../libc/image'
 import { CODE_BASE } from '../machine'
+import { VLEN } from '../vector'
 import LINK from './link.ld?raw'
 import MAKEFILE from './Makefile?raw'
 import START from './start.s?raw'
@@ -38,10 +39,12 @@ function cpuFor(p: Program): string {
       const extension = ISA.get(op)?.extension
       if (short && SHORT[short].zcb) used.add('zcb')
       if (extension === 'Zicond' || extension === 'Zfh') used.add(extension.toLowerCase())
+      // The length of the registers is the one that the simulator has.
+      if (extension === 'V') used.add('v').add('vlen')
       next = at + bytes
     }
   }
-  return ['rv32', ...[...used].sort().map((name) => `${name}=true`)].join(',')
+  return ['rv32', ...[...used].sort().map((name) => (name === 'vlen' ? `vlen=${VLEN}` : `${name}=true`))].join(',')
 }
 
 const address = (n: number) => `0x${(n + SHIFT).toString(16)}`

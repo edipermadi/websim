@@ -1,12 +1,13 @@
 import { signExtend } from '../core/bits'
 
-/** RV32I and the extensions M, A, F, D, C, Zicsr, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb, Zfh and Zicond: names, encodings and bit layouts. */
+/** RV32I and the extensions M, A, F, D, C, Zicsr, Zifencei, Zba, Zbb, Zbc, Zbs, Zcb, Zfh, Zicond and V: names, encodings and bit layouts. */
 import { SHORT, packBits, shortFields, unpack } from './compressed'
 import { CSRS, csrName, modeOf } from './csr'
 import { DYNAMIC, ROUNDING } from './float'
+import { VECTORS, VECTOR_ISA, encodeVector, fieldsOfVector, findVector, formatType, slotOf } from './vector-isa'
 
-export type Format = 'R' | 'I' | 'shift' | 'load' | 'S' | 'B' | 'U' | 'J' | 'fence' | 'system' | 'sfence' | 'unary' | 'round' | 'roundUnary' | 'R4' | 'csr' | 'csrImm' | 'amo' | 'reserve'
-export type Extension = 'M' | 'A' | 'F' | 'D' | 'Zfh' | 'Zicsr' | 'Zifencei' | 'Zba' | 'Zbb' | 'Zbc' | 'Zbs' | 'Zicond' | 'Machine mode' | 'Supervisor mode'
+export type Format = 'R' | 'I' | 'shift' | 'load' | 'S' | 'B' | 'U' | 'J' | 'fence' | 'system' | 'sfence' | 'unary' | 'round' | 'roundUnary' | 'R4' | 'csr' | 'csrImm' | 'amo' | 'reserve' | 'vector'
+export type Extension = 'M' | 'A' | 'F' | 'D' | 'Zfh' | 'Zicsr' | 'Zifencei' | 'Zba' | 'Zbb' | 'Zbc' | 'Zbs' | 'Zicond' | 'V' | 'Machine mode' | 'Supervisor mode'
 interface Definition { format: Format; opcode: number; f3?: number; /** For fmadd.s and so on, only the lowest two bits, which tell the precision. For atomic instructions, only the upper five. */ f7?: number; /** In place of funct7 and rs2, for instructions with one operand. */ f12?: number; extension?: Extension; /** Which registers are floating-point ones: d, 1 and 2 for rd, rs1 and rs2. */ floats?: string }
 
 export const REGISTERS = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 't3', 't4', 't5', 't6']
@@ -104,6 +105,7 @@ export const ISA = new Map<string, Definition>([
     ...group('shift', 0x13, { bseti: [1, 0x14], bclri: [1, 0x24], binvi: [1, 0x34], bexti: [5, 0x24] }),
   ]),
   ...extension('Zicond', group('R', 0x33, { 'czero.eqz': [5, 7], 'czero.nez': [7, 7] })),
+  ...extension('V', [...VECTOR_ISA].map(([op, { opcode, f3 }]) => [op, { format: 'vector', opcode, f3 }])),
 ])
 
 export interface Instr {
@@ -120,6 +122,8 @@ export interface Instr {
   rm?: number
   /** Only for atomic instructions: 2 for .aq, 1 for .rl, and 3 for both. */
   order?: number
+  /** Only for vector instructions: v0 tells which elements take part. */
+  masked?: boolean
   /** Which registers are floating-point ones, as in the definition. */
   floats?: string
   raw: number
@@ -142,7 +146,7 @@ export const isSupervisor = (i: Instr): boolean => i.op === 'sret' || i.op === '
 /** The same for machine mode, or supervisor mode. */
 export const isPrivileged = (i: Instr): boolean => i.op === 'mret' || i.op === 'wfi' || isSupervisor(i) || (usesCsr(i) && modeOf(i.imm) === 3)
 
-export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number; imm?: number; rs3?: number; rm?: number; order?: number }): number {
+export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number; imm?: number; rs3?: number; rm?: number; order?: number; masked?: boolean }): number {
   const { format, opcode, f3 = 0, f7 = 0, f12 = 0 } = ISA.get(op)!
   const { rd = 0, rs1 = 0, rs2 = 0, imm = 0, rs3 = 0, rm = DYNAMIC, order = 0 } = f
   const low = opcode | (rd << 7) | (f3 << 12) | (rs1 << 15)
@@ -160,6 +164,7 @@ export function encode(op: string, f: { rd?: number; rs1?: number; rs2?: number;
     case 'U': return (opcode | (rd << 7) | (imm & 0xfffff000)) >>> 0
     case 'J': return (opcode | (rd << 7) | (imm & 0xff000) | (((imm >> 11) & 1) << 20) | (((imm >> 1) & 0x3ff) << 21) | (((imm >> 20) & 1) << 31)) >>> 0
     case 'system': return SYSTEM[op]
+    case 'vector': return encodeVector(VECTOR_ISA.get(op)!, f)
   }
 }
 
@@ -172,7 +177,7 @@ const roundKey = (opcode: number, bits: number, all12 = false) => opcode | (bits
 for (const [op, d] of ISA) if (['round', 'roundUnary', 'R4'].includes(d.format)) rounded.set(roundKey(d.opcode, d.f7 ?? d.f12 ?? 0, d.f12 !== undefined), op)
 /** By opcode, funct3 and the upper 12 bits. */
 const unaryByBits = new Map<number, string>()
-for (const [op, d] of ISA) if (d.format === 'unary') unaryByBits.set(key(d.opcode, d.f3!, d.f12!), op); else if (!['system', 'sfence', 'round', 'roundUnary', 'R4'].includes(d.format)) byBits.set(key(d.opcode, d.f3 ?? 0, d.f7 ?? 0), [op, d.format])
+for (const [op, d] of ISA) if (d.format === 'unary') unaryByBits.set(key(d.opcode, d.f3!, d.f12!), op); else if (!['system', 'sfence', 'round', 'roundUnary', 'R4', 'vector'].includes(d.format)) byBits.set(key(d.opcode, d.f3 ?? 0, d.f7 ?? 0), [op, d.format])
 
 /** Machine code that is no instruction. */
 const illegal = (raw: number, size: 2 | 4): Instr => ({ op: 'illegal', format: 'illegal', rd: (raw >>> 7) & 31, rs1: 0, rs2: 0, imm: 0, raw: raw >>> 0, size })
@@ -237,6 +242,11 @@ function decodeLong(raw: number): Instr {
     }
     if (opcode !== 0x53) return i
   }
+  // Loads and stores share their opcodes with those for floating point, which have other widths.
+  if (opcode === 0x57 || ((opcode === 0x07 || opcode === 0x27) && (!f3 || f3 > 4))) {
+    const [op, d] = findVector(raw) ?? []
+    return op ? { ...i, op, format: 'vector', ...fieldsOfVector(d!, raw) } : i
+  }
   if (opcode === 0x2f) {
     const [op, format] = byBits.get(key(opcode, f3, f7 >> 2)) ?? []
     return !op || (format === 'reserve' && i.rs2) ? i : { ...i, op, format: format!, order: f7 & 3 }
@@ -268,7 +278,7 @@ const fenceSet = (bits: number) => [...'iorw'].filter((_, k) => bits & (8 >> k))
 
 /** The name of the register that a field of an instruction selects. */
 export const registerOf = (i: Instr, field: string, n: number): string =>
-  (field === 'rs3' || i.floats?.includes(field.replace(/^r|s|'/g, '')) ? FLOATS : REGISTERS)[n]
+  (/^v/.test(field) ? VECTORS : field === 'rs3' || i.floats?.includes(field.replace(/^r|s|'/g, '')) ? FLOATS : REGISTERS)[n]
 const csrText = (n: number) => csrName(n) ?? `0x${n.toString(16)}`
 
 /** The instruction itself, never a pseudo-instruction: what the CPU sees. */
@@ -301,6 +311,12 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
       case 'U': return `${d}, 0x${(i.imm >>> 12).toString(16)}`
       case 'J': return `${d}, ${target()}`
       case 'fence': return `${fenceSet((i.imm >> 4) & 15)}, ${fenceSet(i.imm & 15)}`
+      case 'vector': return VECTOR_ISA.get(i.op)!.operands.flatMap((name) => {
+        const field = name.replace(/[()]/g, ''), slot = slotOf(field)
+        if (slot === 'vm') return i.masked ? ['v0.t'] : []
+        const text = field === 'vtypei' ? formatType(i.imm) : /^[rv][ds]/.test(field) ? registerOf(i, field, i[slot]) : String(i[slot])
+        return [name === field ? text : `(${text})`]
+      }).join(', ')
       default: return ''
     }
   }
@@ -317,7 +333,7 @@ export function disassemble(i: Instr, address: number, symbol: (address: number)
 }
 
 export interface Field { name: string; bits: string; kind: 'reg' | 'imm' | 'ctl' | 'fixed' }
-const LAYOUTS: Record<Format, [name: string, width: number][]> = {
+const LAYOUTS: Record<Exclude<Format, 'vector'>, [name: string, width: number][]> = {
   R: [['funct7', 7], ['rs2', 5], ['rs1', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
   I: [['imm[11:0]', 12], ['rs1', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
   load: [['imm[11:0]', 12], ['rs1', 5], ['funct3', 3], ['rd', 5], ['opcode', 7]],
@@ -345,8 +361,9 @@ export function fieldsOf(i: Instr): Field[] {
   const bits = i.raw.toString(2).padStart(8 * i.size, '0')
   if (i.format === 'illegal') return [{ name: '', bits, kind: 'fixed' }]
   let at = 0
-  return LAYOUTS[i.format].map(([name, width]) => {
-    const kind = /^r[ds]/.test(name) ? 'reg' : /^(imm|shamt|uimm)/.test(name) ? 'imm' : 'ctl'
+  const layout = i.format === 'vector' ? VECTOR_ISA.get(i.op)!.parts.map((p) => [p.name, p.width] as const) : LAYOUTS[i.format]
+  return layout.map(([name, width]) => {
+    const kind = /^r[ds]|^v[sd]/.test(name) ? 'reg' : /^(imm|shamt|uimm|avl)/.test(name) ? 'imm' : 'ctl'
     return { name, bits: bits.slice(at, (at += width)), kind }
   })
 }
@@ -357,5 +374,6 @@ export const nameOf = (i: Instr) => i.short ?? i.op
 export function typeOf(i: Instr): string {
   if (i.format === 'illegal') return 'unknown'
   if (i.short) return `${SHORT[i.short].type}-type`
+  if (i.format === 'vector') return VECTOR_ISA.get(i.op)!.type
   return `${i.op === 'zext.h' ? 'R' : ['load', 'shift', 'fence', 'system', 'csr', 'csrImm'].includes(i.format) || (i.format === 'unary' && !i.floats) ? 'I' : ['round', 'roundUnary', 'unary', 'amo', 'reserve', 'sfence'].includes(i.format) ? 'R' : i.format}-type`
 }

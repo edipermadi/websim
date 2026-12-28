@@ -9,6 +9,7 @@ import doubles from './fixtures/encodings-rv32-d.json'
 import floats from './fixtures/encodings-rv32-f.json'
 import halves from './fixtures/encodings-rv32-h.json'
 import supervisor from './fixtures/encodings-rv32-s.json'
+import vectors from './fixtures/encodings-rv32-v.json'
 import later from './fixtures/encodings-rv32-zcb.json'
 import cases from './fixtures/encodings-rv32.json'
 
@@ -59,10 +60,10 @@ describe('RV32IM', () => {
     // lr.w with a second register, other sizes, and operations that do not exist.
     for (const raw of [0x10c5a52f, 0x00c5b52f, 0x00c5852f, 0x28c5a52f, 0xf8c5a52f]) expect(decode(raw).op, raw.toString(16)).toBe('illegal')
   })
-  it('assembles floating point like GNU as', () => {
+  it('assembles floating point, supervisor mode and vectors like GNU as', () => {
     const end = (b: string) => b.replace(/(0100|13000000)+$/, '')
     const bad: string[] = []
-    for (const [source, expected] of [...floats, ...doubles, ...halves, ...supervisor] as [string, string][]) {
+    for (const [source, expected] of [...floats, ...doubles, ...halves, ...supervisor, ...vectors] as [string, string][]) {
       const got = build(source)
       if (expected.startsWith('error') ? !got.startsWith('error') : end(got) !== end(expected)) bad.push(`${source}: ${got}, not ${expected}`)
       if (expected.length !== 8 || source.startsWith('.')) continue

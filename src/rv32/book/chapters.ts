@@ -4,12 +4,18 @@ import { SHORT } from '../compressed'
 import { CAUSE_TABLE } from '../csr'
 import { ISA, REGISTERS, type Format } from '../isa'
 import { SERVICES } from '../reference'
+import { maximum } from '../vector'
+import { VECTOR_ISA, parseType } from '../vector-isa'
 
 const program = (code: string): Block => ({ code: code.split('\n').map((l) => (!l || /^(\w+:|\.|#)/.test(l) ? l : `        ${l}`)).join('\n'), run: true })
 /** A program that reads what is typed. */
 const typed = (code: string, input: string): Block => ({ ...program(code) as { code: string }, input })
 const binary = (n: number, width: number) => `\`${n.toString(2).padStart(width, '0')}\``
-const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I', round: 'R', roundUnary: 'R', R4: 'R4', csr: 'I', csrImm: 'I', amo: 'R', reserve: 'R', sfence: 'R' }
+const TYPE: Record<Format, string> = { R: 'R', I: 'I', shift: 'I', load: 'I', S: 'S', B: 'B', U: 'U', J: 'J', fence: 'I', system: 'I', unary: 'I', round: 'R', roundUnary: 'R', R4: 'R4', csr: 'I', csrImm: 'I', amo: 'R', reserve: 'R', sfence: 'R', vector: 'V' }
+const GROUP_NAMES = ['mf8', 'mf4', 'mf2', 'm1', 'm2', 'm4', 'm8']
+/** Calculations with vectors by name, with the endings that each has. Copies and those with one source have more fixed bits. */
+const CALCULATIONS = new Map<string, string[]>()
+for (const [op, d] of VECTOR_ISA) { const m = /^(\w+)\.(v[vxi])$/.exec(op); if (m && d.type.startsWith('OP')) CALCULATIONS.set(m[1], [...(CALCULATIONS.get(m[1]) ?? []), m[2]]) }
 
 /** Who must keep a register, by number. */
 const USE = (n: number): [use: string, keeps: string] => {
@@ -293,6 +299,9 @@ export const CHAPTERS: Chapter[] = [
     { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'funct7, or bits 31-20'], ...[...ISA].filter(([, d]) => ['F', 'D', 'Zfh', 'Zicsr'].includes(d.extension ?? '')).map(([op, d]) => [`[[${op}]]`, d.extension!, binary(d.opcode, 7), d.f3 === undefined ? '`rm`' : binary(d.f3, 3), d.f12 !== undefined ? binary(d.f12, 12) : d.f7 !== undefined && d.format !== 'R4' ? binary(d.f7, 7) : ''])] },
     'These are the [[atomics|atomic instructions]]. The upper five bits select one. Bit 26 is `aq` and bit 25 is `rl`. For [[lr.w]], `rs2` is 0.',
     { table: [['Instruction', 'Extension', 'opcode', 'funct3', 'bits 31-27'], ...[...ISA].filter(([, d]) => d.extension === 'A').map(([op, d]) => [`[[${op}]]`, 'A', binary(d.opcode, 7), binary(d.f3!, 3), binary(d.f7!, 5)])] },
+    'These are the calculations with [[vectors]]. All have the opcode `1010111`. From the top, their fields are `funct6`, `vm`, `vs2`, then `vs1`, `rs1` or a constant, `funct3` and `vd`. `vm` is 0 with a mask.',
+    { table: [['Instruction', 'Forms', 'funct6', 'funct3'], ...[...CALCULATIONS].map(([name, ends]) => { const list = ends.map((e) => VECTOR_ISA.get(`${name}.${e}`)!); return [`[[${name}.${ends[0]}|${name}]]`, ends.map((e) => `\`.${e}\``).join(', '), binary(list[0].value >>> 26, 6), list.map((d) => binary(d.f3, 3)).join(', ')] })] },
+    'Loads and stores of vectors have the opcodes of [[flw]] and [[fsw]], with other widths in funct3: 000 for 8 bits, 101 for 16, 110 for 32 and 111 for 64.',
   ] },
   { id: 'floating-point', title: 'Floating point', blocks: FLOATING_POINT },
   { id: 'double-precision', title: 'Double precision', blocks: DOUBLE_PRECISION },
@@ -315,6 +324,39 @@ export const CHAPTERS: Chapter[] = [
     '**Faults.** The address must be a multiple of 4. For [[lr.w]], failures count as failed loads. For all others they count as failed stores, even if the program may only not load there. See [[traps]].',
     '**In the simulator** there is one core, and accesses keep their order, so the endings and [[fence]] change nothing. The reservation covers exactly one word. It ends with [[sc.w]], with any store to that word, with a trap and with [[mret]]. On real CPUs it may cover more, such as 64 bytes, and end more often. Devices do not accept atomic instructions here.',
     '**Which CPUs?** Most, but not the smallest: the A in a name such as `rv32imac` tells. Newer documents split it into **Zalrsc**, the pair, and **Zaamo**, all the others.',
+  ] },
+  { id: 'vectors', title: 'Vectors', blocks: [
+    'The **V** extension works on many numbers with one instruction. There are 32 vector registers, `v0` to `v31`. Each holds several **elements** of the same size, and an instruction such as [[vadd.vv]] adds all of them at once. This suits sound, pictures, large tables and neural networks.',
+    'How many bits a register has depends on the CPU, and is called **VLEN**. Small CPUs have 128, large ones 256 or more. Here it is 128: four words, or 16 bytes. A program does not need to know, since it asks how many elements it gets:',
+    program('li   a0, 10\nvsetvli t0, a0, e32, m1, ta, ma # t0 = 4\nvsetvli t1, a0, e8, m1, ta, ma  # t1 = 10\nret'),
+    '[[vsetvli]] sets two control registers. `vtype` has the type: here elements of 32 bits, `e32`, in one register each, `m1`. `vl` has the number of elements that the next instructions work on. [[vector-types]] explains the rest.',
+    '**The loop.** Ask for all elements that are left. Work on those that you get, move the pointers by as many, and repeat. This adds two arrays of 6 words:',
+    program('la   a0, x\nla   a1, y\nla   a2, sum\nli   a3, 6              # elements left\n1:\nvsetvli t0, a3, e32, m1, ta, ma # t0 = 2\nvle32.v v1, (a0)\nvle32.v v2, (a1)\nvadd.vv v3, v1, v2      # v3 = 55 66\nvse32.v v3, (a2)\nslli t1, t0, 2          # as many bytes\nadd  a0, a0, t1\nadd  a1, a1, t1\nadd  a2, a2, t1\nsub  a3, a3, t0\nbnez a3, 1b\nlw   a4, sum            # a4 = 11\nret\n.data\n.align 2\nx: .word 1, 2, 3, 4, 5, 6\ny: .word 10, 20, 30, 40, 50, 60\nsum: .space 24'),
+    'The first round does 4 elements and the second one 2. There is no separate loop for the rest, as other instruction sets need. The same machine code does 8 elements per round on a CPU with 256 bits.',
+    '**Names.** The part after the point tells the kinds of the operands: `.vv` two vectors, `.vx` a vector and an integer register, `.vi` a vector and a constant. The second operand is always a vector, except where a product is added.',
+    '**Memory.** [[vle8.v|vle32.v]] loads elements that follow each other. [[vlse8.v|vlse32.v]] loads elements with a fixed distance, such as one column of a table. [[vluxei8.v|vluxei32.v]] takes the place of each element from a list. The stores have the same three forms.',
+    '**Masks.** With `, v0.t` at the end, an instruction works only on the elements whose bit in `v0` is 1. Element 0 has the lowest bit. The others keep what they had, if the type says `mu`:',
+    program('vsetivli zero, 4, e32, m1, ta, mu\nli   t0, 0b1010\nvmv.s.x v0, t0          # elements 1 and 3\nvid.v v1                # v1 = 0 1 2 3\nvadd.vi v1, v1, 10, v0.t # v1 = 0 11 2 13\nret'),
+    'The result of such an instruction cannot go to `v0`, and `v0` cannot be one of its other operands.',
+    '**Functions.** All vector registers, `vl` and `vtype` may be changed by any function that you call. Save what you need with [[vs1r.v]]. The arguments of ordinary functions are never vectors, but pointers and a count.',
+    '**On real hardware**, vectors are off until bits 9 and 10 of `mstatus` are not 0. In the simulator they are on from the start. GNU `as` needs an option such as `-march=rv32imv`, and QEMU `-cpu rv32,v=true`.',
+    'The button **Vectors** above the registers shows them, with element 0 on the left. The simulator does not have all of V yet. Comparisons, sums over a vector, moving elements to other places, fixed point and floating point are missing.',
+  ] },
+  { id: 'vector-types', title: 'Vector types and groups', blocks: [
+    'A type such as `e32, m1, ta, ma` has four parts. [[vsetvli]] puts it into the control register `vtype`.',
+    { table: [['Part', 'Values', 'Meaning'], ['width', '`e8`, `e16`, `e32`, `e64`', 'bits of an element, also called SEW'], ['group', '`m1`, `m2`, `m4`, `m8`, `mf2`, `mf4`, `mf8`', 'registers that work together, also called LMUL; `mf2` is half of one'], ['tail', '`ta`, `tu`', 'elements after `vl`: anything, or unchanged'], ['mask', '`ma`, `mu`', 'elements that the mask leaves out: anything, or unchanged']] },
+    '**Groups.** With `m4`, four registers act as one long one. `v8` then stands for `v8` to `v11`. A round of a loop does four times as much, but there are only 8 such groups: `v0`, `v4`, `v8` and so on. Other numbers are illegal.',
+    program('vsetvli t0, zero, e32, m4, ta, ma # t0 = 16\nvid.v v8\nvmv1r.v v1, v11         # v1 = 12 13 14 15\nret'),
+    'This is how many elements fit, with registers of 128 bits. A dash is a type that does not exist here:',
+    { table: [['', ...GROUP_NAMES.map((g) => `\`${g}\``)], ...[8, 16, 32, 64].map((bits) => [`\`e${bits}\``, ...GROUP_NAMES.map((g) => String(maximum(parseType([`e${bits}`, g])!) || '-'))])] },
+    '**Two widths at once.** Fractions are for programs that mix widths. Four words need one register, and four bytes only a quarter of one. A load whose name has another width than the type uses a larger or smaller group by itself, so that the number of elements stays the same:',
+    program('la   a1, x\nvsetivli zero, 4, e32, m1, ta, ma\nvle8.v v1, (a1)         # a quarter of v1\nvzext.vf4 v2, v1        # v2 = 1 2 3 250\nret\n.data\nx: .byte 1, 2, 3, 250'),
+    'With `e8, m1`, a `vle32.v` would need four registers, and with `e8, m4` it would need 16, which is illegal.',
+    '**Anything** means that the CPU may leave old values there, or fill them with ones. Here and in QEMU, they stay unchanged. Do not rely on it: use `tu` or `mu` if you need them. Most programs do not, and `ta, ma` is faster on some CPUs. If you leave these parts out, the assembler takes `tu, mu`.',
+    '**The control registers** can be read like others:',
+    { table: [['Register', 'Contents'], ['`vl`', 'how many elements the instructions work on'], ['`vtype`', 'the type; bit 31 is 1 if there is none, as at the start'], ['`vlenb`', 'the size of a vector register in bytes'], ['`vstart`', 'the first element to work on, normally 0']] },
+    program('li   a1, 100\nvsetvli zero, a1, e16, m2, ta, ma\ncsrr a0, vl             # a0 = 16\ncsrr a2, vtype          # a2 = 0xc9\ncsrr a3, vlenb          # a3 = 16\nret'),
+    '**`vstart`** is for traps. If a load fails in the middle, for example because a page is missing, `vstart` has the number of the element that failed. After the handler has returned, the instruction goes on from there. Each vector instruction sets it back to 0 at its end.',
   ] },
   { id: 'syntax', title: 'Writing assembly', blocks: [
     'A line holds labels, one instruction or directive, and a comment, all optional. The simulator follows GNU `as`.',
@@ -350,8 +392,8 @@ export const CHAPTERS: Chapter[] = [
     '**When a return goes wrong.** If a function calls another without saving `ra`, its own `ret` jumps back into itself, and the program never ends. If `sp` is not restored, `ra` is loaded from the wrong place, and the next jump faults. See [[calls]].',
   ] },
   { id: 'extensions', title: 'Other extensions', blocks: [
-    'The simulator has the base and M, A from [[atomics]], and Zba, Zbb, Zbc, Zbs and Zicond from [[bit-manipulation]], C and Zcb from [[compressed]], and F, D and Zfh from [[floating-point]], [[double-precision]] and [[half-precision]]. It also has Zicsr, Zifencei from [[changing-code]], the modes [[machine-mode|machine]], [[supervisor-mode|supervisor]] and user, and [[paging]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
-    { table: [['Extension', 'Adds', 'For example'], ['V', 'vectors of any length', '`vsetvli`, `vadd.vv`'], ['Zfa', 'more for floating point, such as constants', '`fli.s`, `fround.s`'], ['Zcmp', 'compressed instructions for the start and end of functions', '`cm.push`, `cm.popret`'], ['Zbkb', 'more bit work, for encryption', '`pack`, `brev8`']] },
+    'The simulator has the base and M, A from [[atomics]], and Zba, Zbb, Zbc, Zbs and Zicond from [[bit-manipulation]], C and Zcb from [[compressed]], F, D and Zfh from [[floating-point]], [[double-precision]] and [[half-precision]], and a part of V from [[vectors]]. It also has Zicsr, Zifencei from [[changing-code]], the modes [[machine-mode|machine]], [[supervisor-mode|supervisor]] and user, and [[paging]]. Compiled programs may use more. It does not run what follows, but you will meet it.',
+    { table: [['Extension', 'Adds', 'For example'], ['V', 'the rest of vectors: comparisons, sums, moving elements, fixed and floating point', '`vmseq.vv`, `vredsum.vs`, `vfadd.vv`'], ['Zfa', 'more for floating point, such as constants', '`fli.s`, `fround.s`'], ['Zcmp', 'compressed instructions for the start and end of functions', '`cm.push`, `cm.popret`'], ['Zbkb', 'more bit work, for encryption', '`pack`, `brev8`']] },
     '**G** is short for I, M, A, F, D, Zicsr and Zifencei together, so the simulator has all of it. A name such as `rv32imac` lists the extensions of many microcontrollers.',
     '**RV64** has the same instructions with 64-bit registers, and more with a `w` at the end, such as `addw`, for 32-bit calculations. Machine code for RV32 does not run on it unchanged.',
     '**RV32E** is the base for very small CPUs, with 16 registers instead of 32.',

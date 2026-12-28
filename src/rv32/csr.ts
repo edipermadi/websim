@@ -1,7 +1,8 @@
 /** Control and status registers by name. */
 const list = (name: string, first: number, count: number) => Array.from({ length: count }, (_, k): [string, number] => [`${name}${k}`, first + k])
 export const CSRS: Record<string, number> = {
-  fflags: 0x001, frm: 0x002, fcsr: 0x003,
+  fflags: 0x001, frm: 0x002, fcsr: 0x003, vstart: 0x008,
+  vl: 0xc20, vtype: 0xc21, vlenb: 0xc22,
   cycle: 0xc00, time: 0xc01, instret: 0xc02, cycleh: 0xc80, timeh: 0xc81, instreth: 0xc82,
   sstatus: 0x100, sie: 0x104, stvec: 0x105, scounteren: 0x106, sscratch: 0x140, sepc: 0x141, scause: 0x142, stval: 0x143, sip: 0x144, satp: 0x180,
   mstatus: 0x300, misa: 0x301, medeleg: 0x302, mideleg: 0x303, mie: 0x304, mtvec: 0x305, mcounteren: 0x306, mstatush: 0x310,
@@ -16,9 +17,9 @@ export const isReadOnly = (csr: number): boolean => csr >> 10 === 3
 export const csrName = (n: number): string | undefined => Object.keys(CSRS).find((k) => CSRS[k] === n)
 
 /** Bits of mstatus. */
-export const SIE = 1 << 1, MIE = 1 << 3, SPIE = 1 << 5, MPIE = 1 << 7, SPP = 1 << 8, MPP = 3 << 11, FS = 3 << 13, MPRV = 1 << 17, SUM = 1 << 18, MXR = 1 << 19, TVM = 1 << 20, TW = 1 << 21, TSR = 1 << 22
+export const SIE = 1 << 1, MIE = 1 << 3, SPIE = 1 << 5, MPIE = 1 << 7, SPP = 1 << 8, VS = 3 << 9, MPP = 3 << 11, FS = 3 << 13, MPRV = 1 << 17, SUM = 1 << 18, MXR = 1 << 19, TVM = 1 << 20, TW = 1 << 21, TSR = 1 << 22
 /** Those that supervisor mode sees in sstatus. */
-export const SSTATUS = SIE | SPIE | SPP | FS | SUM | MXR
+export const SSTATUS = SIE | SPIE | SPP | VS | FS | SUM | MXR
 export type Mode = 0 | 1 | 3
 export const modeName = (mode: number): string => (mode === 3 ? 'machine' : mode ? 'supervisor' : 'user')
 /** Bits of mie and mip. The number of the bit is also the cause. */

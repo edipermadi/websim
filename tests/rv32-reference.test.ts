@@ -15,7 +15,10 @@ import doubleCases from './fixtures/encodings-rv32-d.json'
 import supervisorCases from './fixtures/encodings-rv32-s.json'
 import floatCases from './fixtures/encodings-rv32-f.json'
 import halfCases from './fixtures/encodings-rv32-h.json'
+import vectorCases from './fixtures/encodings-rv32-v.json'
 import cases from './fixtures/encodings-rv32.json'
+import { elementsOf } from '../src/rv32/vector'
+import { slotOf, vectorNumber } from '../src/rv32/vector-isa'
 
 const { articles, chapters, lookup, search } = RV32_BOOK
 const strings = (b: Block): string[] => (typeof b === 'string' ? [b] : 'table' in b ? b.table.flat() : 'list' in b ? b.list : [])
@@ -32,18 +35,23 @@ function checkComments(source: string, input = ''): number {
   const step = typist(m, input)
   const lines = source.split('\n')
   const claims = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (\w+) = (-?\d[\w.-]*)$/.exec(t); return c && (regNumber(c[1]) >= 0 || floatNumber(c[1]) >= 0) ? [[k + 1, [c[1], Number(c[2].replace(/^-/, '')) * (c[2][0] === '-' ? -1 : 1)] as const] as const] : [] }))
+  // The first elements of a vector, such as "# v1 = 1 2 3".
+  const vectors = new Map(lines.flatMap((t, k) => { const c = /^[^#]*\S *# (v\d+) = (-?\d+(?: -?\d+)*)$/.exec(t); return c ? [[k + 1, [vectorNumber(c[1]), c[2]] as const] as const] : [] }))
+  const elements = new Map<number, string>()
   // A line in a loop counts when it is run for the last time; one that is several instructions, when all have run.
   const got = new Map<number, number>()
   const kinds = new Map<number, string>()
   for (let n = 0; n < 10000 && !m.stopped; n++) {
     const line = program!.lineOf.get(m.pc)!
     step()
-    const claim = claims.get(line)
+    const claim = claims.get(line), vector = vectors.get(line)
+    if (vector) elements.set(line, elementsOf(m.v, vector[0], m.settings.vtype).slice(0, vector[1].split(' ').length).join(' '))
     if (claim && regNumber(claim[0]) < 0) kinds.set(line, precisionOf(m.f[floatNumber(claim[0])]))
     if (claim) got.set(line, regNumber(claim[0]) >= 0 ? m.r[regNumber(claim[0])] : toNumber(m.f[floatNumber(claim[0])]))
   }
   for (const [line, [name, want]] of claims) expect(got.get(line), lines[line - 1]).toBe(regNumber(name) >= 0 ? want >>> 0 : kinds.get(line) === 'half' ? halfValue(Number(halfBits(want))) : kinds.get(line) === 'single' ? Math.fround(want) : want)
-  return claims.size
+  for (const [line, [, want]] of vectors) expect(elements.get(line), lines[line - 1]).toBe(want)
+  return claims.size + vectors.size
 }
 
 describe('RV32 reference', () => {
@@ -58,7 +66,7 @@ describe('RV32 reference', () => {
       if (!extension || extension === 'M') expect(x.id).toBe(op)
       expect(x.since, op).toBe(both.includes(op) ? 'Pseudo-instruction' : / mode$/.test(extension ?? '') ? extension! : extension ? `${extension} extension` : 'RV32I base')
     }
-    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? (SHORT[x.id].zcb ? 'Zcb extension' : 'C extension') : /^(csr|rd)/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^f.*\.d$/.test(x.id) ? 'Pseudo-instruction (D)' : /^f.*\.h$/.test(x.id) ? 'Pseudo-instruction (Zfh)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
+    for (const x of articles) if (!x.names.some((n) => ISA.has(n))) expect(x.since).toBe(x.id.startsWith('c.') ? (SHORT[x.id].zcb ? 'Zcb extension' : 'C extension') : /^(csr|rd)/.test(x.id) ? 'Pseudo-instruction (Zicsr)' : /^v/.test(x.id) ? 'Pseudo-instruction (V)' : /^f.*\.d$/.test(x.id) ? 'Pseudo-instruction (D)' : /^f.*\.h$/.test(x.id) ? 'Pseudo-instruction (Zfh)' : /^f/.test(x.id) ? 'Pseudo-instruction (F)' : 'Pseudo-instruction')
   })
   it('has working links and unique names', () => {
     const ids = [...chapters, ...articles].map((x) => x.id)
@@ -88,7 +96,7 @@ describe('RV32 reference', () => {
       })
       // Every register of the syntax is in a diagram.
       const drawn = parts.flatMap((p) => p.rows[0].map((f) => f.name))
-      for (const [r] of syntax.replace(/^\S+/, '').matchAll(/\bf?r(d|s[123]?|t)\b/g)) expect(drawn, syntax).toContain(r)
+      for (const [r] of syntax.replace(/^\S+/, '').matchAll(/\b(f?r|v)(d|s[123]?|t)\b/g)) expect(drawn, syntax).toContain(r)
     })
     if (!x.example) { expect(['ebreak', 'unimp', 'nop', 'c.ebreak']).toContain(x.id); return }
     const source = exampleSource(x)
@@ -108,13 +116,13 @@ describe('RV32 reference', () => {
         if (words[k] === 0xc0001073) return
         const i = decode(words[k])
         const { fields } = draw(pattern, words[k])
-        const slots = { rd: i.rd, rs1: i.rs1, rs2: i.rs2 } as Record<string, number>
+        const slots = (i.format === 'vector' ? Object.fromEntries(fieldsOf(i).filter((f) => f.kind === 'reg').map((f) => [f.name, i[slotOf(f.name) as 'rd' | 'rs1' | 'rs2']])) : { rd: i.rd, rs1: i.rs1, rs2: i.rs2 }) as Record<string, number>
         fieldsOf(i).forEach((f, n) => {
           const named = names.indexOf(fields[n].name)
-          if (f.kind === 'reg' && named >= 0) expect(slots[f.name], `${syntax}: ${f.name}`).toBe(Math.max(regNumber(values[named]), floatNumber(values[named])))
+          if (f.kind === 'reg' && named >= 0) expect(slots[f.name], `${syntax}: ${f.name}`).toBe(Math.max(regNumber(values[named]), floatNumber(values[named]), vectorNumber(values[named])))
         })
         // Without anything open, the pattern is a complete instruction.
-        if (!/\b(f?rd|f?rs[12]?|rt|u?imm|csr|hi|lo|label)\b/.test(pattern)) expect(wordsOf(pattern)).toEqual([words[k]])
+        if (!/\b(f?rd|f?rs[12]?|v[ds]\d?|rt|u?imm|csr|hi|lo|label)\b/.test(pattern)) expect(wordsOf(pattern)).toEqual([words[k]])
         // A constant in the pattern is the one that is encoded.
         const number = /(-?\d+)(\(\w+\))?$/.exec(pattern)
         if (number && !/[a-z]\d+$/.test(pattern)) expect(i.imm, pattern).toBe(+number[1])
@@ -129,7 +137,7 @@ describe('RV32 reference', () => {
     const seen = new Set<string>()
     const shapes = new Map([...ISA.keys()].filter((op) => !both.includes(op)).map((op) => [op, KIT.drawings(lookup(op) as Article).find((d) => d.syntax.split(' ')[0] === op)!.parts[0].rows[0].map((f) => (f.fixed ? f.text : '.'.repeat(f.width))).join('')]))
     let checked = 0
-    for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases, ...halfCases, ...supervisorCases] as [string, string][]) {
+    for (const [source, bytes] of [...cases, ...atomicCases, ...bitCases, ...floatCases, ...doubleCases, ...halfCases, ...supervisorCases, ...vectorCases] as [string, string][]) {
       if (bytes.length !== 8 || !/^[0-9a-f]+$/.test(bytes) || source.startsWith('.float')) continue
       const raw = parseInt(bytes.match(/../g)!.reverse().join(''), 16)
       const { op } = decode(raw)
